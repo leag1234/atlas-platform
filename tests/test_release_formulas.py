@@ -247,10 +247,10 @@ class ImpliedFormulaTests(unittest.TestCase):
         ]
         self.assertEqual(
             cells[-6:],
-            ["Total", "=SUM(B2:B3)", "=SUM(B2:B3)"] + ["Rule", "", "=> see *.txt"],
+            ["Total", "860,50", "=SUM(B2:B3)"] + ["Rule", "", "=> see *.txt"],
         )
 
-    def test_other_formats_show_the_cell_and_refuse_the_flag(self) -> None:
+    def test_other_formats_show_the_value_and_refuse_the_flag(self) -> None:
         from io import BytesIO
 
         from docx import Document
@@ -260,9 +260,12 @@ class ImpliedFormulaTests(unittest.TestCase):
 
         extra = "| Total | =SUM(B2:B3) | |\n"
         document = Document(BytesIO(self.delivered(extra, ".docx")))
-        self.assertEqual(document.tables[0].rows[3].cells[1].text, "=SUM(B2:B3)")
+        # Word, PDF and slides do not calculate: the cell shows the value
+        # (staging -220: "=SUM(B2:B4)" was read as text in a Word total row).
+        self.assertEqual(document.tables[0].rows[3].cells[1].text, "860,50")
         page = PdfReader(BytesIO(self.delivered(extra, ".pdf"))).pages[0]
-        self.assertIn("=SUM(B2:B3)", page.extract_text())
+        self.assertIn("860,50", page.extract_text())
+        self.assertNotIn("=SUM(B2:B3)", page.extract_text())
         slides = dict(
             title="Costs",
             slides=[
@@ -293,7 +296,8 @@ class ImpliedFormulaTests(unittest.TestCase):
             for row in shape.table.rows
             for cell in row.cells
         ]
-        self.assertIn("=SUM(B2:B2)", shown)
+        self.assertIn("800", shown)
+        self.assertNotIn("=SUM(B2:B2)", shown)
         # The option itself is still refused outside a workbook.
         for fields in (
             dict(path="costs.docx", content=self.HEAD + self.ROWS + extra),
@@ -550,12 +554,12 @@ class EmptyCellTests(unittest.TestCase):
                 text = "".join(result.text)
                 self.assertNotIn("—", text)
                 self.assertIn("Rent", text)
-                self.assertIn("=SUM(C2:C3)", "".join(text.split()))
+                self.assertNotIn("=SUM(C2:C3)", "".join(text.split()))
                 if suffix == "docx":
                     grid = Document(str(path)).tables[0]
                     self.assertEqual(
                         [cell.text for cell in grid.rows[1].cells],
-                        ["Rent", "800", "", "=B2+C2"],
+                        ["Rent", "800", "", "800"],
                     )
                     self.assertEqual(
                         [cell.text for cell in grid.rows[4].cells], [""] * 4

@@ -160,6 +160,11 @@ def verify(
         from .spreadsheet import bind_summaries
 
         expected = bind_summaries(expected)
+    elif expected:
+        # Word, PDF and slides show a formula's computed value (page_formulas).
+        from .page_formulas import computed
+
+        expected = computed(expected)
     if expected:
         # A PDF page draws its emoji as pictures (emoji.py): its text layer
         # holds the rest of each text.
