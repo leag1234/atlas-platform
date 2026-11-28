@@ -559,6 +559,11 @@ def render(
         from .spreadsheet import bind_summaries
 
         content = bind_summaries(content)
+    else:
+        # Word, PDF and slides do not calculate: a formula shows its value.
+        from .page_formulas import computed
+
+        content = computed(content)
     limit = SHEET_COLUMNS if path.suffix == ".xlsx" else PAGE_COLUMNS
     if any(
         len(table.headers) > limit
