@@ -18,7 +18,14 @@ from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DictionaryObject
 from pypdf.errors import PdfReadError
 
-from packages.doc_render import Content, Section, VerificationError, render, verify
+from packages.doc_render import (
+    Content,
+    Section,
+    Table,
+    VerificationError,
+    render,
+    verify,
+)
 from packages.doc_render.layout import HEIGHT, MARGIN, SLIDE, pages, report_geometry
 
 
@@ -92,6 +99,67 @@ class DocumentRenderTests(unittest.TestCase):
         self.assertTrue(
             all(cell.data_type == "s" for row in workbook.worksheets[0] for cell in row)
         )
+
+    def test_inline_html_is_read_by_every_non_html_format(self) -> None:
+        content = Content(
+            title="Instrucciones de la tarjeta",
+            sections=(
+                Section(
+                    heading="Zubereitung",
+                    paragraphs=("<b>Warning</b>: check the tyres", "x < y > z"),
+                    bullets=("=> see *.txt",),
+                    tables=(
+                        Table(
+                            headers=("Étape", "Anweisung"),
+                            rows=(
+                                ("Première", "Step one<br>Step two"),
+                                ("Deuxième", "<span>Unknown</span> tag"),
+                                ("Troisième", "<u>Reifen</u> prüfen"),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        for suffix in ("pdf", "pptx", "docx", "xlsx"):
+            with self.subTest(format=suffix):
+                path = self.root / f"inline-html.{suffix}"
+                result = render(content, path, image_root=self.root)
+                written = "\n".join(result.text)
+                self.assertNotIn("<br>", written)
+                self.assertNotIn("<b>", written)
+                self.assertNotIn("<span>", written)
+                self.assertIn("Step one", written)
+                self.assertIn("Step two", written)
+                self.assertIn("Warning: check the tyres", written)
+                self.assertIn("Unknown tag", written)
+                self.assertIn("x < y > z", written)
+                self.assertIn("=> see *.txt", written)
+                verify(path, expected=content, expected_count=result.count)
+
+        document = Document(str(self.root / "inline-html.docx"))
+        warning = next(
+            paragraph
+            for paragraph in document.paragraphs
+            if "Warning" in paragraph.text
+        )
+        self.assertTrue(all(run.bold for run in warning.runs if run.text == "Warning"))
+        cell = document.tables[0].rows[1].cells[1]
+        self.assertEqual(cell.text, "Step one\nStep two")
+
+        deck = Presentation(str(self.root / "inline-html.pptx"))
+        table = next(
+            shape.table
+            for slide in deck.slides
+            for shape in slide.shapes
+            if getattr(shape, "has_table", False)
+        )
+        cell = table.rows[1].cells[1]
+        self.assertEqual(cell.text_frame.text, "Step one\x0bStep two")
+
+        workbook = load_workbook(self.root / "inline-html.xlsx", data_only=False)
+        self.addCleanup(workbook.close)
+        self.assertEqual(workbook.worksheets[0]["B2"].value, "Step one\nStep two")
 
     def test_heading_prefixes_preserve_all_sections(self) -> None:
         content = Content(

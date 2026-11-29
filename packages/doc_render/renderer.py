@@ -212,12 +212,17 @@ def write_runs(paragraph: Paragraph, text: str, *, weight: bool = True) -> None:
     writing, not a request for another weight) and takes italics only.
     """
     for span in prose(text):
-        # Never a line break inside a number or between it and its unit.
-        run = paragraph.add_run(bound(span.text))
+        pieces = bound(span.text).split("\n")
+        for index, piece in enumerate(pieces):
+            if index:
+                paragraph.add_run().add_break()
+            run = paragraph.add_run(piece)
         if span.bold and weight:
             run.bold = True
         if span.italic:
             run.italic = True
+        if span.underline:
+            run.underline = True
 
 
 # Report spacing (build_document), in points and inches.
@@ -396,9 +401,14 @@ def build_document(
                         cell.text = bound(reading.text)
                         continue
                     for span in reading.spans:
-                        run = cell.paragraphs[0].add_run(bound(span.text))
+                        pieces = bound(span.text).split("\n")
+                        for index, piece in enumerate(pieces):
+                            if index:
+                                cell.paragraphs[0].add_run().add_break()
+                            run = cell.paragraphs[0].add_run(piece)
                         run.bold = span.bold or None
                         run.italic = span.italic or None
+                        run.underline = span.underline or None
                         if small:
                             run.font.size = DocPt(size)
         for value in section.images:
@@ -508,6 +518,7 @@ def build_workbook(content: Content, path: Path, root: Path) -> None:
                     size=11,
                     bold=reading.bold or None,
                     italic=reading.italic or None,
+                    underline="single" if reading.underline else None,
                 )
                 cell.alignment = Alignment(wrap_text=True, vertical="top")
         for column, width in widths.items():
