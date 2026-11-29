@@ -420,9 +420,13 @@ class Sources:
 
     def pasted_texts(self) -> tuple[str, ...]:
         """The conversation texts the turn treats as pasted documents."""
-        if self.provides_text is False:
-            return ()
-        return tuple(text for text in self.conversation if len(text) >= PASTED_MINIMUM)
+        # The routed decision reads the LAST message only: an earlier message
+        # that gave a text keeps the length rule (the person pasted an article,
+        # then asks to shorten it).
+        candidates = (
+            self.conversation[:-1] if self.provides_text is False else self.conversation
+        )
+        return tuple(text for text in candidates if len(text) >= PASTED_MINIMUM)
 
     def count(self) -> int:
         return len(self.documents) + len(self.pasted_texts())

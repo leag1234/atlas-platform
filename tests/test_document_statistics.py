@@ -491,3 +491,17 @@ class GatewayTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProvidedTextScopeTests(unittest.TestCase):
+    def test_an_earlier_pasted_text_stays_a_source_when_the_last_message_gives_none(
+        self,
+    ) -> None:
+        article = "The cooperative opened its third depot on the river side. " * 10
+        messages = [
+            ("user", article),
+            ("assistant", "Done."),
+            ("user", "Now make it shorter, " + "keep the tone. " * 30),
+        ]
+        texts = document_stats.pasted_texts(messages, False)
+        self.assertEqual([text.text for text in texts], [article])
