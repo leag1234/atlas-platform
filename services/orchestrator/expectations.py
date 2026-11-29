@@ -1992,7 +1992,11 @@ class TurnLedger:
                     results[item.id] = layout
             elif item.method == "code" and "part" in item.check:
                 result = document_result(item, content, text, measures)
-                if result.passed is False:
+                # A failed reading of where something is (a title, a table, a
+                # slide) is a lead for the reviewer; a measured length (pages,
+                # words, slides) is a fact and stays (the compact relayout and
+                # the refusal rely on it).
+                if result.passed is False and item.check.get("part") != "size":
                     code_failed[item.id] = result
                     to_judge.append(item)
                 else:
@@ -2262,13 +2266,7 @@ def measured_units(ledger: Ledger, suffix: str) -> set[str]:
     """
     units = size_units(ledger)
     if suffix in {".docx", ".pdf"} and any(
-        item.method == "judge"
-        or (
-            item.method == "code"
-            and item.check.get("part") == "size"
-            and item.check.get("unit") == "pages"
-        )
-        for item in ledger.active()
+        item.method == "judge" for item in ledger.active()
     ):
         units.add("pages")
     return units

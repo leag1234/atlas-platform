@@ -118,9 +118,7 @@ def turn_tools(index: int, judged: list[dict[str, Any]]) -> Mock:
                             "id": item["id"],
                             # A judge that reads a vague length against the
                             # measured pages, as its instructions say.
-                            "met": item["statement"]
-                            not in ("Short word report", "About one page long")
-                            or pages == 1,
+                            "met": "Short word" not in item["statement"] or pages == 1,
                             "why": f"{pages} pages",
                         }
                         for item in data["requirements"]
