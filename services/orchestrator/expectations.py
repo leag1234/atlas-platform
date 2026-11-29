@@ -924,7 +924,11 @@ def judge_messages(
     data: dict[str, Any] = {
         "requirements": [
             {"id": item.id, "statement": item.statement}
-            | ({"code_reading": measured[item.id]} if item.id in measured else {})
+            | (
+                {("browser" if kind == "app" else "code_reading"): measured[item.id]}
+                if item.id in measured
+                else {}
+            )
             for item in requirements
         ],
         "file": text[:JUDGE_CHARACTERS],
@@ -1975,9 +1979,14 @@ class TurnLedger:
                 # whole file or every page: the judge reads it.
                 to_judge.append(item)
             elif item.method == "code" and item.check.get("part") == "layout":
-                # Read on the built file; undecided, the judge reads it.
+                # Read on the built file; undecided, the judge reads it. A
+                # failure is a lead the judge checks on the file (staging
+                # -223: "every slide except the first" read on the first).
                 layout = layout_result(item, view)
                 if layout.passed is None:
+                    to_judge.append(item)
+                elif layout.passed is False:
+                    code_failed[item.id] = layout
                     to_judge.append(item)
                 else:
                     results[item.id] = layout
@@ -2253,7 +2262,13 @@ def measured_units(ledger: Ledger, suffix: str) -> set[str]:
     """
     units = size_units(ledger)
     if suffix in {".docx", ".pdf"} and any(
-        item.method == "judge" for item in ledger.active()
+        item.method == "judge"
+        or (
+            item.method == "code"
+            and item.check.get("part") == "size"
+            and item.check.get("unit") == "pages"
+        )
+        for item in ledger.active()
     ):
         units.add("pages")
     return units

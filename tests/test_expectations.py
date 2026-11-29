@@ -1301,6 +1301,52 @@ class CodeReadingReview(DocumentBase):
         self.assertEqual(payload["code_failed_confirmed"], 2)
         self.assertEqual(payload["code_failed_overturned"], 3)
 
+    async def test_a_failed_layout_reading_is_reviewed_too(self) -> None:
+        seen: list[dict[str, Any]] = []
+
+        async def complete(payload: dict[str, Any], seconds: float) -> dict[str, Any]:
+            data = json.loads(payload["messages"][-1]["content"])
+            seen.extend(data["requirements"])
+            return {
+                "text": json.dumps(
+                    {"results": [{"id": "R1", "met": True, "why": "slides 2 to 4"}]}
+                )
+            }
+
+        ledger = expectations.Ledger("deck")
+        ledger.apply(
+            {
+                "new": [
+                    {
+                        "statement": "Every slide except the first has 3 bullets",
+                        "method": "code",
+                        "part": "layout",
+                        "rule": "items",
+                        "count": 3,
+                        "where": "slide",
+                    }
+                ]
+            },
+            1,
+            ["Make a deck where every slide except the first has 3 bullets"],
+        )
+        turn = expectations.TurnLedger(
+            "deck:y", ledger, "atlas-test", "en", complete=complete
+        )
+        failed = expectations.Result("R1", False, "measured on the built file: 0")
+        with patch.object(expectations, "layout_result", return_value=failed):
+            result = (
+                await turn.check_document(
+                    _content("Garden", [{"heading": "Plan", "bullets": ["a"]}]),
+                    "Garden\nPlan\n- a",
+                    expectations.JUDGE_SECONDS,
+                    view=object(),
+                )
+            )[0]
+        self.assertTrue(result.passed)
+        self.assertEqual(seen[0]["code_reading"], failed.how)
+        self.assertEqual(turn.code_failed_overturned, 1)
+
 
 def _renderer() -> bool:
     from services.retrieval import deliverable_render
