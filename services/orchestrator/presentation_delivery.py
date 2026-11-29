@@ -3,7 +3,6 @@
 import asyncio
 from decimal import Decimal
 import json
-import os
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -463,11 +462,7 @@ def build_project_document(
             capture_output=True,
             timeout=min(timeout, 30),
             cwd=Path(__file__).resolve().parents[2],
-            env={
-                **os.environ,
-                "OPENBLAS_NUM_THREADS": "1",
-                "OMP_NUM_THREADS": "1",
-            },
+            env={},
         )
     except subprocess.TimeoutExpired:
         raise ValueError("Document verification timed out") from None
