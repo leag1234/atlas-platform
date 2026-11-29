@@ -862,7 +862,9 @@ JUDGE_SYSTEM = (
     "shows only in a later state (after "
     "a press, when a timer ends, at the end of a game) is met when the code "
     'shows it and makes it work in that state; a requirement\'s "browser" '
-    "field says what a browser saw when the app opened. "
+    "field says what a browser saw when the app opened. A requirement's "
+    '"code_reading" field is a lead to look at, not a verdict; decide from '
+    "the file. "
     'Reply with JSON only: {"results": [{"id": "R1", "met": '
     'true, "why": "at most 15 words in English"}]}'
 )
@@ -922,7 +924,11 @@ def judge_messages(
     data: dict[str, Any] = {
         "requirements": [
             {"id": item.id, "statement": item.statement}
-            | ({"browser": measured[item.id]} if item.id in measured else {})
+            | (
+                {("browser" if kind == "app" else "code_reading"): measured[item.id]}
+                if item.id in measured
+                else {}
+            )
             for item in requirements
         ],
         "file": text[:JUDGE_CHARACTERS],
@@ -1570,9 +1576,10 @@ def document_result(
             table
             for section, table in tables
             if has(
-                str(section.heading)
-                + " "
-                + " ".join(str(cell) for cell in table.headers)
+                " ".join(
+                    [str(section.heading), *(str(cell) for cell in table.headers)]
+                    + [str(cell) for row in getattr(table, "rows", ()) for cell in row]
+                )
             )
         ]
         if not matching:
@@ -1666,6 +1673,8 @@ class TurnLedger:
     extraction_calls: int = 0
     judge_calls: int = 0
     repairs: int = 0
+    code_failed_confirmed: int = 0
+    code_failed_overturned: int = 0
     cost_eur: Decimal = Decimal(0)
     events: list[str] = field(default_factory=list)
     # Added to the turn's spending (GatewayModel.spent) as calls are made.
@@ -1945,7 +1954,7 @@ class TurnLedger:
             seconds,
             {key: result.how for key, result in unseen.items()},
         )
-        for key, result in judged.items():
+        for key, result in (judged or {}).items():
             if result.passed is None and key in unseen:
                 result = Result(key, None, unseen[key].how + "; " + result.how)
             results[key] = result
@@ -1962,6 +1971,7 @@ class TurnLedger:
     ) -> list[Result]:
         results: dict[str, Result] = {}
         to_judge: list[Requirement] = []
+        code_failed: dict[str, Result] = {}
         part_scoped = layout_part_scoped(self.ledger.active())
         for item in self.ledger.active():
             if item.id in part_scoped:
@@ -1969,14 +1979,28 @@ class TurnLedger:
                 # whole file or every page: the judge reads it.
                 to_judge.append(item)
             elif item.method == "code" and item.check.get("part") == "layout":
-                # Read on the built file; undecided, the judge reads it.
+                # Read on the built file; undecided, the judge reads it. A
+                # failure is a lead the judge checks on the file (staging
+                # -223: "every slide except the first" read on the first).
                 layout = layout_result(item, view)
                 if layout.passed is None:
+                    to_judge.append(item)
+                elif layout.passed is False:
+                    code_failed[item.id] = layout
                     to_judge.append(item)
                 else:
                     results[item.id] = layout
             elif item.method == "code" and "part" in item.check:
-                results[item.id] = document_result(item, content, text, measures)
+                result = document_result(item, content, text, measures)
+                # A failed reading of where something is (a title, a table, a
+                # slide) is a lead for the reviewer; a measured length (pages,
+                # words, slides) is a fact and stays (the compact relayout and
+                # the refusal rely on it).
+                if result.passed is False and item.check.get("part") != "size":
+                    code_failed[item.id] = result
+                    to_judge.append(item)
+                else:
+                    results[item.id] = result
             elif (named := file_name_result(item, name)) is not None:
                 # The file's name is a fact of the deliverable, never read in
                 # its text (staging -160).
@@ -1991,9 +2015,34 @@ class TurnLedger:
             if isinstance(value := (measures or {}).get(unit), int)
             and not isinstance(value, bool)
         }
-        results.update(
-            await self.judge(to_judge, text, seconds, facts=facts, name=name)
+        judged = await self.judge(
+            to_judge,
+            text,
+            seconds,
+            measured={key: result.how for key, result in code_failed.items()},
+            facts=facts,
+            name=name,
         )
+        confirmed = 0
+        overturned = 0
+        for key, result in (judged or {}).items():
+            if key not in code_failed:
+                results[key] = result
+            elif result.passed is None:
+                results[key] = code_failed[key]
+            else:
+                confirmed += result.passed is False
+                overturned += result.passed is True
+                results[key] = (
+                    replace(result, how=code_failed[key].how)
+                    if result.passed is False
+                    else result
+                )
+        results.update(
+            {key: result for key, result in code_failed.items() if key not in judged}
+        )
+        self.code_failed_confirmed += confirmed
+        self.code_failed_overturned += overturned
         return [results[item.id] for item in self.ledger.active() if item.id in results]
 
     def settle(self, results: Sequence[Result]) -> None:
@@ -2041,6 +2090,8 @@ class TurnLedger:
                     "extraction_calls": self.extraction_calls,
                     "judge_calls": self.judge_calls,
                     "gateway_calls": self.calls,
+                    "code_failed_confirmed": self.code_failed_confirmed,
+                    "code_failed_overturned": self.code_failed_overturned,
                     "failed_calls": len(self.failed_calls),
                     "failed_call_causes": self.failed_calls,
                     "repairs": self.repairs,
