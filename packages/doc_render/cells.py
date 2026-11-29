@@ -21,6 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import lru_cache
+from html.parser import HTMLParser
 import re
 
 # Columns a workbook table may have, and what a page or a slide still shows
@@ -34,6 +35,7 @@ class Span:
     text: str
     bold: bool = False
     italic: bool = False
+    underline: bool = False
 
 
 @dataclass(frozen=True)
@@ -60,6 +62,10 @@ class Reading:
         return bool(self.spans) and all(span.italic for span in self.spans)
 
     @property
+    def underline(self) -> bool:
+        return bool(self.spans) and all(span.underline for span in self.spans)
+
+    @property
     def stored(self) -> str:
         """The text a reopened workbook gives for this cell."""
         return self.text if self.number is None else str(self.number)
@@ -81,12 +87,85 @@ INLINE = re.compile(
 )
 
 
+class _InlineHTML(HTMLParser):
+    """Inline HTML read as document text, never shown as its tags."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.spans: list[Span] = []
+        self.styles: list[tuple[bool, bool, bool]] = [(False, False, False)]
+        self.changed = False
+
+    @staticmethod
+    def _same(left: Span, right: Span) -> bool:
+        return (left.bold, left.italic, left.underline) == (
+            right.bold,
+            right.italic,
+            right.underline,
+        )
+
+    def _add(self, text: str) -> None:
+        if not text:
+            return
+        bold, italic, underline = self.styles[-1]
+        if self.spans and self._same(self.spans[-1], Span("", bold, italic, underline)):
+            self.spans[-1] = Span(self.spans[-1].text + text, bold, italic, underline)
+        else:
+            self.spans.append(Span(text, bold, italic, underline))
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.changed = True
+        if tag == "br":
+            self._add("\n")
+        elif tag in ("b", "strong"):
+            self.styles.append((True, self.styles[-1][1], self.styles[-1][2]))
+        elif tag in ("i", "em"):
+            self.styles.append((self.styles[-1][0], True, self.styles[-1][2]))
+        elif tag == "u":
+            self.styles.append((*self.styles[-1][:2], True))
+
+    def handle_endtag(self, tag: str) -> None:
+        self.changed = True
+        if tag in ("b", "strong", "i", "em", "u") and len(self.styles) > 1:
+            self.styles.pop()
+
+    def handle_data(self, data: str) -> None:
+        self._add(data)
+
+    def handle_entityref(self, name: str) -> None:
+        self._add(f"&{name};")
+
+    def handle_charref(self, name: str) -> None:
+        self._add(f"&#{name};")
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+        if tag in ("b", "strong", "i", "em", "u"):
+            self.styles.pop()
+
+
+@lru_cache(maxsize=4096)
+def html_spans(text: str) -> tuple[Span, ...] | None:
+    """Styled spans for inline HTML, or None when the text has no HTML tag."""
+    parser = _InlineHTML()
+    parser.feed(text)
+    parser.close()
+    if not parser.changed:
+        return None
+    if not "".join(span.text for span in parser.spans).strip():
+        return None
+    return tuple(parser.spans)
+
+
 @lru_cache(maxsize=4096)
 def spans(text: str, addresses: bool = False) -> tuple[Span, ...]:
     """The text without its inline Markdown markers, with its emphasis.
 
     With addresses, a link keeps its address after its text.
     """
+    html = html_spans(text)
+    if html is not None:
+        return html
     if text.startswith("="):
         # A formula: "*" is a product.
         return (Span(text),)

@@ -268,7 +268,11 @@ def text_block(
     if box:
         # A box to tick is drawn as a shape: the face has no box character.
         text, bullet = rest, True
-    lines = wrap(text, body - (16 if bullet else 0), size)
+    lines = tuple(
+        line
+        for part in text.split("\n")
+        for line in wrap(part, body - (16 if bullet else 0), size)
+    )
     return Block(
         lines=(lines,),
         size=size,
@@ -371,7 +375,11 @@ def pages(
     # is drawn in the face like the body.
     footer = (shown(content.footer),) if content.footer else ()
     for text in (*content.texts(), *footer):
-        if not all(drawable(token) for token in emoji.tokens(checkbox(text)[1])):
+        if not all(
+            drawable(token)
+            for token in emoji.tokens(checkbox(text)[1])
+            if token != "\n"
+        ):
             raise ValueError("unsupported_font_character")
     result: list[tuple[Placed, ...]] = []
     current: list[Placed] = []
@@ -396,7 +404,12 @@ def pages(
             size, leading, pad, row_pad = table_type(len(table.headers))
             for row in table.read():
                 lines = tuple(
-                    wrap(cell.text, g.body / len(row) - 2 * pad, size) for cell in row
+                    tuple(
+                        line
+                        for part in cell.text.split("\n")
+                        for line in wrap(part, g.body / len(row) - 2 * pad, size)
+                    )
+                    for cell in row
                 )
                 body.append(
                     Block(

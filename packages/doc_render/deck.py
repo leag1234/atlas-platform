@@ -205,14 +205,20 @@ def runs(
     paragraph: Any, spans: tuple[Span, ...], size: float, color: str, bold: bool
 ) -> None:
     for span in spans:
-        run = paragraph.add_run()
-        # Never a line break inside a number or between it and its unit.
-        run.text = bound(span.text)
-        run.font.name = FACE
-        run.font.size = Pt(size)
-        run.font.bold = bold or span.bold or None
-        run.font.italic = span.italic or None
-        run.font.color.rgb = rgb(color)
+        pieces = bound(span.text).split("\n")
+        for index, piece in enumerate(pieces):
+            if index:
+                paragraph._p.add_br()
+                run = paragraph.add_run()
+            else:
+                run = paragraph.add_run()
+            run.text = piece
+            run.font.name = FACE
+            run.font.size = Pt(size)
+            run.font.bold = bold or span.bold or None
+            run.font.italic = span.italic or None
+            run.font.underline = span.underline or None
+            run.font.color.rgb = rgb(color)
 
 
 def labelled(text: str) -> tuple[str, str] | None:

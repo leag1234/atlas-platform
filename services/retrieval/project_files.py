@@ -135,7 +135,11 @@ def reopen_artifact(content: bytes, suffix: str) -> bytes:
             capture_output=True,
             timeout=20,
             cwd=Path(__file__).resolve().parents[2],
-            env={},
+            env={
+                **os.environ,
+                "OPENBLAS_NUM_THREADS": "1",
+                "OMP_NUM_THREADS": "1",
+            },
         )
     except subprocess.TimeoutExpired:
         raise ProjectError(
