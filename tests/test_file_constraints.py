@@ -5,6 +5,7 @@ the slide rather than in its notes, counts on each slide (docs/33)."""
 from __future__ import annotations
 
 import asyncio
+import json
 import importlib.util
 from pathlib import Path
 import sys
@@ -637,9 +638,15 @@ class InTheLedger(unittest.TestCase):
         by_id = {result.id: result for result in results}
         self.assertIs(by_id["R1"].passed, False)
         self.assertIn("no list", by_id["R1"].how)
-        # R2 is decided by code on a deck (boxes are text there): no judge call.
+        # Both failed code readings go to one reviewer call as leads; the
+        # reviewer confirms R2, and R1, left without a verdict, keeps the code
+        # failure.
         self.assertIs(by_id["R2"].passed, False)
-        self.assertEqual(judged, [])
+        self.assertEqual(len(judged), 1)
+        sent = json.loads(judged[0]["messages"][-1]["content"])["requirements"]
+        self.assertEqual([item["id"] for item in sent], ["R1", "R2"])
+        self.assertTrue(all("code_reading" in item for item in sent))
+        self.assertEqual(turn.code_failed_confirmed, 1)
         self.assertIn("bulleted", expectations.describe_check(ledger.requirements[0]))
 
     def test_bullets_asked_draw_lists(self) -> None:
