@@ -179,8 +179,12 @@ def errors_of(value: object) -> tuple[str, ...]:
     return tuple(str(error) for error in value) if isinstance(value, list) else ()
 
 
-def pasted_texts(messages: Iterable[tuple[str, str]]) -> tuple[Text, ...]:
+def pasted_texts(
+    messages: Iterable[tuple[str, str]], provides_text: bool | None = None
+) -> tuple[Text, ...]:
     """The long texts the person pasted (role, text pairs), as countable texts."""
+    if provides_text is False:
+        return ()
     texts = [
         text
         for role, text in messages

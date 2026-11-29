@@ -146,6 +146,18 @@ class CountingTests(unittest.TestCase):
         self.assertEqual(document["words"], 120)
         self.assertIsNone(document["pages"])
 
+    def test_a_routed_request_is_not_counted_as_a_pasted_text(self) -> None:
+        request = "word " * 120
+        self.assertEqual(
+            document_stats.pasted_texts([("user", request)], provides_text=False),
+            (),
+        )
+        self.assertEqual(
+            len(document_stats.pasted_texts([("user", request)], provides_text=True)),
+            1,
+        )
+        self.assertEqual(len(document_stats.pasted_texts([("user", request)])), 1)
+
     def test_errors_filename_and_arguments(self) -> None:
         texts = [paged_text(), document_stats.Text("annexe.txt", "Budget annexe.")]
         one = document_stats.execute(

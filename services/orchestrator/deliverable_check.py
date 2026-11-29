@@ -1072,9 +1072,7 @@ def documents_given() -> bool | None:
     sources = document_quotes.current.get()
     if sources is None:
         return None
-    return bool(sources.provided) or any(
-        len(text) >= document_quotes.PASTED_MINIMUM for text in sources.conversation
-    )
+    return bool(sources.provided) or bool(sources.pasted_texts())
 
 
 def read_anything() -> bool:

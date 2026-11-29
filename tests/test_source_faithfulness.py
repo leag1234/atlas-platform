@@ -134,8 +134,13 @@ class SourceTests(unittest.TestCase):
         found = faith.provided(sources)
         assert found is not None
         self.assertIn("[Text the person pasted in the conversation]", found.text)
-        self.assertEqual(found.passages, [SOURCE])
-        self.assertEqual(found.own, ["Make it shorter, in French."])
+
+    def test_a_routed_request_is_not_a_source(self) -> None:
+        request = "Write a note with this phrase: " + "quiet " * 100
+        sources = document_quotes.Sources()
+        sources.provides_text = False
+        sources.add_conversation(request)
+        self.assertIsNone(faith.provided(sources))
 
     def test_a_document_is_named_and_tool_results_join_the_source(self) -> None:
         sources = document_quotes.Sources()

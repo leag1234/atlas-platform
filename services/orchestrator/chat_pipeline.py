@@ -1238,6 +1238,11 @@ async def process(request: ChatRequest, item: Interaction) -> None:
     gating = None
     quote_language = ""
     if quotes is not None:
+        from services.orchestrator import request_router
+
+        routed = request_router.decision(request)
+        if routed is not None:
+            quotes.provides_text = routed.provides_text
         for message in request.messages:
             if message.role == "user":
                 quotes.add_conversation(message.text)
@@ -3109,8 +3114,10 @@ async def _process(
     # A counting request over the turn's documents or pasted texts: code counts
     # the full texts before the answer and the model reads the counts as a fact
     # (document_stats.facts; staging -167, 48 written for 85 on this path).
+    routed = request_router.decision(request)
     for pasted_text in document_stats.pasted_texts(
-        (m.role, m.text) for m in request.messages
+        ((m.role, m.text) for m in request.messages),
+        routed.provides_text if routed is not None else None,
     ):
         document_stats.hold(pasted_text)
     counted = (

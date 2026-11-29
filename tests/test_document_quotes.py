@@ -388,6 +388,19 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(counts, {"not_found": 1})
         self.assertIn(NOTES["en"], text)
 
+    def test_a_routed_request_is_not_a_pasted_document(self) -> None:
+        request = (
+            "Write an announcement with exactly four bullets and this phrase: "
+            + "polite " * 80
+        )
+        held = Sources()
+        held.provides_text = False
+        held.add_conversation(request)
+        answer = 'The announcement states: "nothing here is from any document at all".'
+        with patch.dict(os.environ, {"ATLAS_DOCUMENT_QUOTES": "mark"}):
+            text, counts = checked(held, answer, "en", request)
+        self.assertEqual((text, counts), (answer, {}))
+
     def test_log_mode_counts_without_changing(self) -> None:
         answer = "The report states: “the board rejected every tariff increase”."
         with patch.dict(os.environ, {"ATLAS_DOCUMENT_QUOTES": "log"}):

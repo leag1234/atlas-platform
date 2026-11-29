@@ -110,6 +110,20 @@ class ParseTests(unittest.TestCase):
         )
         self.assertIn("states_facts", request_router.SYSTEM)
 
+    def test_the_model_decides_whether_the_message_provides_text(self) -> None:
+        self.assertIsNone(request_router.parse('{"kind": "answer"}').provides_text)
+        self.assertTrue(
+            request_router.parse(
+                '{"kind": "answer", "provides_text": true}'
+            ).provides_text
+        )
+        self.assertFalse(
+            request_router.parse(
+                '{"kind": "answer", "provides_text": false}'
+            ).provides_text
+        )
+        self.assertIn("provides_text", request_router.SYSTEM)
+
     def test_a_broken_delivery_complaint_is_a_fix_request(self) -> None:
         cases = (
             "The seed-trader app shows nothing.",

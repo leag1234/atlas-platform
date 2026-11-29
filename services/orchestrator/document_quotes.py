@@ -366,6 +366,7 @@ class Sources:
         self.evidence: list[str] = []
         self.characters = 0
         self.evidence_characters = 0
+        self.provides_text: bool | None = None
         self._texts: list[Text] | None = None
         self._evidence: list[str] | None = None
         self._names: str | None = None
@@ -415,14 +416,16 @@ class Sources:
             self.add_evidence(value)
 
     def active(self) -> bool:
-        return bool(self.documents) or any(
-            len(text) >= PASTED_MINIMUM for text in self.conversation
-        )
+        return bool(self.documents) or self.pasted_texts() != ()
+
+    def pasted_texts(self) -> tuple[str, ...]:
+        """The conversation texts the turn treats as pasted documents."""
+        if self.provides_text is False:
+            return ()
+        return tuple(text for text in self.conversation if len(text) >= PASTED_MINIMUM)
 
     def count(self) -> int:
-        return len(self.documents) + sum(
-            len(text) >= PASTED_MINIMUM for text in self.conversation
-        )
+        return len(self.documents) + len(self.pasted_texts())
 
     def texts(self) -> list[Text]:
         """Documents and conversation, normalized once per turn."""

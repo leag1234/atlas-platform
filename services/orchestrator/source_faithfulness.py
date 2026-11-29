@@ -343,17 +343,15 @@ class Source:
 
 def provided(sources: Any) -> Source | None:
     """The source a turn holds (document_quotes.Sources), or None without one."""
-    from services.orchestrator.document_quotes import PASTED_MINIMUM
-
     if sources is None:
         return None
     # Passages a search retrieved from an indexed corpus are not a provided
     # source: the answer was not written from them as a whole, and checking
     # them was neither asked nor measured.
     documents = getattr(sources, "provided", [])
-    if not documents and not any(
-        len(text) >= PASTED_MINIMUM for text in sources.conversation
-    ):
+    pasted = getattr(sources, "pasted_texts", None)
+    pasted = pasted() if callable(pasted) else ()
+    if not documents and not pasted:
         return None
     parts: list[str] = []
     passages: list[str] = []
@@ -361,12 +359,11 @@ def provided(sources: Any) -> Source | None:
         parts.append(f"[Document {index}{': ' + name if name else ''}]\n{text}")
         passages.append(text)
     own: list[str] = []
-    for text in sources.conversation:
-        if len(text) >= PASTED_MINIMUM:
-            parts.append("[Text the person pasted in the conversation]\n" + text)
-            passages.append(text)
-        else:
-            own.append(text)
+    for text in pasted:
+        parts.append("[Text the person pasted in the conversation]\n" + text)
+        passages.append(text)
+    pasted_set = set(pasted)
+    own.extend(text for text in sources.conversation if text not in pasted_set)
     if own:
         parts.append("[The person's other messages]\n" + "\n".join(own))
     if sources.evidence:
