@@ -992,7 +992,11 @@ class DocumentBase(unittest.IsolatedAsyncioTestCase):
                 "text": json.dumps(
                     {
                         "results": [
-                            {"id": r["id"], "met": True} for r in data["requirements"]
+                            {
+                                "id": r["id"],
+                                "met": "code_reading" not in r,
+                            }
+                            for r in data["requirements"]
                         ]
                     }
                 )
@@ -1152,6 +1156,150 @@ class DocumentScenarios(DocumentBase):
         self.assertEqual(len(gaps), 2)
         self.assertIn("the file has 3 slides, at least 4 were asked", gaps[0])
         self.assertIn("ticket", gaps[1])
+
+
+class CodeReadingReview(DocumentBase):
+    """A failed code reading is a lead for the reviewer, never the verdict."""
+
+    def ledger_turn(self, complete: Any) -> expectations.TurnLedger:
+        ledger = expectations.Ledger("deck")
+        ledger.apply(
+            {
+                "new": [
+                    {
+                        "statement": "A slide on ticket prices",
+                        "method": "code",
+                        "part": "slide",
+                        "words": ["ticket", "price"],
+                    }
+                ]
+            },
+            1,
+            ["Make a deck with a slide on ticket prices"],
+        )
+        return expectations.TurnLedger(
+            "deck:x", ledger, "atlas-unconfigured", "en", complete=complete
+        )
+
+    async def reviewed(self, met: bool | None) -> tuple[expectations.Result, Any]:
+        async def complete(payload: dict[str, Any], seconds: float) -> dict[str, Any]:
+            data = json.loads(payload["messages"][-1]["content"])
+            requirement_id = data["requirements"][0]["id"]
+            if met is None:
+                raise ValueError("no reviewer")
+            return {
+                "text": json.dumps(
+                    {
+                        "results": [
+                            {
+                                "id": requirement_id,
+                                "met": met,
+                                "why": "the file shows it",
+                            }
+                        ]
+                    }
+                )
+            }
+
+        turn = self.ledger_turn(complete)
+        content = _content(
+            "Riverside",
+            [{"heading": "Cover", "bullets": ["one", "two", "three"]}],
+        )
+        results = await turn.check_document(
+            content, "Riverside\nCover\none", expectations.JUDGE_SECONDS
+        )
+        return results[0], turn
+
+    async def test_a_reviewer_can_overturn_a_failed_code_reading(self) -> None:
+        result, turn = await self.reviewed(True)
+        self.assertTrue(result.passed)
+        self.assertEqual(turn.code_failed_overturned, 1)
+        self.assertEqual(turn.code_failed_confirmed, 0)
+
+    async def test_a_reviewer_can_confirm_a_failed_code_reading(self) -> None:
+        result, turn = await self.reviewed(False)
+        self.assertFalse(result.passed)
+        self.assertEqual(turn.code_failed_overturned, 0)
+        self.assertEqual(turn.code_failed_confirmed, 1)
+
+    async def test_a_failed_code_reading_stands_without_a_reviewer(self) -> None:
+        result, turn = await self.reviewed(None)
+        self.assertFalse(result.passed)
+        self.assertIn('no slide title contains "ticket" or "price"', result.how)
+        self.assertEqual(turn.code_failed_overturned, 0)
+        self.assertEqual(turn.code_failed_confirmed, 0)
+
+    async def test_a_code_pass_is_never_sent_to_the_reviewer(self) -> None:
+        async def complete(payload: dict[str, Any], seconds: float) -> dict[str, Any]:
+            raise AssertionError("the passing code check was sent to the reviewer")
+
+        ledger = expectations.Ledger("document")
+        ledger.apply(
+            {
+                "new": [
+                    {
+                        "statement": "Title: Riverside",
+                        "method": "code",
+                        "part": "title",
+                        "words": ["Riverside"],
+                    }
+                ]
+            },
+            1,
+            ["Write the report"],
+        )
+        turn = expectations.TurnLedger(
+            "document:x", ledger, "atlas-test", "en", complete=complete
+        )
+        result = (
+            await turn.check_document(
+                _content("Riverside", [{"heading": "Notes", "paragraphs": ["Text"]}]),
+                "Riverside\nNotes\nText",
+                30,
+            )
+        )[0]
+        self.assertTrue(result.passed)
+
+    def test_a_table_is_found_by_its_rows_and_cells(self) -> None:
+        item = expectations.Requirement(
+            "R1",
+            "A table with rent 300 and a Total row",
+            1,
+            method="code",
+            check={"part": "table", "words": ["rent", "300", "total"]},
+        )
+        content = _content(
+            "Costs",
+            [
+                {
+                    "heading": "Costs",
+                    "tables": [
+                        {
+                            "headers": ["Item", "Amount"],
+                            "rows": [
+                                ["rent", "300"],
+                                ["tools", "120"],
+                                ["Total", "420"],
+                            ],
+                        }
+                    ],
+                }
+            ],
+        )
+        self.assertTrue(expectations.document_result(item, content, "Costs").passed)
+        missing = _content("Costs", [{"heading": "Costs", "paragraphs": ["No table"]}])
+        self.assertFalse(expectations.document_result(item, missing, "Costs").passed)
+
+    def test_the_expectations_log_carries_the_review_counters(self) -> None:
+        turn = self.ledger_turn(None)
+        turn.code_failed_confirmed = 2
+        turn.code_failed_overturned = 3
+        with patch.object(expectations.log, "warning") as warning:
+            turn.log([expectations.Result("R1", True)])
+        payload = json.loads(warning.call_args.args[0])
+        self.assertEqual(payload["code_failed_confirmed"], 2)
+        self.assertEqual(payload["code_failed_overturned"], 3)
 
 
 def _renderer() -> bool:
