@@ -179,13 +179,15 @@ def errors_of(value: object) -> tuple[str, ...]:
     return tuple(str(error) for error in value) if isinstance(value, list) else ()
 
 
-def pasted_texts(messages: Iterable[tuple[str, str]]) -> tuple[Text, ...]:
+def pasted_texts(
+    messages: Iterable[tuple[str, str]], provides_text: bool | None = None
+) -> tuple[Text, ...]:
     """The long texts the person pasted (role, text pairs), as countable texts."""
-    texts = [
-        text
-        for role, text in messages
-        if role == "user" and len(text) >= PASTED_MINIMUM
-    ]
+    given = [text for role, text in messages if role == "user"]
+    # The routed decision reads the last message only (see document_quotes).
+    if provides_text is False:
+        given = given[:-1]
+    texts = [text for text in given if len(text) >= PASTED_MINIMUM]
     return tuple(
         Text(f"pasted text {index}", text, pasted=True)
         for index, text in enumerate(texts, start=1)
