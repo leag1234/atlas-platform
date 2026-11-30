@@ -757,5 +757,62 @@ class UnitFacts(unittest.TestCase):
         self.assertIn("During", headings)
 
 
+class FromUnit(unittest.TestCase):
+    """A rule from slide n on: the cover is not one of the slides asked
+    (staging -229..-231: every such deck failed on its cover)."""
+
+    def deck_view(self) -> Any:
+        content = Content.model_validate(
+            {
+                "title": "Lantern walk",
+                "sections": [
+                    {"heading": "Lantern walk", "bullets": ["A walk at dusk"]},
+                    {"heading": "Goals", "bullets": ["Meet", "Walk", "Sing"]},
+                    {"heading": "Budget", "bullets": ["Crate", "Wax", "Map"]},
+                    {"heading": "Risks", "bullets": ["Rain", "Wind", "Dark"]},
+                ],
+            }
+        )
+        return built(content, ".pptx")[1]
+
+    def rule(self, check: dict[str, Any]) -> Any:
+        method, normal = expectations.normalized_check("deck", check)
+        assert method == "code", check
+        return expectations.Requirement(
+            "R1", "statement", 1, method=method, check=normal
+        )
+
+    def test_items_from_the_second_slide(self) -> None:
+        view = self.deck_view()
+        base = {
+            "method": "code",
+            "part": "layout",
+            "rule": "items",
+            "count": 3,
+            "where": "each",
+        }
+        self.assertIs(expectations.layout_result(self.rule(base), view).passed, False)
+        self.assertIs(
+            expectations.layout_result(self.rule({**base, "from": 2}), view).passed,
+            True,
+        )
+
+    def test_titles_from_the_second_slide(self) -> None:
+        view = self.deck_view()
+        check = {
+            "method": "code",
+            "part": "layout",
+            "rule": "titles",
+            "texts": ["Goals", "Budget", "Risks"],
+        }
+        self.assertIs(expectations.layout_result(self.rule(check), view).passed, False)
+        self.assertIs(
+            expectations.layout_result(self.rule({**check, "from": 2}), view).passed,
+            True,
+        )
+        wrong = {**check, "texts": ["Budget", "Goals", "Risks"], "from": 2}
+        self.assertIs(expectations.layout_result(self.rule(wrong), view).passed, False)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -79,7 +79,7 @@ def _pages(view: View, item: Constraint) -> list[int]:
     if item.page:
         return [item.page]
     if item.each and view.pages:
-        return list(range(1, view.pages + 1))
+        return list(range(max(1, item.start), view.pages + 1))
     return [0]
 
 
@@ -285,8 +285,18 @@ def _one(item: Constraint, view: View) -> tuple[bool | None, str]:
         ]
         if item.kind == "items":
             # Every list item counts: the style is list_style's to check, so a
-            # list in the wrong style does not hide a wrong count.
-            return _relation(len(listed), item), f"{where}{len(listed)} item(s)"
+            # list in the wrong style does not hide a wrong count. A deck draws
+            # its points as a list, as cards, or as lines on a closing slide:
+            # on a slide with no list, its cards (else its lines) are its items
+            # (staging -229..-231, "three bullet points per slide" counted 0 on
+            # every deck). A paragraph beside a list is not one of its items.
+            points = listed
+            if view.kind == "deck" and not listed:
+                cards = [block for block in blocks if block.kind == "card"]
+                points = cards or [
+                    block for block in blocks if block.kind == "paragraph"
+                ]
+            return _relation(len(points), item), f"{where}{len(points)} item(s)"
         if item.style == "plain":
             return not listed, f"{where}{len(listed)} list item(s)"
         wanted = LIST_KINDS[item.style]
@@ -337,6 +347,9 @@ def _titles(item: Constraint, view: View) -> Result:
                 "",
             )
             titles.append(first)
+        # Titles asked from slide n on ("slides 2 to 5"): the cover is not
+        # one of them (staging -229..-231, every such deck failed on its cover).
+        titles = titles[max(0, item.start - 1) :]
     wanted = [_edges(entry) for entry in item.items]
     seen = [_edges(entry) for entry in titles]
     if seen == wanted:

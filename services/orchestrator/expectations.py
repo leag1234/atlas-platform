@@ -511,6 +511,13 @@ def layout_check(raw: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     if not texts and isinstance(raw.get("text"), str):
         texts = _texts([raw["text"]])
     check: dict[str, Any] = {"part": "layout", "rule": rule}
+    start = raw.get("from")
+    if (
+        isinstance(start, int)
+        and not isinstance(start, bool)
+        and 1 < start <= MAX_COUNT
+    ):
+        check["from"] = start
     where = raw.get("where")
     if isinstance(where, str) and re.fullmatch(
         r"(?:each|footer|header|notes|title|body|(?:page|slide):?\d{1,3})"
@@ -613,6 +620,7 @@ def layout_constraint(item: Requirement) -> Any:
         region=region,
         page=page,
         each=each,
+        start=int(check.get("from") or 0),
         id=item.id,
     )
 
@@ -836,7 +844,7 @@ APP_METHODS = """- "code": a test presses or sets an element in the running app.
 
 DOCUMENT_METHODS = """- "code": a part of the file's content. Fields: "part" (title, section, slide, table, picture, chart, text), "words" (1 to 4 words its heading or text contains, in the file's language), and "count" when the person asked for a number of such parts.
 - "code" with "part": "size" for every size or count the person asked for the whole file: "unit" (slides, pages, words, items, rows, sections, pictures), "count" (a number) and "relation" (exact, about, max, min). For example "cinq diapositives" is {"part": "size", "unit": "slides", "count": 5, "relation": "exact"}, "about one page" is {"part": "size", "unit": "pages", "count": 1, "relation": "about"}, "maximal 300 Wörter" is {"part": "size", "unit": "words", "count": 300, "relation": "max"}, "con tres fotos" is {"part": "size", "unit": "pictures", "count": 3, "relation": "exact"}. A number of pictures, images, photos or illustrations in the whole file is a size in pictures. A size is always its own requirement.
-- "code" with "part": "layout" for how the file is laid out, checked on the built file: "rule" (titles, list_style, items, contains, excludes, order, starts_with, paragraphs) with "texts" (exact texts copied from the person's words: titles in order, a text that must or must not appear), "style" (bullets, numbered, checkboxes, plain) for list_style, "count" and "relation" (exact, min, max) for items and paragraphs, and "where": "each" (on each slide or page), "slide:N" or "page:N", "footer", "header", "notes" (in the speaker notes), or nothing (anywhere on the slides or pages, speaker notes not included). For example the slide titles "Seeds", "Soil", "Water" in this order is {"part": "layout", "rule": "titles", "texts": ["Seeds", "Soil", "Water"]}; three bullet points on each slide is {"part": "layout", "rule": "items", "count": 3, "relation": "exact", "where": "each"} and {"part": "layout", "rule": "list_style", "style": "bullets", "where": "each"}; a footer "Club du mardi" is {"part": "layout", "rule": "contains", "texts": ["Club du mardi"], "where": "footer"}; a heading "Example" on each slide itself, not in the notes, is {"part": "layout", "rule": "contains", "texts": ["Example"], "where": "each"}; four boxes to tick is {"part": "layout", "rule": "items", "count": 4} and {"part": "layout", "rule": "list_style", "style": "checkboxes"}. One rule per requirement.
+- "code" with "part": "layout" for how the file is laid out, checked on the built file: "rule" (titles, list_style, items, contains, excludes, order, starts_with, paragraphs) with "texts" (exact texts copied from the person's words: titles in order, a text that must or must not appear), "style" (bullets, numbered, checkboxes, plain) for list_style, "count" and "relation" (exact, min, max) for items and paragraphs, and "where": "each" (on each slide or page), "slide:N" or "page:N", "footer", "header", "notes" (in the speaker notes), or nothing (anywhere on the slides or pages, speaker notes not included), and "from": N when the rule applies from slide or page N to the end, not to the first ones. For example the slide titles "Seeds", "Soil", "Water" in this order is {"part": "layout", "rule": "titles", "texts": ["Seeds", "Soil", "Water"]}; three bullet points on each slide is {"part": "layout", "rule": "items", "count": 3, "relation": "exact", "where": "each"}; three bullet points on every slide except the first is the same with "from": 2; the titles of slides 2 to 4 "Goals", "Budget", "Risks" in this order is {"part": "layout", "rule": "titles", "texts": ["Goals", "Budget", "Risks"], "from": 2} and {"part": "layout", "rule": "list_style", "style": "bullets", "where": "each"}; a footer "Club du mardi" is {"part": "layout", "rule": "contains", "texts": ["Club du mardi"], "where": "footer"}; a heading "Example" on each slide itself, not in the notes, is {"part": "layout", "rule": "contains", "texts": ["Example"], "where": "each"}; four boxes to tick is {"part": "layout", "rule": "items", "count": 4} and {"part": "layout", "rule": "list_style", "style": "checkboxes"}. One rule per requirement.
 - "judge": only when no part fits (a tone, a style, a quality). A length of the whole file (pages, slides, words, "short", "one page") is a size, never judge."""
 
 JUDGE_SYSTEM = (
