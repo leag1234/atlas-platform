@@ -320,6 +320,24 @@ class RepairFlowTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 self.written = write.await_count
 
+    async def test_the_exact_text_check_reads_the_content_not_the_bytes(self) -> None:
+        # staging -234: it was handed the file's bytes and read nothing.
+        from packages.doc_render.schema import Content
+
+        full = RECORDED["table_five_columns"]
+        tools = publishing_tools(full["request"])
+        replies = replay(full["replies"]["page"])
+        seen: list[Any] = []
+
+        def capture(tools_: Any, content: Any) -> list[str]:
+            seen.append(content)
+            return []
+
+        with patch.object(deliverable_check, "ledger_quote_gaps", capture):
+            await self.publish(tools, full, replies)
+        self.assertTrue(seen)
+        self.assertTrue(all(isinstance(item, (Content, str)) for item in seen), seen)
+
     async def test_gaps_are_refused_once_then_the_repair_is_published(self) -> None:
         short = RECORDED["table_three_of_five_columns"]
         full = RECORDED["table_five_columns"]
