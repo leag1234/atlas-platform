@@ -1621,7 +1621,8 @@ class TotalOrEachSection(unittest.IsolatedAsyncioTestCase):
 
 
 class ReasonedReview(unittest.IsolatedAsyncioTestCase):
-    """The reviewer reasons when it decides code failures, not otherwise."""
+    """The reviewer decides code failures with reasoning off (measured worse
+    with reasoning on, staging -231)."""
 
     async def efforts(self, layout_passes: bool) -> list[str]:
         seen: list[str] = []
@@ -1660,8 +1661,8 @@ class ReasonedReview(unittest.IsolatedAsyncioTestCase):
             )
         return seen
 
-    async def test_a_code_failure_is_decided_with_reasoning(self) -> None:
-        self.assertEqual(await self.efforts(False), ["low"])
+    async def test_a_code_failure_is_decided_without_reasoning(self) -> None:
+        self.assertEqual(await self.efforts(False), ["none"])
 
     async def test_no_code_failure_no_reviewer_call(self) -> None:
         self.assertEqual(await self.efforts(True), [])
