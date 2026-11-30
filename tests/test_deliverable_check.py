@@ -519,5 +519,17 @@ class LedgerExactTexts(unittest.TestCase):
         )
 
 
+class UnverifiedDetailsInFiles(unittest.TestCase):
+    """A detail no source holds is never marked inside the file: the answer
+    names it (decision 2026-11-30)."""
+
+    def test_the_repair_never_asks_for_a_marker_in_the_file(self) -> None:
+        from services.orchestrator.deliverable_check import UNSOURCED_DETAILS
+
+        text = UNSOURCED_DETAILS.format(details="a date")
+        self.assertIn("never write a not-verified marker in the file", text)
+        self.assertNotIn('followed by "(not verified)"', text)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -21,8 +21,8 @@ T8 (code does and checks, the model decides):
   version, a name), read back from the built file (readback.py), is matched by
   code against the turn's evidence: the documents provided, the pages read and
   the tool results (unsourced_details.deliverable_details, the matcher of the
-  answers). One not found is a gap code is sure of: removed, sourced or marked
-  as not verified in the repair;
+  answers). One not found is a gap code is sure of: removed, sourced or kept
+  in the repair, and a kept one is named in the answer, never marked in the file;
 - the first time gaps are found in a turn, the file is not published and the
   agent gets them to repair (one repair attempt); a file published with gaps
   still open carries them, and the closing instruction makes the answer say
@@ -314,11 +314,16 @@ def source_check(
     return asyncio.create_task(run())
 
 
+# A file is the person's to use (a deck to present, a letter to send): a
+# detail no source holds is removed, sourced, or kept as written and named in
+# the answer as not verified (UNSOURCED_NOTE), never marked inside the file
+# (decision 2026-11-30: "(not verified)" was written in 2 to 4 files of 24
+# per pass, in English inside a German deck).
 UNSOURCED_DETAILS = (
     "specific details found in no source of this turn (documents provided, pages "
     "read, tool results): {details} (for each one: remove it, replace it with the "
-    'value a source of this turn states, or keep it followed by "(not '
-    "verified)\" written in the file's language)"
+    "value a source of this turn states, or keep it as written: the answer then "
+    "names it as not verified; never write a not-verified marker in the file)"
 )
 
 
