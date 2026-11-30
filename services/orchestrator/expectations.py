@@ -1819,6 +1819,7 @@ class TurnLedger:
         parse: Callable[[str], Any],
         *,
         fast_first: bool = False,
+        reasoning: str = "none",
     ) -> Any:
         """The parsed reply of the first profile that gives one, or None."""
         started = time.monotonic()
@@ -1833,14 +1834,19 @@ class TurnLedger:
                 if index == len(names) - 1
                 else max(MIN_SECONDS, left * FIRST_SHARE)
             )
-            text = await self._once(messages, tokens, limit, name)
+            text = await self._once(messages, tokens, limit, name, reasoning)
             value = parse(text) if text is not None else None
             if value is not None:
                 return value
         return None
 
     async def _once(
-        self, messages: list[dict[str, Any]], tokens: int, seconds: float, profile: str
+        self,
+        messages: list[dict[str, Any]],
+        tokens: int,
+        seconds: float,
+        profile: str,
+        reasoning: str = "none",
     ) -> str | None:
         payload: dict[str, Any] = {
             "messages": messages,
@@ -1852,7 +1858,7 @@ class TurnLedger:
             "budget_eur": str(
                 CALL_BUDGET_EUR.quantize(Decimal("0.0001"), rounding=ROUND_FLOOR)
             ),
-            "reasoning_effort": "none",
+            "reasoning_effort": reasoning,
             "reasoning_ceiling": "low",
             "sampling_temperature": 0.0,
             "single_attempt": True,
@@ -1962,6 +1968,7 @@ class TurnLedger:
         measured: dict[str, str] | None = None,
         facts: dict[str, Any] | None = None,
         name: str = "",
+        reasoning: str = "none",
     ) -> dict[str, Result]:
         if not requirements:
             return {}
@@ -1980,6 +1987,7 @@ class TurnLedger:
             JUDGE_TOKENS,
             min(seconds, JUDGE_SECONDS),
             lambda reply: parse_judgement(reply, ids),
+            reasoning=reasoning,
         )
         results: dict[str, Result] = {}
         for item in requirements:
@@ -2125,6 +2133,11 @@ class TurnLedger:
             measured={key: result.how for key, result in code_failed.items()},
             facts=facts,
             name=name,
+            # Deciding a code failure (where a count applies, what the units
+            # show) is reasoned: without it the reviewer overturned measured
+            # counts (staging -230: a last slide of 1 point where 3 were
+            # asked, 4 code failures overturned) and confirmed misread scopes.
+            reasoning="low" if code_failed else "none",
         )
         confirmed = 0
         overturned = 0

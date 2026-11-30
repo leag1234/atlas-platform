@@ -1620,5 +1620,52 @@ class TotalOrEachSection(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent, [])
 
 
+class ReasonedReview(unittest.IsolatedAsyncioTestCase):
+    """The reviewer reasons when it decides code failures, not otherwise."""
+
+    async def efforts(self, layout_passes: bool) -> list[str]:
+        seen: list[str] = []
+
+        async def complete(payload: dict[str, Any], seconds: float) -> dict[str, Any]:
+            seen.append(payload["reasoning_effort"])
+            return {"text": json.dumps({"results": [{"id": "R1", "met": True}]})}
+
+        ledger = expectations.Ledger("deck")
+        ledger.apply(
+            {
+                "new": [
+                    {
+                        "statement": "Every slide except the first has 3 bullets",
+                        "method": "code",
+                        "part": "layout",
+                        "rule": "items",
+                        "count": 3,
+                        "where": "slide",
+                    }
+                ]
+            },
+            1,
+            ["Make a deck"],
+        )
+        turn = expectations.TurnLedger(
+            "deck:r", ledger, "atlas-test", "en", complete=complete
+        )
+        verdict = expectations.Result("R1", layout_passes, "" if layout_passes else "0")
+        with patch.object(expectations, "layout_result", return_value=verdict):
+            await turn.check_document(
+                _content("Garden", [{"heading": "Plan", "bullets": ["a"]}]),
+                "Garden",
+                expectations.JUDGE_SECONDS,
+                view=object(),
+            )
+        return seen
+
+    async def test_a_code_failure_is_decided_with_reasoning(self) -> None:
+        self.assertEqual(await self.efforts(False), ["low"])
+
+    async def test_no_code_failure_no_reviewer_call(self) -> None:
+        self.assertEqual(await self.efforts(True), [])
+
+
 if __name__ == "__main__":
     unittest.main()
