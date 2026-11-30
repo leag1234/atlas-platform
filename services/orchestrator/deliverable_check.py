@@ -184,6 +184,12 @@ class Outcome:
     # Statements of a file derived from a provided source that the source does
     # not support (source_faithfulness.py): refused once like a judged gap.
     unsupported: list[str] = field(default_factory=list)
+    # The own-case facts a model found in a file made from nothing the person
+    # gave (own_facts.py): repaired like the others, never stated, as they are
+    # model findings on the very files the 2026-11-30 measure covered (staging
+    # -230: a sentence the person asked word for word was announced as a fact
+    # no source gives).
+    own: list[str] = field(default_factory=list)
     # A new version that could not be judged: the changes the answer must name.
     changed: str = ""
     # Details of the file no source of the turn holds, counted by kind
@@ -1484,17 +1490,20 @@ async def review(
             model.spent += own_cost
         if stated:
             outcome.unsupported.append(own_facts.gap(stated))
+            outcome.own.append(outcome.unsupported[-1])
     outcome.cost_eur = cost
     outcome.seconds = time.monotonic() - started
     outcome.image = page is not None
     if found is None:
         outcome.gaps = deterministic + outcome.unsupported + unchecked(tools)
-        outcome.measured = deterministic + outcome.unsupported + unchecked(tools)
+        outcome.measured = (
+            deterministic + stated_unsupported(outcome) + unchecked(tools)
+        )
         outcome.changed = described(revision)
         return outcome
     outcome.checked = True
     outcome.gaps = certain + outcome.unsupported + found
-    outcome.measured = deterministic + outcome.unsupported
+    outcome.measured = deterministic + stated_unsupported(outcome)
     logging.getLogger(__name__).warning(
         json.dumps(
             {
@@ -1528,10 +1537,16 @@ def unchecked(tools: Any) -> list[str]:
     return []
 
 
+def stated_unsupported(outcome: Outcome) -> list[str]:
+    """The statements a provided source does not support (stated), without
+    the own-case facts only a model found (Outcome.own, not stated)."""
+    return [gap for gap in outcome.unsupported if gap not in outcome.own]
+
+
 def announced(outcome: Outcome) -> list[str]:
     """The gaps stated to the person (Outcome.measured): those measured, and
     always the certain and unsupported ones, in the order of outcome.gaps."""
-    said = {*outcome.measured, *outcome.certain, *outcome.unsupported}
+    said = {*outcome.measured, *outcome.certain, *stated_unsupported(outcome)}
     return [gap for gap in outcome.gaps if gap in said] + [
         gap for gap in outcome.measured if gap not in outcome.gaps
     ]
