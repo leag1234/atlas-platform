@@ -189,11 +189,13 @@ class Outcome:
     # Details of the file no source of the turn holds, counted by kind
     # (detail_gaps): logged with the refusal, never their text.
     details: dict[str, int] = field(default_factory=dict)
-    # The gaps code measured on the file: the only ones the answer states
-    # (owner decision 2026-11-30). A gap only a model found still asks for
-    # the one repair, but is never announced: on 8 passes of 24 files the
-    # model-found gaps announced 45 false defects for about 5 real ones, and
-    # turning the model reviews off left the files as good (40 vs 41 of 48).
+    # The gaps the answer states (owner decision 2026-11-30): those code
+    # measured, and the statements a provided source does not support (their
+    # check was not part of the measure below, so they are still said). A gap
+    # only the model check found still asks for the one repair, but is never
+    # announced: on 8 passes of 24 files the model-found gaps announced 45
+    # false defects for about 5 real ones, and turning the model reviews off
+    # left the files as good (40 vs 41 of 48).
     measured: list[str] = field(default_factory=list)
 
 
@@ -1487,12 +1489,12 @@ async def review(
     outcome.image = page is not None
     if found is None:
         outcome.gaps = deterministic + outcome.unsupported + unchecked(tools)
-        outcome.measured = deterministic + unchecked(tools)
+        outcome.measured = deterministic + outcome.unsupported + unchecked(tools)
         outcome.changed = described(revision)
         return outcome
     outcome.checked = True
     outcome.gaps = certain + outcome.unsupported + found
-    outcome.measured = list(deterministic)
+    outcome.measured = deterministic + outcome.unsupported
     logging.getLogger(__name__).warning(
         json.dumps(
             {
@@ -1526,12 +1528,21 @@ def unchecked(tools: Any) -> list[str]:
     return []
 
 
+def announced(outcome: Outcome) -> list[str]:
+    """The gaps stated to the person (Outcome.measured): those measured, and
+    always the certain and unsupported ones, in the order of outcome.gaps."""
+    said = {*outcome.measured, *outcome.certain, *outcome.unsupported}
+    return [gap for gap in outcome.gaps if gap in said] + [
+        gap for gap in outcome.measured if gap not in outcome.gaps
+    ]
+
+
 def verification(outcome: Outcome) -> dict[str, Any]:
     """The check's result as a Work tool event carries it (VerificationStatus of
     the project contract): the plan closes its check step only on "passed",
     and the closing instruction says "verified" only then (work_plan.py,
     work_closing.py)."""
-    if outcome.measured:
+    if announced(outcome):
         status, reason = "failed", "the file lacks what the request asks"
     elif outcome.gaps:
         # Gaps only a model found are not stated (Outcome.measured), and the
@@ -1575,11 +1586,10 @@ def decide(tools: Any, outcome: Outcome) -> str:
     # a turn always ends with its file. Only the gaps code measured are said in
     # the answer (Outcome.measured).
     _log_decision(outcome, refused=False)
-    if not outcome.measured:
+    said = announced(outcome)
+    if not said:
         return outcome.changed
-    return " ".join(
-        filter(None, (NOTE.format(gaps=joined(outcome.measured)), outcome.changed))
-    )
+    return " ".join(filter(None, (NOTE.format(gaps=joined(said)), outcome.changed)))
 
 
 def _log_decision(outcome: Outcome, *, refused: bool) -> None:
@@ -1590,7 +1600,7 @@ def _log_decision(outcome: Outcome, *, refused: bool) -> None:
                 "event": "deliverable_decision",
                 "refused": refused,
                 "gaps": len(outcome.gaps),
-                "announced": 0 if refused else len(outcome.measured),
+                "announced": 0 if refused else len(announced(outcome)),
                 "certain": len(outcome.certain),
                 "unsupported": len(outcome.unsupported),
                 "checked": outcome.checked,

@@ -1487,7 +1487,9 @@ class ProjectDeliverableTests(ProjectWorkTests):
         self.assertIn("Download notes (13).md", published["text"])
         self.assertNotIn("Download deliverables/", published["text"])
         self.assertIn("saved as notes (13).md", published["note"])
-        self.assertIn("the third section", published["note"])
+        # A gap only the model check found is repaired once, never stated
+        # (owner decision 2026-11-30, deliverable_check.announced).
+        self.assertNotIn("the third section", published["note"])
         with store(self.app_dsn).scope(
             self.identity("editor"), self.org, self.project
         ) as scope:
@@ -2087,8 +2089,10 @@ class ProjectDeliverableTests(ProjectWorkTests):
             replies[2]["deliverable"]["relative_path"], "Orchard_Report.docx"
         )
         self.assertIn("saved as its new version", replies[2]["note"])
-        self.assertIn("must say so plainly", replies[2]["note"])
-        self.assertIn("Members", replies[2]["note"])
+        # A gap only the model check found is repaired once, never stated
+        # (owner decision 2026-11-30, deliverable_check.announced).
+        self.assertNotIn("must say so plainly", replies[2]["note"])
+        self.assertNotIn("gaps", replies[2])
         with store(self.app_dsn).scope(
             self.identity("editor"), self.org, self.project
         ) as scope:

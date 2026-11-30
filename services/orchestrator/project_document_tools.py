@@ -1055,7 +1055,7 @@ async def publish(
         file_version_ids=[receipt["file_version_id"]],
         read_input=dict(file_id=receipt["id"], version=receipt["file_version_id"]),
         **note,
-        **(dict(gaps=checked.gaps) if lacking else {}),
+        **(dict(gaps=deliverable_check.announced(checked)) if lacking else {}),
         # The length measured on the built file: the only one the closing
         # may state (work_closing.py).
         **(dict(length=length) if length else {}),

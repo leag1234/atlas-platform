@@ -209,7 +209,9 @@ class JudgedLengthTests(unittest.IsolatedAsyncioTestCase):
             self.assertGreaterEqual(render.call_count, 2)
         self.assertNotIn("error", second, second)
         self.assertEqual(second["length"], {"pages": 2})
-        self.assertTrue(any("About one page long" in gap for gap in second["gaps"]))
+        # The length was judged by the reviewer alone: the measured pages are
+        # given (length), the judged gap is not stated (deliverable_check.announced).
+        self.assertNotIn("gaps", second)
         closing = work_closing.closing_step(
             Mock(selection=None), True, [("publish_document", second)]
         )
