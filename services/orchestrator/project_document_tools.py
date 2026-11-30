@@ -856,7 +856,15 @@ async def publish(
         checked = await review(document)
     # Exact texts the ledger read in the request, without quotation marks:
     # known only now, once the ledger has read the turn.
-    exact = deliverable_check.ledger_quote_gaps(tools, document.content)
+    # The Content the file was built from, else the text of its verified
+    # preview: document.content holds the file's bytes (VerifiedDocument),
+    # which the check cannot read (staging -234: it read nothing).
+    exact = deliverable_check.ledger_quote_gaps(
+        tools,
+        content
+        if content is not None
+        else bytes(document.preview).decode("utf-8", "replace"),
+    )
     if exact:
         checked.certain = exact + checked.certain
         checked.gaps = exact + checked.gaps
