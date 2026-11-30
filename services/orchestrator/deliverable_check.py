@@ -594,9 +594,13 @@ def ledger_quote_gaps(tools: Any, content: Any) -> list[str]:
     known when the review starts); quoted texts are quote_gaps' own."""
     from services.orchestrator.expectations import TurnLedger
 
+    from packages.doc_render.schema import Content
+
     turn = getattr(tools, "expectations", None)
-    if not isinstance(turn, TurnLedger) or content is None:
+    if not isinstance(turn, TurnLedger) or not isinstance(content, (Content, str)):
         return []
+    # Content as laid out, or the text itself (a file given as Markdown text).
+    shown_text = drawn_text(content) if isinstance(content, Content) else content
     request = getattr(tools, "request_text", "")
     earlier = getattr(tools, "earlier_requests", None)
     requests = [
@@ -619,7 +623,7 @@ def ledger_quote_gaps(tools: Any, content: Any) -> list[str]:
                 exact = _verbatim(text)
                 if exact not in quoted and exact not in texts:
                     texts.append(exact)
-    changed = changed_quotes(texts, drawn_text(content))
+    changed = changed_quotes(texts, shown_text)
     if not changed:
         return []
     return [QUOTED_CHANGED.format(quotes=", ".join(changed[:6]))]
