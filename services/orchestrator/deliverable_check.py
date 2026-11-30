@@ -189,6 +189,12 @@ class Outcome:
     # Details of the file no source of the turn holds, counted by kind
     # (detail_gaps): logged with the refusal, never their text.
     details: dict[str, int] = field(default_factory=dict)
+    # The gaps code measured on the file: the only ones the answer states
+    # (owner decision 2026-11-30). A gap only a model found still asks for
+    # the one repair, but is never announced: on 8 passes of 24 files the
+    # model-found gaps announced 45 false defects for about 5 real ones, and
+    # turning the model reviews off left the files as good (40 vs 41 of 48).
+    measured: list[str] = field(default_factory=list)
 
 
 def described(revision: dict[str, Any] | None) -> str:
@@ -1298,8 +1304,18 @@ async def review(
         )
     outcome.certain = certain
     outcome.details = found_details[1]
-    deterministic = certain + (
-        [LEFT_OUT.format(characters=" ".join(missing))] if missing else []
+    listed = getattr(tools, "pictures_pending", None)
+    pending = [
+        label
+        for label in (listed if isinstance(listed, list) else [])
+        if isinstance(label, str)
+    ]
+    deterministic = (
+        certain
+        + ([LEFT_OUT.format(characters=" ".join(missing))] if missing else [])
+        # Pictures this turn had no time to draw are a measure, stated in the
+        # answer (only the model check wrote them before: Outcome.measured).
+        + ([NOT_DRAWN.format(items=", ".join(pending[:20]))] if pending else [])
     )
     model = getattr(tools, "check_model", None)
     request = getattr(tools, "request_text", "")
@@ -1316,16 +1332,11 @@ async def review(
         or seconds < MIN_SECONDS
     ):
         outcome.gaps = deterministic + (unchecked(tools) if count < MAX_CHECKS else [])
+        outcome.measured = list(outcome.gaps)
         outcome.changed = described(revision)
         return outcome
     tools.deliverable_checks = count + 1
     strict = bool(getattr(model, "strict", False))
-    listed = getattr(tools, "pictures_pending", None)
-    pending = [
-        label
-        for label in (listed if isinstance(listed, list) else [])
-        if isinstance(label, str)
-    ]
     plan = getattr(tools, "picture_plan", None)
     asked = getattr(plan, "pictures", None)
     measured = facts(
@@ -1366,6 +1377,7 @@ async def review(
         allowance = min(allowance, spent_left)
     if allowance <= 0:
         outcome.gaps = deterministic
+        outcome.measured = list(deterministic)
         outcome.changed = described(revision)
         return outcome
     from services.orchestrator.work_pictures import plan_profiles
@@ -1475,10 +1487,12 @@ async def review(
     outcome.image = page is not None
     if found is None:
         outcome.gaps = deterministic + outcome.unsupported + unchecked(tools)
+        outcome.measured = deterministic + unchecked(tools)
         outcome.changed = described(revision)
         return outcome
     outcome.checked = True
     outcome.gaps = certain + outcome.unsupported + found
+    outcome.measured = list(deterministic)
     logging.getLogger(__name__).warning(
         json.dumps(
             {
@@ -1493,6 +1507,12 @@ async def review(
         )
     )
     return outcome
+
+
+NOT_DRAWN = (
+    "the pictures of these items could not be drawn in this turn and are not "
+    "in the file: {items}"
+)
 
 
 def unchecked(tools: Any) -> list[str]:
@@ -1511,8 +1531,12 @@ def verification(outcome: Outcome) -> dict[str, Any]:
     the project contract): the plan closes its check step only on "passed",
     and the closing instruction says "verified" only then (work_plan.py,
     work_closing.py)."""
-    if outcome.gaps:
+    if outcome.measured:
         status, reason = "failed", "the file lacks what the request asks"
+    elif outcome.gaps:
+        # Gaps only a model found are not stated (Outcome.measured), and the
+        # file is not called verified either.
+        status, reason = "not_run", "the file could not be verified on every point"
     elif outcome.checked:
         status, reason = "passed", "the file was checked against the request"
     else:
@@ -1546,12 +1570,15 @@ def decide(tools: Any, outcome: Outcome) -> str:
         tools.deliverable_refused = True
         _log_decision(outcome, refused=True)
         raise ValueError(REFUSAL.format(gaps=joined(outcome.gaps)))
-    # Published with its gaps, said in the answer: a turn refuses a file at
-    # most once, whichever check finds the gaps (expectations.document_refusal
-    # shares the flag), so a turn always ends with its file.
+    # Published with its gaps: a turn refuses a file at most once, whichever
+    # check finds the gaps (expectations.document_refusal shares the flag), so
+    # a turn always ends with its file. Only the gaps code measured are said in
+    # the answer (Outcome.measured).
     _log_decision(outcome, refused=False)
+    if not outcome.measured:
+        return outcome.changed
     return " ".join(
-        filter(None, (NOTE.format(gaps=joined(outcome.gaps)), outcome.changed))
+        filter(None, (NOTE.format(gaps=joined(outcome.measured)), outcome.changed))
     )
 
 
@@ -1563,6 +1590,7 @@ def _log_decision(outcome: Outcome, *, refused: bool) -> None:
                 "event": "deliverable_decision",
                 "refused": refused,
                 "gaps": len(outcome.gaps),
+                "announced": 0 if refused else len(outcome.measured),
                 "certain": len(outcome.certain),
                 "unsupported": len(outcome.unsupported),
                 "checked": outcome.checked,

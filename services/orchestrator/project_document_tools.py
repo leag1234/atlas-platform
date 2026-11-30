@@ -860,6 +860,7 @@ async def publish(
         absent = slide_parts.missing(document.content, asked_parts)
         if absent:
             checked.gaps = absent + checked.gaps
+            checked.measured = absent + checked.measured
     # A repair that cannot fit in the turn is not asked: the file is
     # published with its gaps named (keep_for_delivery).
     keep_for_delivery(tools, time.monotonic() - began, revision)
@@ -867,6 +868,10 @@ async def publish(
     ledger_gaps = expectations.document_gaps(tools, ledger_results)
     if ledger_gaps:
         checked.gaps = ledger_gaps + checked.gaps
+        checked.measured = (
+            expectations.document_gaps(tools, ledger_results, measured_only=True)
+            + checked.measured
+        )
     lacking = deliverable_check.decide(tools, checked)
     publisher = ProjectPublisher(execution)
     note: dict[str, str] = {}

@@ -251,7 +251,11 @@ class PendingPictureTests(unittest.TestCase):
             turn_tools("a document with one picture per item"),
             pictures_pending=["item 4", "item 5"],
         )
-        outcome = deliverable_check.Outcome(gaps=["two pictures missing"], checked=True)
+        outcome = deliverable_check.Outcome(
+            gaps=["two pictures missing"],
+            measured=["two pictures missing"],
+            checked=True,
+        )
         self.assertIn("must say so", deliverable_check.decide(tools, outcome))
         self.assertFalse(tools.deliverable_refused)
         case = RECORDED["table_five_columns"]
@@ -334,7 +338,7 @@ class RepairFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("lacks", closing)
         self.assertIn("the check passed", closing)
 
-    async def test_a_gap_left_after_the_repair_is_said_in_the_answer(self) -> None:
+    async def test_a_gap_only_the_model_found_is_repaired_once_never_said(self) -> None:
         short = RECORDED["table_three_of_five_columns"]
         tools = publishing_tools(short["request"])
         replies = replay(short["replies"]["page"], short["replies"]["text"])
@@ -342,13 +346,12 @@ class RepairFlowTests(unittest.IsolatedAsyncioTestCase):
             await self.publish(tools, short, replies)
         result = await self.publish(tools, short, replies)
         self.assertEqual(self.written, 1)
-        self.assertTrue(result["gaps"])
-        self.assertIn("must say so plainly", result["note"])
-        self.assertEqual(result["verification"]["status"], "failed")
-        instruction = closing_step(tools, True, [("publish_document", result)])
-        assert instruction is not None
-        self.assertIn("lacks", instruction)
-        self.assertIn("3 columns", instruction)
+        # Found by the model check alone: never stated to the person, and the
+        # file is not called verified (owner decision 2026-11-30).
+        self.assertNotIn("gaps", result)
+        self.assertEqual(result["verification"]["status"], "not_run")
+        instruction = closing_step(tools, True, [("publish_document", result)]) or ""
+        self.assertNotIn("3 columns", instruction)
         self.assertNotIn("the check passed", instruction)
         self.assertEqual(replies.await_count, 2)
 

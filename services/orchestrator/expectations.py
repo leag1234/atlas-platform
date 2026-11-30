@@ -991,6 +991,10 @@ class Result:
     how: str = ""
     # The element id a passing app check found (Requirement.bound).
     matched: str = ""
+    # Decided on a measure of the file (a code check, the file name), not by
+    # a reviewer alone: only these are stated as met or unmet to the person
+    # (owner decision 2026-11-30; deliverable_check.Outcome.measured).
+    measured: bool = True
 
 
 ROLE_NAMES = {
@@ -1942,7 +1946,9 @@ class TurnLedger:
         for item in requirements:
             verdict = (found or {}).get(item.id)
             if verdict is None:
-                results[item.id] = Result(item.id, None, "the reviewer gave no verdict")
+                results[item.id] = Result(
+                    item.id, None, "the reviewer gave no verdict", measured=False
+                )
             else:
                 results[item.id] = Result(
                     item.id,
@@ -1950,6 +1956,7 @@ class TurnLedger:
                     ""
                     if verdict[0]
                     else "a reviewer reading the file found: " + verdict[1],
+                    measured=False,
                 )
         return results
 
@@ -2087,8 +2094,10 @@ class TurnLedger:
             else:
                 confirmed += result.passed is False
                 overturned += result.passed is True
+                # A failure code measured and the reviewer confirmed is a
+                # measure of the file (Result.measured).
                 results[key] = (
-                    replace(result, how=code_failed[key].how)
+                    replace(result, how=code_failed[key].how, measured=True)
                     if result.passed is False
                     else result
                 )
@@ -2274,7 +2283,11 @@ def status_label(language: str, results: Sequence[Result]) -> str:
     label = _STATUS[language].format(
         passed=sum(result.passed is True for result in results), total=len(results)
     )
-    unchecked = sum(result.passed is None for result in results)
+    # A failure only a reviewer found is not stated as unmet (Result.measured).
+    unchecked = sum(
+        result.passed is None or (result.passed is False and not result.measured)
+        for result in results
+    )
     if unchecked:
         one, many = _STATUS_UNCHECKED[language]
         label += (one if unchecked == 1 else many).format(count=unchecked)
@@ -2556,13 +2569,18 @@ def undrawn_pictures(tools: Any, result: Result) -> bool:
     )
 
 
-def document_gaps(tools: Any, results: Sequence[Result]) -> list[str]:
-    """Unmet requirements of a published file, as deliverable_check gaps."""
+def document_gaps(
+    tools: Any, results: Sequence[Result], measured_only: bool = False
+) -> list[str]:
+    """Unmet requirements of a published file, as deliverable_check gaps;
+    measured_only: those a measure of the file found (Result.measured)."""
     turn = getattr(tools, "expectations", None)
     if not isinstance(turn, TurnLedger):
         return []
     gaps = []
     for result in failed(results):
+        if measured_only and not result.measured:
+            continue
         item = turn.ledger.find(result.id)
         if item is not None:
             gaps.append(
