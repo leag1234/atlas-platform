@@ -1261,6 +1261,45 @@ def tolerance(size: int) -> int:
     return max(1, round(size * ABOUT_SHARE))
 
 
+def _total_or_each(
+    item: Requirement, content: Any, measures: Mapping[str, Any] | None
+) -> bool:
+    """A word count failed on the whole file while every section meets it:
+    whether it was asked per section is a reading of the request, for the
+    reviewer (with the counts per section, unit_facts), not a measure. A
+    measured length otherwise stays a fact (staging -229: "at most 80 words"
+    per section, sections of 32, 26 and 28 words, announced as "106 words,
+    over the limit")."""
+    check = item.check
+    if str(check.get("unit")) != "words" or check.get("where") == "each":
+        return False
+    relation = str(check.get("relation") or "about")
+    size = int(check.get("count") or 0)
+    if relation == "min" or size <= 0:
+        return False
+    counts: list[int] = []
+    for section in list(getattr(content, "sections", ()) or ()):
+        words = sum(
+            len(str(text).split())
+            for text in (
+                *getattr(section, "paragraphs", ()),
+                *getattr(section, "bullets", ()),
+            )
+        )
+        if counts and (
+            getattr(section, "continued", False) or getattr(section, "level", 1) > 1
+        ):
+            counts[-1] += words
+        else:
+            counts.append(words)
+    margin = tolerance(size)
+    return len(counts) > 1 and all(
+        count <= size + (margin if relation == "about" else 0)
+        and (relation != "exact" or count == size)
+        for count in counts
+    )
+
+
 def size_result(
     item: Requirement,
     content: Any,
@@ -2055,7 +2094,10 @@ class TurnLedger:
                 # slide) is a lead for the reviewer; a measured length (pages,
                 # words, slides) is a fact and stays (the compact relayout and
                 # the refusal rely on it).
-                if result.passed is False and item.check.get("part") != "size":
+                if result.passed is False and (
+                    item.check.get("part") != "size"
+                    or _total_or_each(item, content, measures)
+                ):
                     code_failed[item.id] = result
                     to_judge.append(item)
                 else:
