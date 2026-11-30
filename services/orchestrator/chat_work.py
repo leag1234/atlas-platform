@@ -686,6 +686,9 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
         scoped.__dict__["machine_setup_pending"] = True
     before = (item.state, list(item.erreurs), item.reponse)
     failure = ""
+    # The start of the exception's message (its type alone said nothing:
+    # staging -226, a RuntimeError before Work started left no trace).
+    failure_detail = ""
     # The model service's own code and status when it stopped the run (a
     # GatewayError), for the answer that names it.
     provider: tuple[str, int] | None = None
@@ -744,6 +747,7 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
             raise
         except Exception as exc:  # noqa: BLE001 - any Work failure falls back to the chat
             failure = type(exc).__name__
+            failure_detail = " ".join(str(exc).split())[:160]
             from services.orchestrator.model import GatewayError
 
             if isinstance(exc, GatewayError):
@@ -807,11 +811,12 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
             # one the chat then answered alone (staging 2026-11-12).
             logger.warning(
                 "chat_work_incomplete conversation=%s state=%s errors=%s "
-                "exception=%s outcome=%s",
+                "exception=%s outcome=%s detail=%s",
                 chat_conversation_id or "unknown",
                 *stopped,
                 failure,
                 outcome,
+                failure_detail,
             )
 
         produced = str(item.work_failure.get("answer", ""))

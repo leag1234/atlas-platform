@@ -489,14 +489,20 @@ def without_title_line(lines: list[str], title: str) -> list[str]:
 
 def relevelled(
     value: dict[str, Any], content: dict[str, Any], outer: Collection[str]
-) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
+) -> tuple[dict[str, Any], dict[str, Any] | None, list[str]]:
     """A field given one level off is put back at its level, from the two
     schemas alone: an argument of the call (outer) written inside the content
     object, or a field of the content written beside it. Only a field that
     belongs to one level and not the other moves, and never over a different
     value already at its place. Staging -225: a deck's path written inside
     content was refused about fifteen times in a row, each refusal naming the
-    field, and the turn ended with no file."""
+    field, and the turn ended with no file.
+
+    A content object left with nothing of its own (only fields the call also
+    has, such as its title) was the call's arguments written one level down:
+    those fields go up too and the content is None (staging -226: path,
+    sources and slides were lifted out of content, and the title left alone
+    in it was refused as a document without sections)."""
     inner = set(Content.model_fields)
     value, content, moved = dict(value), dict(content), []
     for key in list(content):
@@ -509,6 +515,12 @@ def relevelled(
             if key not in content or content[key] == value[key]:
                 content[key] = value.pop(key)
                 moved.append(key)
+    if moved and all(key in outer for key in content):
+        if all(key not in value or value[key] == content[key] for key in content):
+            moved += [key for key in content if key not in value]
+            value.update(content)
+            value.pop("content", None)
+            return value, None, moved
     return value, content, moved
 
 
