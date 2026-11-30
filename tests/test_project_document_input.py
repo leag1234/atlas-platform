@@ -6,7 +6,12 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 from services.orchestrator.project_document_input import normalize
-from services.orchestrator.project_document_tools import Publish, declarations, execute
+from services.orchestrator.project_document_tools import (
+    ModelPublish,
+    Publish,
+    declarations,
+    execute,
+)
 
 STRICT = dict(
     title="Orion", sections=[dict(heading="Delivery", paragraphs=["59 sites"])]
@@ -173,3 +178,56 @@ class DocumentInputTests(unittest.IsolatedAsyncioTestCase):
             {"type": "string", "minLength": 1, "maxLength": 220000},
             schema["properties"]["content"]["anyOf"],
         )
+
+
+class RelevelledArguments(unittest.TestCase):
+    """A field given one level off is put back at its level (staging -225: a
+    path inside content was refused about fifteen times, and no file came)."""
+
+    outer = ModelPublish.model_fields
+
+    def test_a_call_argument_inside_content_moves_up(self) -> None:
+        value = normalize(
+            dict(content=dict(STRICT, path="plan.docx"), sources=[]), self.outer
+        )
+        self.assertEqual(value["path"], "plan.docx")
+        self.assertNotIn("path", value["content"])
+
+    def test_the_same_argument_at_both_levels_is_kept_once(self) -> None:
+        value = normalize(
+            dict(path="plan.docx", content=dict(STRICT, path="plan.docx"), sources=[]),
+            self.outer,
+        )
+        self.assertEqual(value["path"], "plan.docx")
+
+    def test_a_content_field_beside_content_moves_down(self) -> None:
+        value = normalize(
+            dict(
+                path="plan.docx",
+                content=dict(STRICT),
+                footer="Lantern club",
+                sources=[],
+            ),
+            self.outer,
+        )
+        self.assertEqual(value["content"]["footer"], "Lantern club")
+        self.assertNotIn("footer", value)
+
+    def test_two_different_values_are_still_refused(self) -> None:
+        with self.assertRaisesRegex(ValueError, "content.path"):
+            normalize(
+                dict(
+                    path="plan.docx",
+                    content=dict(STRICT, path="other.docx"),
+                    sources=[],
+                ),
+                self.outer,
+            )
+
+    def test_without_the_call_arguments_nothing_moves(self) -> None:
+        with self.assertRaisesRegex(ValueError, "content.path"):
+            normalize(
+                dict(
+                    path="plan.docx", content=dict(STRICT, path="plan.docx"), sources=[]
+                )
+            )

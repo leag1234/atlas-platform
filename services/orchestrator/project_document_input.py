@@ -1,9 +1,10 @@
 """Model-friendly document input, normalized before the strict render boundary."""
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from difflib import get_close_matches
 import json
+import logging
 from pathlib import PurePosixPath
 import re
 from typing import Any, get_args
@@ -486,8 +487,36 @@ def without_title_line(lines: list[str], title: str) -> list[str]:
     return lines
 
 
-def normalize(value: dict[str, Any]) -> dict[str, Any]:
-    """Keep strict objects compatible; parse JSON once without coercing bad input."""
+def relevelled(
+    value: dict[str, Any], content: dict[str, Any], outer: Collection[str]
+) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
+    """A field given one level off is put back at its level, from the two
+    schemas alone: an argument of the call (outer) written inside the content
+    object, or a field of the content written beside it. Only a field that
+    belongs to one level and not the other moves, and never over a different
+    value already at its place. Staging -225: a deck's path written inside
+    content was refused about fifteen times in a row, each refusal naming the
+    field, and the turn ended with no file."""
+    inner = set(Content.model_fields)
+    value, content, moved = dict(value), dict(content), []
+    for key in list(content):
+        if key in outer and key not in inner and key != "content":
+            if key not in value or value[key] == content[key]:
+                value[key] = content.pop(key)
+                moved.append(key)
+    for key in list(value):
+        if key in inner and key not in outer:
+            if key not in content or content[key] == value[key]:
+                content[key] = value.pop(key)
+                moved.append(key)
+    return value, content, moved
+
+
+def normalize(value: dict[str, Any], outer: Collection[str] = ()) -> dict[str, Any]:
+    """Keep strict objects compatible; parse JSON once without coercing bad input.
+
+    outer: the call's own argument names; a field given one level off is put
+    back at its level (relevelled)."""
     if not isinstance(value, dict):
         raise ValueError("Document arguments must be an object")
     result = dict(value)
@@ -504,6 +533,13 @@ def normalize(value: dict[str, Any]) -> dict[str, Any]:
                 f"{error.lineno}, column {error.colno}: {error.msg}). Send valid "
                 "JSON, or Markdown text."
             ) from None
+    if isinstance(content, dict) and outer:
+        result, content, moved = relevelled(result, content, outer)
+        if moved:
+            logging.getLogger(__name__).warning(
+                json.dumps({"event": "document_arguments_relevelled", "fields": moved})
+            )
+        suffix = PurePosixPath(str(result.get("path", ""))).suffix.lower()
     if isinstance(content, dict):
         with explained(Content, "content"):
             normalized_content = Content.model_validate(content).model_dump()
