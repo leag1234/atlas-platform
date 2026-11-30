@@ -423,5 +423,74 @@ class DrawnHeadings(unittest.TestCase):
         self.assertEqual(len(measured["sections"][1]["tables"]), 1)
 
 
+class LedgerExactTexts(unittest.TestCase):
+    """An exact text the ledger copied from the request, without quotation
+    marks, is checked as typed (staging -229/-230: a final period dropped)."""
+
+    def gaps(self, request: str, last: str) -> list[str]:
+        from types import SimpleNamespace
+
+        from packages.doc_render.schema import Content
+        from services.orchestrator import deliverable_check, expectations
+
+        ledger = expectations.Ledger("deck")
+        ledger.apply(
+            {
+                "new": [
+                    {
+                        "statement": "The last slide holds the sentence",
+                        "method": "code",
+                        "part": "layout",
+                        "rule": "contains",
+                        "texts": ["Thank you for coming."],
+                    }
+                ]
+            },
+            1,
+            [request],
+        )
+        tools = SimpleNamespace(
+            expectations=expectations.TurnLedger("deck:q", ledger, "atlas-test", "en"),
+            request_text=request,
+            earlier_requests=[],
+        )
+        content = Content.model_validate(
+            {
+                "title": "Lantern walk",
+                "sections": [
+                    {"heading": "Plan", "bullets": ["Pack the crate", "Light the way"]},
+                    {"heading": "End", "bullets": [last, "See the map"]},
+                ],
+            }
+        )
+        return deliverable_check.ledger_quote_gaps(tools, content)
+
+    def test_a_dropped_final_period_is_a_gap(self) -> None:
+        gaps = self.gaps(
+            "The last slide has the sentence: Thank you for coming.",
+            "Thank you for coming",
+        )
+        self.assertEqual(len(gaps), 1)
+        self.assertIn("Thank you for coming.", gaps[0])
+
+    def test_the_text_as_typed_is_no_gap(self) -> None:
+        self.assertEqual(
+            self.gaps(
+                "The last slide has the sentence: Thank you for coming.",
+                "Thank you for coming.",
+            ),
+            [],
+        )
+
+    def test_a_quoted_text_is_left_to_quote_gaps(self) -> None:
+        self.assertEqual(
+            self.gaps(
+                'The last slide has the sentence "Thank you for coming."',
+                "Thank you for coming",
+            ),
+            [],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

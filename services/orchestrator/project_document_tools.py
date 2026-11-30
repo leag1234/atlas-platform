@@ -854,6 +854,13 @@ async def publish(
         if isinstance(count, int) and count > 0:
             tools.deliverable_checks = count - 1
         checked = await review(document)
+    # Exact texts the ledger read in the request, without quotation marks:
+    # known only now, once the ledger has read the turn.
+    exact = deliverable_check.ledger_quote_gaps(tools, document.content)
+    if exact:
+        checked.certain = exact + checked.certain
+        checked.gaps = exact + checked.gaps
+        checked.measured = exact + checked.measured
     if path.suffix == ".pptx" and content is not None:
         from services.orchestrator import slide_parts
 
