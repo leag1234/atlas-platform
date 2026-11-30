@@ -366,5 +366,34 @@ class RepairFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("do not say that it was checked, verified or reviewed", closing)
 
 
+class DrawnHeadings(unittest.TestCase):
+    """The check reads the headings the file draws: a section that continues
+    the one before it writes none (staging -225: "an extra heading")."""
+
+    def test_a_continuation_heading_is_not_read_twice(self) -> None:
+        from packages.doc_render.schema import Content
+        from services.orchestrator.deliverable_check import drawn_text
+
+        content = Content.model_validate(
+            {
+                "title": "Lantern club",
+                "sections": [
+                    {"heading": "Risks", "paragraphs": ["Rain may stop the walk."]},
+                    {"heading": "Means", "paragraphs": ["Two crates of lanterns."]},
+                    {
+                        "heading": "Means",
+                        "continued": True,
+                        "tables": [
+                            {"headers": ["Item", "Cost"], "rows": [["Crate", "40"]]}
+                        ],
+                    },
+                ],
+            }
+        )
+        lines = drawn_text(content).splitlines()
+        self.assertEqual(lines.count("Means"), 1)
+        self.assertIn("Crate | 40", lines)
+
+
 if __name__ == "__main__":
     unittest.main()

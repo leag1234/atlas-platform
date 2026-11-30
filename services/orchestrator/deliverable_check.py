@@ -922,7 +922,10 @@ def drawn_text(content: Any) -> str:
     for index, section in enumerate(content.sections):
         # A first heading that repeats the title is not drawn again
         # (renderer.py): the check read the title twice and called it a gap.
-        if index or not content.repeats_title():
+        # Nor is the heading of a section that continues the one before it
+        # (Section.drawn): staging -225, a document with exactly the three
+        # headings asked was announced with "an extra heading".
+        if section.drawn() and (index or not content.repeats_title()):
             lines.append(shown(section.heading))
         lines.extend(map(shown, section.paragraphs))
         lines.extend("- " + shown(text) for text in section.bullets)
@@ -1019,7 +1022,8 @@ def facts(
             ]
             sections.append(
                 {
-                    "heading": shown(section.heading)[:120],
+                    # A continuation draws no heading of its own.
+                    "heading": shown(section.heading)[:120] if section.drawn() else "",
                     "paragraphs": len(section.paragraphs),
                     "bullets": len(section.bullets),
                     "tables": [
