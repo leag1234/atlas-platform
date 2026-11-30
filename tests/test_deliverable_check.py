@@ -427,7 +427,12 @@ class LedgerExactTexts(unittest.TestCase):
     """An exact text the ledger copied from the request, without quotation
     marks, is checked as typed (staging -229/-230: a final period dropped)."""
 
-    def gaps(self, request: str, last: str) -> list[str]:
+    def gaps(
+        self,
+        request: str,
+        last: str,
+        check: dict[str, Any] | None = None,
+    ) -> list[str]:
         from types import SimpleNamespace
 
         from packages.doc_render.schema import Content
@@ -440,9 +445,14 @@ class LedgerExactTexts(unittest.TestCase):
                     {
                         "statement": "The last slide holds the sentence",
                         "method": "code",
-                        "part": "layout",
-                        "rule": "contains",
-                        "texts": ["Thank you for coming."],
+                        **(
+                            check
+                            or {
+                                "part": "layout",
+                                "rule": "contains",
+                                "texts": ["Thank you for coming."],
+                            }
+                        ),
                     }
                 ]
             },
@@ -481,6 +491,23 @@ class LedgerExactTexts(unittest.TestCase):
             ),
             [],
         )
+
+    def test_the_copy_without_its_period_is_checked_as_typed(self) -> None:
+        gaps = self.gaps(
+            "The last slide has the sentence: Thank you for coming. Each slide has 3 points.",
+            "Thank you for coming",
+            {"part": "layout", "rule": "contains", "texts": ["Thank you for coming"]},
+        )
+        self.assertEqual(len(gaps), 1)
+        self.assertIn("Thank you for coming.", gaps[0])
+
+    def test_a_sentence_kept_as_text_words_is_checked_too(self) -> None:
+        gaps = self.gaps(
+            "The last slide has the sentence: Thank you for coming.",
+            "Thank you for coming",
+            {"part": "text", "words": ["Thank you for coming."]},
+        )
+        self.assertEqual(len(gaps), 1)
 
     def test_a_quoted_text_is_left_to_quote_gaps(self) -> None:
         self.assertEqual(

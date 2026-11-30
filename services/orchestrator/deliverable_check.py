@@ -590,6 +590,40 @@ def changed_quotes(quotes: list[str], text: str) -> list[str]:
     return changed
 
 
+SENTENCE_ENDS = ".!?…"
+
+
+def as_typed(text: str, requests: list[str]) -> str:
+    """The words of text as they stand in the person's messages, with the
+    punctuation that ends them there (".", "!", "?"), without the quotation
+    marks or separators around them; "" when the words are not there in a row.
+    Split on spaces only: a word keeps its own hyphens and apostrophes."""
+    wanted = _folded(text).split()
+    if not wanted:
+        return ""
+    for request in reversed(requests):
+        tokens = _verbatim(request).split()
+        words: list[tuple[str, int]] = []
+        for index, token in enumerate(tokens):
+            words += [(word, index) for word in _folded(token).split()]
+        folded = [word for word, _ in words]
+        for start in range(len(folded) - len(wanted) + 1):
+            if folded[start : start + len(wanted)] != wanted:
+                continue
+            first, last = words[start][1], words[start + len(wanted) - 1][1]
+            span = " ".join(tokens[first : last + 1])
+            head = 0
+            while head < len(span) and not span[head].isalnum():
+                head += 1
+            tail = len(span)
+            while tail > head and not (
+                span[tail - 1].isalnum() or span[tail - 1] in SENTENCE_ENDS
+            ):
+                tail -= 1
+            return span[head:tail]
+    return ""
+
+
 def ledger_quote_gaps(tools: Any, content: Any) -> list[str]:
     """quote_gaps for the exact texts the ledger copied from the person's
     words (a layout "contains" rule), which a request does not always put
@@ -618,17 +652,25 @@ def ledger_quote_gaps(tools: Any, content: Any) -> list[str]:
     texts: list[str] = []
     for item in turn.ledger.active():
         check = item.check
-        if not (
-            item.method == "code"
-            and check.get("part") == "layout"
-            and check.get("rule") == "contains"
-        ):
+        if item.method != "code":
             continue
-        for text in check.get("texts") or []:
-            if isinstance(text, str) and len(_folded(text).split()) >= QUOTE_WORDS:
-                exact = _verbatim(text)
-                if exact not in quoted and exact not in texts:
-                    texts.append(exact)
+        if check.get("part") == "layout" and check.get("rule") == "contains":
+            candidates = check.get("texts") or []
+        elif check.get("part") == "text":
+            candidates = check.get("words") or []
+        else:
+            continue
+        for candidate in candidates:
+            if (
+                not isinstance(candidate, str)
+                or len(_folded(candidate).split()) < QUOTE_WORDS
+            ):
+                continue
+            # The text as the person typed it, not the model's copy of it (a copy
+            # may drop the final period it was asked to check: staging -232).
+            exact = as_typed(candidate, requests) or _verbatim(candidate)
+            if exact not in quoted and exact not in texts:
+                texts.append(exact)
     changed = changed_quotes(texts, shown_text)
     if not changed:
         return []
