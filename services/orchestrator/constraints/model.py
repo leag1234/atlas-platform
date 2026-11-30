@@ -70,6 +70,9 @@ class Constraint:
     page: int = 0
     # True: applies to each page or slide on its own (counts per slide).
     each: bool = False
+    # 0: from the first page or slide; n: from page or slide n to the end ("every
+    # slide except the first", "the titles of slides 2 to 5").
+    start: int = 0
     # Applies to later replies too ("always", "from now on").
     lasting: bool = False
     # A reply's constraint read from words about one PART of it (one of two
