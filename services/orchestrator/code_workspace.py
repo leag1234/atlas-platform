@@ -441,8 +441,15 @@ class Workspace:
             "        carry=os.path.join(parent, name)\n"
             "        if name.endswith('.carry') and not os.path.islink(carry):\n"
             "            directories.remove(name)\n"
-            "            if os.path.getmtime(carry) < cutoff:\n"
-            "                shutil.rmtree(carry)\n"
+            # Cleanup is best effort and never fails the start: two sessions
+            # starting at once walk the same carries, and one removed (or
+            # rewritten) by the other raised in shutil.rmtree (staging -227:
+            # the start failed and the turn ended with no file).
+            "            try:\n"
+            "                if os.path.getmtime(carry) < cutoff:\n"
+            "                    shutil.rmtree(carry)\n"
+            "            except OSError:\n"
+            "                pass\n"
             "    if depth >= 3:\n"
             "        directories[:]=[d for d in directories if d.endswith('.carry')]\n",
             b"",
