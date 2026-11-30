@@ -2133,11 +2133,11 @@ class TurnLedger:
             measured={key: result.how for key, result in code_failed.items()},
             facts=facts,
             name=name,
-            # Deciding a code failure (where a count applies, what the units
-            # show) is reasoned: without it the reviewer overturned measured
-            # counts (staging -230: a last slide of 1 point where 3 were
-            # asked, 4 code failures overturned) and confirmed misread scopes.
-            reasoning="low" if code_failed else "none",
+            # Reasoning off, as for every reviewer call: with reasoning on for
+            # code failures (PR 78), staging -231 gave 10 false claims and 7
+            # unsaid defects on two passes (1 and 4 on -230) and turns 35-50 %
+            # slower. The fix is upstream, in what code measures.
+            reasoning="none",
         )
         confirmed = 0
         overturned = 0
