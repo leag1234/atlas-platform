@@ -559,6 +559,8 @@ class WorkTools(CodeTools):
         # and the reasons a publication was already refused for in this turn
         # (each one is refused once; see calculation_check).
         self.request_text = ""
+        # Whether the reply states facts about the world (routed; None: not routed).
+        self.states_facts: bool | None = None
         self.calculation_refusals: set[str] = set()
         # The check of a built file against the request (deliverable_check.py):
         # the turn's model (its profile and spending), the conversation's

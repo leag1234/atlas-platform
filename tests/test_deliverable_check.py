@@ -15,7 +15,7 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from contextlib import nullcontext
 import unittest
 from unittest import mock
@@ -547,7 +547,7 @@ class FileDetailsFollowStatesFacts(unittest.TestCase):
             request_text="Make a deck to welcome new volunteers",
             earlier_requests=[],
         )
-        token = document_quotes.current.set(SimpleNamespace(conversation=[]))
+        token = document_quotes.current.set(cast(Any, SimpleNamespace(conversation=[])))
         try:
             with (
                 patch.object(details, "mode", return_value="revise_mark"),
