@@ -372,7 +372,7 @@ async def execute(
         return await publish(tools, text_args, timeout)
     missing: list[str] = []
     if name == "publish_document":
-        value = normalize(value)
+        value = normalize(value, ModelPublish.model_fields)
         if isinstance(value, dict):
             # Before validation adapts the text: what the format cannot draw.
             from services.orchestrator.deliverable_check import left_out
