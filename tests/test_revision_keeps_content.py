@@ -341,8 +341,11 @@ class CheckTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError) as refused:
             deliverable_check.decide(tools, outcome)
         self.assertIn("3 400 kg", str(refused.exception))
-        # The repair still lacking it is published with a note to say so.
-        self.assertIn("must say so plainly", deliverable_check.decide(tools, outcome))
+        # The repair still lacking it is published; the change was judged by the
+        # model check alone, so it is not stated (deliverable_check.announced).
+        self.assertNotIn(
+            "must say so plainly", deliverable_check.decide(tools, outcome)
+        )
 
     async def test_without_the_check_the_answer_names_the_changes(self) -> None:
         before = build({"title": "Orchard report", "content": REPORT}, ".docx")
