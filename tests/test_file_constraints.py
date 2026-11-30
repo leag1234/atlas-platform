@@ -691,5 +691,71 @@ class InTheLedger(unittest.TestCase):
         self.assertTrue(outline.content().sections[0].bulleted)
 
 
+class UnitFacts(unittest.TestCase):
+    """The reviewer of a failed code reading gets the counts code made on each
+    slide or section (staging -224: counting on the text, it passed slides
+    with 2 or 5 bullets where 4 were asked)."""
+
+    def test_each_slide_is_counted(self) -> None:
+        content = Content.model_validate(
+            {
+                "title": "Lantern walk",
+                "sections": [
+                    {"heading": "Before", "bullets": ["Pack", "Count", "Light"]},
+                    {"heading": "During", "bullets": ["Walk", "Sing"]},
+                ],
+            }
+        )
+        _, view = built(content, ".pptx")
+        units = expectations.unit_facts(view)
+        assert units is not None
+        self.assertEqual([unit["points"] for unit in units], [3, 2])
+        self.assertIn("Before", units[0]["headings"])
+        self.assertIn("During", units[1]["headings"])
+
+    def test_each_section_of_a_document_is_counted(self) -> None:
+        content = Content.model_validate(
+            {
+                "title": "Lantern walk",
+                "sections": [
+                    {"heading": "Before", "paragraphs": ["Pack the crate.", "Count."]},
+                    {"heading": "After", "bullets": ["Tidy", "Thank"]},
+                ],
+            }
+        )
+        _, view = built(content, ".docx")
+        units = expectations.unit_facts(view)
+        assert units is not None
+        by_heading = {unit["headings"][0]: unit for unit in units if unit["headings"]}
+        self.assertEqual(by_heading["Before"]["points"], 2)
+        self.assertEqual(by_heading["After"]["points"], 2)
+
+    def test_the_reviewer_of_a_failed_reading_gets_the_units(self) -> None:
+        raw, view = built(deck(True, False), ".pptx")
+        ledger = expectations.Ledger("deck")
+        ledger.requirements = [
+            requirement(
+                "R1",
+                {
+                    "method": "code",
+                    "part": "layout",
+                    "rule": "list_style",
+                    "style": "checkboxes",
+                },
+            )
+        ]
+        sent: list[dict[str, Any]] = []
+
+        async def complete(payload: dict[str, Any], seconds: float) -> dict[str, Any]:
+            sent.append(json.loads(payload["messages"][-1]["content"]))
+            return {"text": '{"results": [{"id": "R1", "met": false, "why": "no"}]}'}
+
+        turn = expectations.TurnLedger("k", ledger, "profile", "en", complete=complete)
+        asyncio.run(turn.check_document(None, "text", 30.0, {}, "walk.pptx", view))
+        self.assertEqual(len(sent), 1)
+        headings = [h for unit in sent[0]["facts"]["units"] for h in unit["headings"]]
+        self.assertIn("During", headings)
+
+
 if __name__ == "__main__":
     unittest.main()

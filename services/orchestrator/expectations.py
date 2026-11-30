@@ -129,6 +129,8 @@ MAX_COUNT = 200
 # Bounds of one turn: one extraction, at most MAX_JUDGE_CALLS judge calls (one
 # per check of a version), at most MAX_REPAIRS repairs for unmet requirements.
 MAX_JUDGE_CALLS = 3
+# Slides or sections described to the reviewer (unit_facts).
+MAX_UNIT_FACTS = 40
 MAX_REPAIRS = 2
 CALL_BUDGET_EUR = Decimal("0.02")
 EXTRACT_SECONDS = 30.0
@@ -855,7 +857,13 @@ JUDGE_SYSTEM = (
     "a length, a page count or a slide count is decided from them, never "
     "from the text. A quantity stated per page, slide, sheet, card or "
     "section is checked on each unit, never on the file's total; the "
-    "evidence gives that unit's measure. A length without a number (short, brief, concise) "
+    "evidence gives that unit's measure. The facts' units, when given, list "
+    "each slide or section of the built file in order, with its headings, "
+    "its points (every text item of the body: a bullet point drawn as a line "
+    "or a card is a point), those drawn with a list mark, and its words, as "
+    "code counted them: a count asked per "
+    "slide or section, or on some of them, is decided from those numbers. "
+    "A length without a number (short, brief, concise) "
     "is met when the file keeps to the size the person gave with a number "
     "(about one page, five slides) or, without one, reads as short for its "
     "kind; a one-page report is short. In an app, a feature the file "
@@ -914,7 +922,7 @@ def judge_messages(
     requirements: Sequence[Requirement],
     text: str,
     measured: dict[str, str] | None = None,
-    facts: dict[str, int] | None = None,
+    facts: dict[str, Any] | None = None,
     name: str = "",
 ) -> list[dict[str, Any]]:
     """The judge's call; measured: what the browser saw of a requirement it
@@ -1508,6 +1516,50 @@ def words_per_unit(view: Any) -> list[int] | None:
     return counts
 
 
+def unit_facts(view: Any) -> list[dict[str, Any]] | None:
+    """What code counted on each slide (a deck) or section (a document) of
+    the built file, for the reviewer: a count asked on some units ("every
+    slide except the first") is decided by the reviewer on these numbers,
+    never recounted from the text (staging -224: the reviewer, counting on
+    the text, passed decks whose slides had 2 or 5 bullets where 4 were
+    asked). points counts every text item of the body, drawn with a list
+    mark or not (a deck draws points as cards or lines); marked, those
+    drawn with a bullet, number or box."""
+    if view is None or getattr(view, "kind", "") not in {"deck", "document", "pdf"}:
+        return None
+    units: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    by_page = view.kind == "deck"
+    for block in view.blocks:
+        if block.region in {"notes", "header", "footer"}:
+            continue
+        if (
+            current is None
+            or (by_page and block.page != current["slide"])
+            or (not by_page and block.kind == "heading")
+        ):
+            current = {"headings": [], "points": 0, "marked": 0, "words": 0}
+            if by_page:
+                current["slide"] = block.page
+            units.append(current)
+        if block.kind == "heading":
+            current["headings"].append(block.text[:80])
+            continue
+        if block.kind not in {
+            "bullet",
+            "numbered",
+            "checkbox",
+            "paragraph",
+            "card",
+            "quote",
+        }:
+            continue
+        current["points"] += 1
+        current["marked"] += block.kind in {"bullet", "numbered", "checkbox"}
+        current["words"] += len(block.text.split())
+    return units[:MAX_UNIT_FACTS] or None
+
+
 def document_result(
     item: Requirement,
     content: Any,
@@ -1865,7 +1917,7 @@ class TurnLedger:
         text: str,
         seconds: float,
         measured: dict[str, str] | None = None,
-        facts: dict[str, int] | None = None,
+        facts: dict[str, Any] | None = None,
         name: str = "",
     ) -> dict[str, Result]:
         if not requirements:
@@ -2009,12 +2061,14 @@ class TurnLedger:
                 to_judge.append(item)
         # A length the extraction left to the judge ("About one page long",
         # staging -154) is judged on the measured file, not on its text.
-        facts = {
+        facts: dict[str, Any] = {
             unit: value
             for unit in ("pages", "slides", "words")
             if isinstance(value := (measures or {}).get(unit), int)
             and not isinstance(value, bool)
         }
+        if code_failed and (units := unit_facts(view)) is not None:
+            facts["units"] = units
         judged = await self.judge(
             to_judge,
             text,
@@ -2429,10 +2483,9 @@ async def document_check(
     tools.file_measures = measures
     left = seconds - (time.monotonic() - started)
     view = None
-    if any(
-        item.method == "code" and item.check.get("part") == "layout"
-        for item in turn.ledger.active()
-    ):
+    # Read for the layout checks and for the reviewer of a failed code
+    # reading (unit_facts).
+    if any(item.method == "code" for item in turn.ledger.active()):
         try:
             view = await asyncio.to_thread(file_view_of, raw, suffix)
         except Exception as error:  # noqa: BLE001 - unread, the judge decides
