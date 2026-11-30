@@ -1545,5 +1545,80 @@ class SizeRequirements(DocumentBase):
         )
 
 
+class TotalOrEachSection(unittest.IsolatedAsyncioTestCase):
+    """A word count over in total but met in every section goes to the
+    reviewer, who reads whether it was asked per section (staging -229)."""
+
+    def ledger(self) -> expectations.Ledger:
+        ledger = expectations.Ledger("document")
+        ledger.apply(
+            {
+                "new": [
+                    {
+                        "statement": "At most 80 words",
+                        "method": "code",
+                        "part": "size",
+                        "unit": "words",
+                        "count": 80,
+                        "relation": "max",
+                    }
+                ]
+            },
+            1,
+            ["Write a note, each section at most 80 words"],
+        )
+        return ledger
+
+    async def checked(
+        self, sections: list[dict[str, Any]], met: bool
+    ) -> tuple[Any, list[Any]]:
+        sent: list[Any] = []
+
+        async def complete(payload: dict[str, Any], seconds: float) -> dict[str, Any]:
+            data = json.loads(payload["messages"][-1]["content"])
+            sent.append(data)
+            return {
+                "text": json.dumps(
+                    {"results": [{"id": "R1", "met": met, "why": "per section"}]}
+                )
+            }
+
+        turn = expectations.TurnLedger(
+            "document:w", self.ledger(), "atlas-test", "en", complete=complete
+        )
+        content = _content("Lantern club", sections)
+        words = sum(len(t.split()) for x in sections for t in x.get("paragraphs", []))
+        result = (
+            await turn.check_document(
+                content, "text", expectations.JUDGE_SECONDS, {"words": words}
+            )
+        )[0]
+        return result, sent
+
+    async def test_over_in_total_within_each_section_is_reviewed(self) -> None:
+        part = " ".join(["lantern"] * 30)
+        result, sent = await self.checked(
+            [
+                {"heading": "Means", "paragraphs": [part]},
+                {"heading": "Goals", "paragraphs": [part]},
+                {"heading": "Schedule", "paragraphs": [part]},
+            ],
+            True,
+        )
+        self.assertTrue(result.passed)
+        self.assertIn("code_reading", sent[0]["requirements"][0])
+
+    async def test_a_section_over_the_size_stays_a_measured_failure(self) -> None:
+        result, sent = await self.checked(
+            [
+                {"heading": "Means", "paragraphs": [" ".join(["lantern"] * 90)]},
+                {"heading": "Goals", "paragraphs": ["Short."]},
+            ],
+            True,
+        )
+        self.assertFalse(result.passed)
+        self.assertEqual(sent, [])
+
+
 if __name__ == "__main__":
     unittest.main()
