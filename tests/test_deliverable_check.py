@@ -394,6 +394,31 @@ class DrawnHeadings(unittest.TestCase):
         self.assertEqual(lines.count("Means"), 1)
         self.assertIn("Crate | 40", lines)
 
+    def test_a_continuation_is_part_of_its_section_in_the_facts(self) -> None:
+        from packages.doc_render.schema import Content
+        from services.orchestrator.deliverable_check import facts
+
+        content = Content.model_validate(
+            {
+                "title": "Lantern club",
+                "sections": [
+                    {"heading": "Risks", "paragraphs": ["Rain may stop the walk."]},
+                    {"heading": "Means", "paragraphs": ["Two crates of lanterns."]},
+                    {
+                        "heading": "Means",
+                        "continued": True,
+                        "tables": [
+                            {"headers": ["Item", "Cost"], "rows": [["Crate", "40"]]}
+                        ],
+                    },
+                ],
+            }
+        )
+        measured = facts(".docx", content, b"", b"text", [], {}, [], None)
+        headings = [section["heading"] for section in measured["sections"]]
+        self.assertEqual(headings, ["Risks", "Means"])
+        self.assertEqual(len(measured["sections"][1]["tables"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

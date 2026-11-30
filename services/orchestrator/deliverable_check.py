@@ -1007,7 +1007,7 @@ def facts(
     if content is not None:
         from packages.doc_render.cells import shown
 
-        sections = []
+        sections: list[dict[str, Any]] = []
         for section in content.sections:
             texts = [
                 shown(section.heading),
@@ -1020,29 +1020,39 @@ def facts(
                 for row in (table.headers, *table.rows)
                 for cell in row
             ]
-            sections.append(
-                {
-                    # A continuation draws no heading of its own.
-                    "heading": shown(section.heading)[:120] if section.drawn() else "",
-                    "paragraphs": len(section.paragraphs),
-                    "bullets": len(section.bullets),
-                    "tables": [
-                        {
-                            "columns": len(table.headers),
-                            "headers": [shown(h)[:60] for h in table.headers],
-                            "data_rows": len(table.rows),
-                        }
-                        for table in section.tables
-                    ],
-                    "emoji_drawn": [
-                        e for text in texts + cells for e in _pictures(text)
-                    ][:20],
-                    "pictures": [
-                        picture_fact(names.get(image.removesuffix(".jpg")))
-                        for image in section.images
-                    ],
-                }
-            )
+            entry: dict[str, Any] = {
+                "heading": shown(section.heading)[:120],
+                "paragraphs": len(section.paragraphs),
+                "bullets": len(section.bullets),
+                "tables": [
+                    {
+                        "columns": len(table.headers),
+                        "headers": [shown(h)[:60] for h in table.headers],
+                        "data_rows": len(table.rows),
+                    }
+                    for table in section.tables
+                ],
+                "emoji_drawn": [e for text in texts + cells for e in _pictures(text)][
+                    :20
+                ],
+                "pictures": [
+                    picture_fact(names.get(image.removesuffix(".jpg")))
+                    for image in section.images
+                ],
+            }
+            if sections and not section.drawn():
+                # A continuation is the same section on the page (Section.drawn):
+                # listed apart, it read as one more section (staging -226: a
+                # document with the three headings asked, in order, was
+                # announced with its headings out of order).
+                last = sections[-1]
+                last["paragraphs"] += entry["paragraphs"]
+                last["bullets"] += entry["bullets"]
+                last["tables"] += entry["tables"]
+                last["emoji_drawn"] = (last["emoji_drawn"] + entry["emoji_drawn"])[:20]
+                last["pictures"] += entry["pictures"]
+                continue
+            sections.append(entry)
         measured["title"] = shown(content.title)[:200]
         measured["sections"] = sections[:60]
         measured["emoji_drawn_in_file"] = len(_pictures(drawn_text(content)))

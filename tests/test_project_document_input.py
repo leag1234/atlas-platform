@@ -213,6 +213,32 @@ class RelevelledArguments(unittest.TestCase):
         self.assertEqual(value["content"]["footer"], "Lantern club")
         self.assertNotIn("footer", value)
 
+    def test_a_whole_call_written_inside_content_is_lifted(self) -> None:
+        value = normalize(
+            dict(
+                content=dict(
+                    title="Lantern walk",
+                    path="walk.pptx",
+                    sources=[],
+                    slides=[
+                        dict(title="Before", bullets=["Pack the crate", "Count"]),
+                        dict(title="After", bullets=["Tidy up", "Thank all"]),
+                    ],
+                )
+            ),
+            self.outer,
+        )
+        self.assertEqual(value["path"], "walk.pptx")
+        headings = [section["heading"] for section in value["content"]["sections"]]
+        self.assertIn("Before", headings)
+
+    def test_a_title_alone_in_content_is_still_refused(self) -> None:
+        with self.assertRaises(ValueError):
+            normalize(
+                dict(path="walk.pptx", content=dict(title="Lantern walk"), sources=[]),
+                self.outer,
+            )
+
     def test_two_different_values_are_still_refused(self) -> None:
         with self.assertRaisesRegex(ValueError, "content.path"):
             normalize(
