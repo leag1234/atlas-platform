@@ -568,6 +568,15 @@ def quote_gaps(tools: Any, content: Any, preview: bytes) -> list[str]:
         if content is not None
         else bytes(preview).decode("utf-8", "replace")
     )
+    changed = changed_quotes(quotes, text)
+    if not changed:
+        return []
+    return [QUOTED_CHANGED.format(quotes=", ".join(changed[:6]))]
+
+
+def changed_quotes(quotes: list[str], text: str) -> list[str]:
+    """The quotes whose words are all in one line of the text, in a row, but
+    not as typed (another case or punctuation), framed for the note."""
     lines = [_verbatim(line) for line in text.splitlines() if line.strip()]
     folded_lines = [_folded(line) for line in lines]
     whole = " ".join(lines)
@@ -578,6 +587,49 @@ def quote_gaps(tools: Any, content: Any, preview: bytes) -> list[str]:
         words = _folded(quote)
         if any(words and f" {words} " in f" {line} " for line in folded_lines):
             changed.append("\u00ab" + quote + "\u00bb")
+    return changed
+
+
+def ledger_quote_gaps(tools: Any, content: Any) -> list[str]:
+    """quote_gaps for the exact texts the ledger copied from the person's
+    words (a layout "contains" rule), which a request does not always put
+    between quotation marks: staging -229/-230, "contains exactly the
+    sentence: Merci de votre attention." was written without its final
+    period and every check passed, as the layout rule compares texts without
+    their edges. Called once the ledger has read the turn (its texts are not
+    known when the review starts); quoted texts are quote_gaps' own."""
+    from services.orchestrator.expectations import TurnLedger
+
+    from packages.doc_render.schema import Content
+
+    turn = getattr(tools, "expectations", None)
+    if not isinstance(turn, TurnLedger) or not isinstance(content, (Content, str)):
+        return []
+    # Content as laid out, or the text itself (a file given as Markdown text).
+    shown_text = drawn_text(content) if isinstance(content, Content) else content
+    request = getattr(tools, "request_text", "")
+    earlier = getattr(tools, "earlier_requests", None)
+    requests = [
+        item
+        for item in [*(earlier if isinstance(earlier, (list, tuple)) else ()), request]
+        if isinstance(item, str) and item
+    ]
+    quoted = set(quoted_texts(requests))
+    texts: list[str] = []
+    for item in turn.ledger.active():
+        check = item.check
+        if not (
+            item.method == "code"
+            and check.get("part") == "layout"
+            and check.get("rule") == "contains"
+        ):
+            continue
+        for text in check.get("texts") or []:
+            if isinstance(text, str) and len(_folded(text).split()) >= QUOTE_WORDS:
+                exact = _verbatim(text)
+                if exact not in quoted and exact not in texts:
+                    texts.append(exact)
+    changed = changed_quotes(texts, shown_text)
     if not changed:
         return []
     return [QUOTED_CHANGED.format(quotes=", ".join(changed[:6]))]
