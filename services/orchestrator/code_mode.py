@@ -1029,6 +1029,10 @@ async def process_work(
     # A chat turn routed by the model carries its decision into Work.
     routed = routed_decision(request)
     tools.requested_suffix = requested_suffix(request.user_text, routed)
+    # Whether the reply states facts about the world (request_router.Decision):
+    # the details of a file are checked against sources only then, as an
+    # answer's are (deliverable_check.detail_gaps). None: not routed.
+    tools.states_facts = routed.states_facts if routed is not None else None
     tools.request_text = request.user_text
     tools.earlier_requests = [
         message.text for message in request.messages[:-1] if message.role == "user"

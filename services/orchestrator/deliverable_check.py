@@ -358,6 +358,17 @@ def detail_gaps(
     sources = document_quotes.current.get()
     if sources is None and not files:
         return [], {}
+    # A file that states no facts about the world (a deck to welcome
+    # volunteers, a letter): its details are not checked against sources
+    # unless the person gave some, as an answer's are not (request_router
+    # states_facts, PR 66). Staging -233/-234: German common nouns of such a
+    # deck were read as names and listed in the answer as unsourced.
+    if (
+        getattr(tools, "states_facts", None) is False
+        and not files
+        and not details.turn_passages(sources)
+    ):
+        return [], {}
     try:
         document = readback.read(raw, suffix)
     except Exception:  # noqa: BLE001 - an unreadable file is checked otherwise

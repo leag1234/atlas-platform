@@ -15,7 +15,7 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from contextlib import nullcontext
 import unittest
 from unittest import mock
@@ -547,6 +547,44 @@ class UnverifiedDetailsInFiles(unittest.TestCase):
         text = UNSOURCED_DETAILS.format(details="a date")
         self.assertIn("never write a not-verified marker in the file", text)
         self.assertNotIn('followed by "(not verified)"', text)
+
+
+class FileDetailsFollowStatesFacts(unittest.TestCase):
+    """A file that states no facts about the world is not read for unsourced
+    details unless the person gave sources (the PR 66 rule, for files)."""
+
+    def reads(self, states_facts: Any) -> int:
+        from types import SimpleNamespace
+
+        from packages.doc_render import readback
+        from services.orchestrator import document_quotes
+        from services.orchestrator import unsourced_details as details
+
+        tools = SimpleNamespace(
+            states_facts=states_facts,
+            request_text="Make a deck to welcome new volunteers",
+            earlier_requests=[],
+        )
+        token = document_quotes.current.set(cast(Any, SimpleNamespace(conversation=[])))
+        try:
+            with (
+                patch.object(details, "mode", return_value="revise_mark"),
+                patch.object(details, "turn_passages", return_value=[]),
+                patch.object(readback, "read", side_effect=ValueError("read")) as read,
+            ):
+                deliverable_check.detail_gaps(tools, ".pptx", b"x")
+                return read.call_count
+        finally:
+            document_quotes.current.reset(token)
+
+    def test_no_facts_stated_no_detail_check(self) -> None:
+        self.assertEqual(self.reads(False), 0)
+
+    def test_facts_stated_the_details_are_checked(self) -> None:
+        self.assertEqual(self.reads(True), 1)
+
+    def test_not_routed_the_details_are_checked(self) -> None:
+        self.assertEqual(self.reads(None), 1)
 
 
 if __name__ == "__main__":
