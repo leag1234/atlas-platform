@@ -844,6 +844,11 @@ async def run(
                                 query.lang,
                                 asked=file_claims.asked_figures(tools),
                             )
+                            # What code measured as unmet is said, whatever
+                            # the writer left out or the check above removed.
+                            result.text = file_claims.with_unmet(
+                                result.text, tools, query.lang
+                            )
                             if getattr(tools, "file_unverified", False):
                                 result.text = (
                                     file_claims.without_unproven_status(result.text)
