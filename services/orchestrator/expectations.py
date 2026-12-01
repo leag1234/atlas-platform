@@ -2135,6 +2135,8 @@ class TurnLedger:
         results: dict[str, Result] = {}
         to_judge: list[Requirement] = []
         code_failed: dict[str, Result] = {}
+        # Code failures whose meaning is a reading of the request (_total_or_each).
+        readings: set[str] = set()
         part_scoped = layout_part_scoped(self.ledger.active())
         elsewhere = layout_elsewhere(self.ledger.active())
         for item in self.ledger.active():
@@ -2160,12 +2162,16 @@ class TurnLedger:
                 # slide) is a lead for the reviewer; a measured length (pages,
                 # words, slides) is a fact and stays (the compact relayout and
                 # the refusal rely on it).
+                reading = item.check.get("part") == "size" and _total_or_each(
+                    item, content, measures
+                )
                 if result.passed is False and (
-                    item.check.get("part") != "size"
-                    or _total_or_each(item, content, measures)
+                    item.check.get("part") != "size" or reading
                 ):
                     code_failed[item.id] = result
                     to_judge.append(item)
+                    if reading:
+                        readings.add(item.id)
                 else:
                     results[item.id] = result
             elif (named := file_name_result(item, name)) is not None:
@@ -2208,9 +2214,16 @@ class TurnLedger:
                 confirmed += result.passed is False
                 overturned += result.passed is True
                 # A failure code measured and the reviewer confirmed is a
-                # measure of the file (Result.measured).
+                # measure of the file (Result.measured), except a reading of
+                # the request the reviewer decided (a word count met in every
+                # section but not on the whole file: staging -240 announced
+                # "85 words, over 80 per section" for sections of 40, 0 and 30).
                 results[key] = (
-                    replace(result, how=code_failed[key].how, measured=True)
+                    replace(
+                        result,
+                        how=code_failed[key].how,
+                        measured=key not in readings,
+                    )
                     if result.passed is False
                     else result
                 )
