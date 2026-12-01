@@ -598,6 +598,76 @@ class PerUnitCounts(unittest.TestCase):
 
 
 class InTheLedger(unittest.TestCase):
+    def test_an_exclusion_beside_a_placed_text_means_nowhere_else(self) -> None:
+        # "Reference QX-2047 on slide 2 and nowhere else", extracted as two
+        # requirements (staging -237): the exclusion is read on the other slides.
+        def placed(*where: str) -> Content:
+            return Content.model_validate(
+                {
+                    "title": "Garden club",
+                    "sections": [
+                        {
+                            "heading": heading,
+                            "bullets": POINTS,
+                            "paragraphs": ["Reference QX-2047."]
+                            if heading in where
+                            else [],
+                        }
+                        for heading in ("Before", "During", "After")
+                    ],
+                }
+            )
+
+        on_two = requirement(
+            "R1",
+            {
+                "method": "code",
+                "part": "layout",
+                "rule": "contains",
+                "texts": ["QX-2047"],
+                "where": "slide:2",
+            },
+        )
+        nowhere_else = requirement(
+            "R2",
+            {
+                "method": "code",
+                "part": "layout",
+                "rule": "excludes",
+                "texts": ["QX-2047"],
+            },
+        )
+        self.assertEqual(
+            expectations.layout_elsewhere([on_two, nowhere_else]), {"R2": 2}
+        )
+        # Without a place for the text, an exclusion keeps its whole-file reading.
+        self.assertEqual(expectations.layout_elsewhere([nowhere_else]), {})
+        _, only = built(placed("During"), ".pptx")
+        _, twice = built(placed("During", "After"), ".pptx")
+        self.assertTrue(expectations.layout_result(on_two, only).passed)
+        self.assertIs(expectations.layout_result(nowhere_else, only).passed, False)
+        self.assertTrue(expectations.layout_result(nowhere_else, only, 2).passed)
+        failed = expectations.layout_result(nowhere_else, twice, 2)
+        self.assertIs(failed.passed, False)
+        self.assertIn("page or slide 3", failed.how)
+
+        ledger = expectations.Ledger("deck")
+        ledger.requirements = [on_two, nowhere_else]
+        judged: list[Any] = []
+
+        async def complete(payload: dict[str, Any], seconds: float) -> dict[str, Any]:
+            judged.append(payload)
+            return {"text": '{"results": []}'}
+
+        turn = expectations.TurnLedger("k", ledger, "profile", "en", complete=complete)
+        raw, _ = built(placed("During"), ".pptx")
+        view = expectations.file_view_of(raw, ".pptx")
+        results = asyncio.run(
+            turn.check_document(None, "text", 30.0, {}, "club.pptx", view)
+        )
+        self.assertTrue(all(result.passed for result in results))
+        self.assertEqual(judged, [])
+
     def test_check_document_reads_the_view_and_judges_the_undecided(self) -> None:
         raw, _ = built(deck(False, True), ".pptx")
         ledger = expectations.Ledger("deck")

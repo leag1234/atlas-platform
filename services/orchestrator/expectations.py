@@ -667,6 +667,39 @@ def layout_part_scoped(items: Sequence[Requirement]) -> set[str]:
     return scoped
 
 
+def layout_elsewhere(items: Sequence[Requirement]) -> dict[str, int]:
+    """Exclusions that mean "nowhere else": a text excluded from the whole file
+    that another requirement places on one page or slide ("the reference on
+    slide 6 and nowhere else" read as two requirements, staging -237). Both
+    cannot hold on the whole file, so the exclusion is read on every other
+    page or slide. Maps the exclusion's id to the page or slide that holds it."""
+    from services.orchestrator.constraints.model import fold
+
+    def layout(item: Requirement, rule: str) -> bool:
+        return (
+            item.method == "code"
+            and item.check.get("part") == "layout"
+            and item.check.get("rule") == rule
+        )
+
+    placed: dict[str, int] = {}
+    for item in items:
+        if not layout(item, "contains") or not _layout_unit(item.check.get("where")):
+            continue
+        # The one page or slide it names, read as the check reads it ("each": 0).
+        page = int(layout_constraint(item).page or 0)
+        if page:
+            for text in item.check.get("texts") or []:
+                placed.setdefault(fold(text), page)
+    found: dict[str, int] = {}
+    for item in items:
+        texts = item.check.get("texts") or []
+        if layout(item, "excludes") and not item.check.get("where") and len(texts) == 1:
+            if (holder := placed.get(fold(texts[0]))) is not None:
+                found[item.id] = holder
+    return found
+
+
 def _layout_unit(where: Any) -> bool:
     """Whether a layout check names a unit code can measure."""
     return isinstance(where, str) and bool(
@@ -685,9 +718,10 @@ def _layout_total(statement: str) -> bool:
     )
 
 
-def layout_result(item: Requirement, view: Any) -> Result:
+def layout_result(item: Requirement, view: Any, elsewhere: int = 0) -> Result:
     """A layout requirement checked on the file's view; None when code
-    cannot decide (the judge then reads the file)."""
+    cannot decide (the judge then reads the file). elsewhere: the page or
+    slide an exclusion leaves out (layout_elsewhere)."""
     from services.orchestrator.constraints import checks
 
     if view is None:
@@ -696,6 +730,21 @@ def layout_result(item: Requirement, view: Any) -> Result:
         # Nothing readable (pictures of pages, drawn text): code cannot
         # measure, so it claims neither a pass nor a violation.
         return Result(item.id, None, "no text could be read from the built file")
+    if elsewhere:
+        pages = int(getattr(view, "pages", 0) or 0)
+        if pages < 2:
+            return Result(item.id, None, "")
+        for page in range(1, pages + 1):
+            if page == elsewhere:
+                continue
+            one = replace(item, check={**item.check, "where": f"page:{page}"})
+            if checks.check(layout_constraint(one), view).passed is False:
+                return Result(
+                    item.id,
+                    False,
+                    f"measured on the built file: also on page or slide {page}",
+                )
+        return Result(item.id, True, f"only on page or slide {elsewhere}")
     verdict = checks.check(layout_constraint(item), view)
     if verdict.passed is False and _met_on_every_unit(item, view):
         # A count with no unit, in a file made of pages or slides that each
@@ -2087,6 +2136,7 @@ class TurnLedger:
         to_judge: list[Requirement] = []
         code_failed: dict[str, Result] = {}
         part_scoped = layout_part_scoped(self.ledger.active())
+        elsewhere = layout_elsewhere(self.ledger.active())
         for item in self.ledger.active():
             if item.id in part_scoped:
                 # A count about one part of the file, never checked on the
@@ -2096,7 +2146,7 @@ class TurnLedger:
                 # Read on the built file; undecided, the judge reads it. A
                 # failure is a lead the judge checks on the file (staging
                 # -223: "every slide except the first" read on the first).
-                layout = layout_result(item, view)
+                layout = layout_result(item, view, elsewhere.get(item.id, 0))
                 if layout.passed is None:
                     to_judge.append(item)
                 elif layout.passed is False:
