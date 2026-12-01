@@ -330,6 +330,21 @@ UNSOURCED_DETAILS = (
 UNSOURCED_NOTE = "details found in no source of this turn: {details}"
 
 
+def person_given(sources: object) -> bool:
+    """The person gave texts to work from: documents they provided, or a text
+    pasted in the conversation (document_quotes.Sources). Search results and
+    other tool results are the turn's own evidence, not theirs."""
+    from services.orchestrator.document_quotes import PASTED_MINIMUM
+
+    if sources is None:
+        return False
+    if getattr(sources, "provided", None):
+        return True
+    return any(
+        len(text) >= PASTED_MINIMUM for text in getattr(sources, "conversation", [])
+    )
+
+
 def detail_gaps(
     tools: Any,
     suffix: str,
@@ -362,11 +377,14 @@ def detail_gaps(
     # volunteers, a letter): its details are not checked against sources
     # unless the person gave some, as an answer's are not (request_router
     # states_facts, PR 66). Staging -233/-234: German common nouns of such a
-    # deck were read as names and listed in the answer as unsourced.
+    # deck were read as names and listed in the answer as unsourced. Only what
+    # the person gave counts here, never the turn's own tool results: a Work
+    # turn that builds its file always has some (staging -236: a deck refused
+    # for its "names" came back as placeholders).
     if (
         getattr(tools, "states_facts", None) is False
         and not files
-        and not details.turn_passages(sources)
+        and not person_given(sources)
     ):
         return [], {}
     try:
