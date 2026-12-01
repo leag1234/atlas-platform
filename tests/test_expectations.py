@@ -1608,6 +1608,21 @@ class TotalOrEachSection(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.passed)
         self.assertIn("code_reading", sent[0]["requirements"][0])
 
+    async def test_a_reading_the_reviewer_failed_is_not_a_measure(self) -> None:
+        # The reviewer's reading of the request is not a measure of the file:
+        # the answer never states it as one (staging -240).
+        part = " ".join(["lantern"] * 30)
+        result, sent = await self.checked(
+            [
+                {"heading": "Means", "paragraphs": [part]},
+                {"heading": "Goals", "paragraphs": [part]},
+                {"heading": "Schedule", "paragraphs": [part]},
+            ],
+            False,
+        )
+        self.assertIs(result.passed, False)
+        self.assertFalse(result.measured)
+
     async def test_a_section_over_the_size_stays_a_measured_failure(self) -> None:
         result, sent = await self.checked(
             [
@@ -1617,6 +1632,7 @@ class TotalOrEachSection(unittest.IsolatedAsyncioTestCase):
             True,
         )
         self.assertFalse(result.passed)
+        self.assertTrue(result.measured)
         self.assertEqual(sent, [])
 
 
