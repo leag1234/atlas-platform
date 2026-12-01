@@ -694,7 +694,12 @@ def layout_elsewhere(items: Sequence[Requirement]) -> dict[str, int]:
     found: dict[str, int] = {}
     for item in items:
         texts = item.check.get("texts") or []
-        if layout(item, "excludes") and not item.check.get("where") and len(texts) == 1:
+        # On the whole file, or on each page or slide: both contradict a placement.
+        if (
+            layout(item, "excludes")
+            and str(item.check.get("where") or "") in {"", "each"}
+            and len(texts) == 1
+        ):
             if (holder := placed.get(fold(texts[0]))) is not None:
                 found[item.id] = holder
     return found
@@ -2358,8 +2363,8 @@ _AND = {"fr": " et ", "en": " and ", "de": " und ", "es": " y ", "it": " e "}
 NOTE_LISTED = 5
 
 
-def _listing(language: str, statements: Sequence[str]) -> str:
-    left, right = _QUOTES[language]
+def _listing(language: str, statements: Sequence[str], quoted: bool = True) -> str:
+    left, right = _QUOTES[language] if quoted else ("", "")
     items = [f"{left}{text}{right}" for text in statements[:NOTE_LISTED]]
     text = (
         ", ".join(items[:-1]) + (_AND[language] if len(items) > 1 else "") + items[-1]
@@ -2369,8 +2374,13 @@ def _listing(language: str, statements: Sequence[str]) -> str:
     return text
 
 
-def note(language: str, ledger: Ledger, results: Sequence[Result]) -> str:
-    """What the answer says of requirements not met, or not checked, by name."""
+def note(
+    language: str, ledger: Ledger, results: Sequence[Result], quoted: bool = True
+) -> str:
+    """What the answer says of requirements not met, or not checked, by name.
+    quoted: the statements between quotation marks; without them when the note
+    is added to an answer whose quotations are checked against the documents
+    (they are the person's requirements, not quotations of a source)."""
     language = language if language in _UNMET else "en"
     by_id = {item.id: item for item in ledger.requirements}
     unmet = [
@@ -2383,9 +2393,11 @@ def note(language: str, ledger: Ledger, results: Sequence[Result]) -> str:
     if unmet:
         # In the conversation's register (packages.addressing).
         unmet_note = addressing.addressed(_UNMET[language], language)
-        parts.append(unmet_note.format(items=_listing(language, unmet)))
+        parts.append(unmet_note.format(items=_listing(language, unmet, quoted)))
     if unchecked:
-        parts.append(_UNCHECKED[language].format(items=_listing(language, unchecked)))
+        parts.append(
+            _UNCHECKED[language].format(items=_listing(language, unchecked, quoted))
+        )
     return " ".join(parts)
 
 

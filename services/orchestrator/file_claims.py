@@ -468,7 +468,14 @@ def with_unmet(text: str, tools: Any, language: str) -> str:
             continue
         if " ".join(item.statement.split()).rstrip(" .").casefold() not in folded:
             missing.append(result)
-    line = expectations.note(language, turn.ledger, missing) if missing else ""
+    # Unquoted: the answer's quotations are checked against the documents, and
+    # these are the person's requirements (staging -240: a quotation note was
+    # added to the line).
+    line = (
+        expectations.note(language, turn.ledger, missing, quoted=False)
+        if missing
+        else ""
+    )
     return (text.rstrip() + "\n\n" + line).strip() if line else text
 
 
