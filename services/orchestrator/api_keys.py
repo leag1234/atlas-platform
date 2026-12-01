@@ -39,6 +39,17 @@ ESTIMATED_SUM = (
 )
 
 
+# A key in use never expires (owner decision 2026-12-01, after keys in daily use
+# stopped with a bare 401): each successful call moves its end this far ahead, so
+# only a key nobody uses expires. Revocation stays immediate.
+def sliding_seconds() -> int:
+    try:
+        days = int(os.environ.get("ATLAS_API_KEY_SLIDING_DAYS", "90"))
+    except ValueError:
+        days = 90
+    return max(1, days) * 86400
+
+
 class KeyQuotaError(QuotaError):
     def __init__(self, values: dict[str, object]) -> None:
         self.values = values
@@ -408,9 +419,11 @@ class Store(DeveloperStore):
         except ValueError:
             ip_prefix = None
         with self.connection() as db:
+            now = int(self.now())
             db.execute(
-                "UPDATE api_keys SET last_used_at=?,last_used_ip_prefix=? WHERE id=?",
-                (int(self.now()), ip_prefix, row["id"]),
+                "UPDATE api_keys SET last_used_at=?,last_used_ip_prefix=?,"
+                "expires_at=MAX(expires_at,?) WHERE id=?",
+                (now, ip_prefix, now + sliding_seconds(), row["id"]),
             )
         return Principal(
             str(row["id"]),

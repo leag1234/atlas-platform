@@ -107,6 +107,16 @@ def budget_limit(exc: BudgetRefusal) -> JSONResponse:
     )
 
 
+# Why a known key is refused, in words its user can act on.
+KEY_STATES = {
+    "expired": (
+        "This API key has expired: it was not used for a long time. Ask the "
+        "administrator of this Atlas instance to extend it; the key itself stays the same."
+    ),
+    "revoked": "This API key was revoked. Ask the administrator of this Atlas instance for a new key.",
+}
+
+
 def privacy_refusal(exc: privacy.PrivacyRefusal) -> JSONResponse:
     """A permanent privacy refusal: 403 with its code, feature and level (no retry)."""
     body = exc.body()
@@ -253,9 +263,13 @@ async def authenticate(
         # The level this request was served at (raised by the body field if any).
         response.headers[privacy.APPLIED_HEADER] = request.state.privacy
         return response
-    except PermissionError:
+    except PermissionError as exc:
         if store is not None and principal is not None:
             store.audit("failure", principal.id, reason="member_authentication")
+        # An expired or revoked key says so: a bare 401 sent the T490 owner
+        # looking for a lost key for three days (2026-12-01).
+        if principal is None and str(exc) in KEY_STATES:
+            return error(401, f"key_{exc}", message=KEY_STATES[str(exc)])
         return error(401, "unauthorized")
     except ProjectError as exc:
         return error(exc.status, str(exc.body["error"]))
