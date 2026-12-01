@@ -48,6 +48,65 @@ def error(status: int, code: str, **values: object) -> JSONResponse:
     )
 
 
+# A spending or request limit that cannot pass before it resets. Coding clients
+# built on OpenAI's Codex stop at once on this type, with "You've hit your usage
+# limit", where a plain 429 made them report "exceeded retry limit" and nothing
+# else (measured with codex-cli 0.153; ElixirOffice report 2026-12-01). The
+# code stays the Atlas one; the message says which limit, how far, and when it resets.
+LIMIT_TYPE = "usage_limit_reached"
+
+
+def limit_reached(code: str, message: str, **values: object) -> JSONResponse:
+    return JSONResponse(
+        {"error": {"type": LIMIT_TYPE, "code": code, "message": message, **values}},
+        status_code=429,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def key_limit_message(values: dict[str, object]) -> str:
+    """Which limit of the key refused the call, in plain words, with its reset."""
+
+    def number(name: str) -> int:
+        value = values.get(name)
+        return int(value) if isinstance(value, (int, float)) else 0
+
+    def euros(name: str) -> str:
+        return f"{number(name) / 1_000_000:.2f}"
+
+    requests, daily_requests = number("requests"), number("daily_requests")
+    if daily_requests and requests >= daily_requests:
+        return (
+            f"This API key reached its daily request limit ({requests} of "
+            f"{daily_requests}). It resets at 00:00 UTC."
+        )
+    daily, weekly = number("daily_micro_eur"), number("weekly_micro_eur")
+    spent = number("charged_micro_eur") + number("reserved_micro_eur")
+    if daily and spent > daily:
+        return (
+            f"This API key's daily budget is used up ({euros('charged_micro_eur')} "
+            f"of {euros('daily_micro_eur')} EUR). It resets at 00:00 UTC."
+        )
+    if weekly:
+        return (
+            f"This API key's weekly budget is used up "
+            f"({euros('weekly_charged_micro_eur')} of {euros('weekly_micro_eur')} EUR). "
+            "It resets on Monday at 00:00 UTC."
+        )
+    return "This API key reached one of its limits."
+
+
+def budget_limit(exc: BudgetRefusal) -> JSONResponse:
+    """The instance's own spending limit, with its message and reset."""
+    return limit_reached(
+        "budget_limit",
+        exc.message,
+        used=str(exc.used),
+        limit=str(exc.limit),
+        category=exc.category,
+    )
+
+
 def privacy_refusal(exc: privacy.PrivacyRefusal) -> JSONResponse:
     """A permanent privacy refusal: 403 with its code, feature and level (no retry)."""
     body = exc.body()
@@ -477,13 +536,7 @@ async def chat(request: Request) -> Response:
             request, raw_model="raw/public-routing", public_model=public_model
         )
     except BudgetRefusal as exc:
-        return error(
-            429,
-            "budget_limit",
-            used=str(exc.used),
-            limit=str(exc.limit),
-            category=exc.category,
-        )
+        return budget_limit(exc)
 
 
 EMBEDDING_MODEL = "atlas-embed"
@@ -595,15 +648,11 @@ async def embeddings(request: Request) -> Response:
     try:
         request_id = store.reserve(developer, gateway_embeddings.estimated_micro(texts))
     except BudgetRefusal as exc:
-        return error(
-            429,
-            "budget_limit",
-            used=str(exc.used),
-            limit=str(exc.limit),
-            category=exc.category,
-        )
+        return budget_limit(exc)
     except KeyQuotaError as exc:
-        return error(429, "quota_exceeded", **exc.values)
+        return limit_reached(
+            "quota_exceeded", key_limit_message(exc.values), **exc.values
+        )
     except (PermissionError, ValueError):
         return error(429, "quota_exceeded")
     try:
@@ -721,15 +770,11 @@ async def speech(request: Request) -> Response:
     try:
         request_id = store.reserve(developer, len(text) * TTS_MICRO_EUR_PER_CHARACTER)
     except BudgetRefusal as exc:
-        return error(
-            429,
-            "budget_limit",
-            used=str(exc.used),
-            limit=str(exc.limit),
-            category=exc.category,
-        )
+        return budget_limit(exc)
     except KeyQuotaError as exc:
-        return error(429, "quota_exceeded", **exc.values)
+        return limit_reached(
+            "quota_exceeded", key_limit_message(exc.values), **exc.values
+        )
     except (PermissionError, ValueError):
         return error(429, "quota_exceeded")
     try:
@@ -955,15 +1000,11 @@ async def transcriptions(request: Request) -> Response:
             developer, gateway_transcription.estimated_micro(len(audio))
         )
     except BudgetRefusal as exc:
-        return error(
-            429,
-            "budget_limit",
-            used=str(exc.used),
-            limit=str(exc.limit),
-            category=exc.category,
-        )
+        return budget_limit(exc)
     except KeyQuotaError as exc:
-        return error(429, "quota_exceeded", **exc.values)
+        return limit_reached(
+            "quota_exceeded", key_limit_message(exc.values), **exc.values
+        )
     except (PermissionError, ValueError):
         return error(429, "quota_exceeded")
     try:

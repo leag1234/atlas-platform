@@ -584,9 +584,11 @@ async def chat(request: Request) -> Response:
                     code = "cost_budget" if status == 429 else "request_stopped"
                     detail = item.reponse
     except KeyQuotaError as exc:
-        from services.orchestrator.api_key_edge import error
+        from services.orchestrator.api_key_edge import key_limit_message, limit_reached
 
-        return error(429, "quota_exceeded", **exc.values)
+        return limit_reached(
+            "quota_exceeded", key_limit_message(exc.values), **exc.values
+        )
     except PermissionError:
         from services.orchestrator.api_key_edge import error
 
@@ -705,7 +707,9 @@ async def chat(request: Request) -> Response:
             {
                 "error": {
                     "message": detail or code,
-                    "type": code,
+                    # A spending limit says so in a type coding clients stop on
+                    # (api_key_edge.LIMIT_TYPE), never as a retryable 429.
+                    "type": "usage_limit_reached" if code == "budget_limit" else code,
                     "code": code,
                     **owned_values,
                 },
