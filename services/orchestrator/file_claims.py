@@ -448,6 +448,30 @@ def without_unproven_status(text: str) -> str:
     return "\n\n".join(paragraphs).strip()
 
 
+def with_unmet(text: str, tools: Any, language: str) -> str:
+    """The answer with the ledger's own note on what code measured as unmet on
+    the delivered file (expectations.note, Result.measured), unless the answer
+    already quotes it. The writer may leave a gap out, or say it with a figure
+    the figure check then removes (staging -238/-239: decks missing points and
+    a reference were delivered with only a bullet count); a measured gap is the
+    code's to state. A reviewer verdict alone is not stated."""
+    from services.orchestrator import expectations
+
+    turn = getattr(tools, "expectations", None)
+    if not isinstance(turn, expectations.TurnLedger):
+        return text
+    folded = text.casefold()
+    missing = []
+    for result in expectations.failed(turn.last_results):
+        item = turn.ledger.find(result.id)
+        if not result.measured or item is None:
+            continue
+        if " ".join(item.statement.split()).rstrip(" .").casefold() not in folded:
+            missing.append(result)
+    line = expectations.note(language, turn.ledger, missing) if missing else ""
+    return (text.rstrip() + "\n\n" + line).strip() if line else text
+
+
 def asked_figures(tools: Any) -> dict[str, set[int]]:
     """Figures the unmet requirements of the delivered file ask for, by unit
     (expectations ledger): a slide count, or a number of points per slide."""

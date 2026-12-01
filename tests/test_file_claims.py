@@ -241,6 +241,48 @@ class HeldToFileTests(unittest.TestCase):
         )
 
 
+class UnmetTests(unittest.TestCase):
+    def ledger(self, measured: bool) -> SimpleNamespace:
+        from services.orchestrator import expectations
+
+        ledger = expectations.Ledger("deck")
+        ledger.requirements = [
+            expectations.Requirement(
+                "R1",
+                "Die Referenz QX-2047 steht auf Folie 5",
+                1,
+                method="code",
+                check={"part": "layout", "rule": "contains", "texts": ["QX-2047"]},
+            ),
+            expectations.Requirement(
+                "R2", "Genau 5 Folien", 1, method="code", check={"part": "size"}
+            ),
+        ]
+        turn = expectations.TurnLedger("k", ledger, "profile", "de")
+        turn.last_results = [
+            expectations.Result("R1", False, "not found", measured=measured),
+            expectations.Result("R2", True, ""),
+        ]
+        return SimpleNamespace(expectations=turn)
+
+    def test_a_measured_gap_is_said_by_code(self) -> None:
+        answer = file_claims.with_unmet(
+            "Die Präsentation wurde geliefert.", self.ledger(True), "de"
+        )
+        self.assertTrue(answer.startswith("Die Präsentation wurde geliefert.\n\n"))
+        self.assertIn("Die Referenz QX-2047 steht auf Folie 5", answer)
+        self.assertNotIn("Genau 5 Folien", answer)
+
+    def test_a_gap_already_quoted_is_not_repeated(self) -> None:
+        text = "Geliefert. Nicht erfüllt: die Referenz QX-2047 steht auf Folie 5."
+        self.assertEqual(file_claims.with_unmet(text, self.ledger(True), "de"), text)
+
+    def test_a_reviewer_verdict_alone_is_not_stated(self) -> None:
+        text = "Die Präsentation wurde geliefert."
+        self.assertEqual(file_claims.with_unmet(text, self.ledger(False), "de"), text)
+        self.assertEqual(file_claims.with_unmet(text, SimpleNamespace(), "de"), text)
+
+
 class StatusTests(unittest.TestCase):
     def test_tested_and_verified_claims_go_in_five_languages(self) -> None:
         for sentence in (
