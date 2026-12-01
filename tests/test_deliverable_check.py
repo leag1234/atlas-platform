@@ -551,9 +551,10 @@ class UnverifiedDetailsInFiles(unittest.TestCase):
 
 class FileDetailsFollowStatesFacts(unittest.TestCase):
     """A file that states no facts about the world is not read for unsourced
-    details unless the person gave sources (the PR 66 rule, for files)."""
+    details unless the person gave sources (the PR 66 rule, for files). The
+    turn's own tool results are not the person's sources."""
 
-    def reads(self, states_facts: Any) -> int:
+    def reads(self, states_facts: Any, **given: Any) -> int:
         from types import SimpleNamespace
 
         from packages.doc_render import readback
@@ -565,11 +566,17 @@ class FileDetailsFollowStatesFacts(unittest.TestCase):
             request_text="Make a deck to welcome new volunteers",
             earlier_requests=[],
         )
-        token = document_quotes.current.set(cast(Any, SimpleNamespace(conversation=[])))
+        sources = SimpleNamespace(
+            documents=[],
+            provided=given.get("provided", []),
+            conversation=given.get("conversation", []),
+            # A Work turn always holds its own tool results (a build script's output).
+            evidence=["Saved slides 1 to 5; 20 bullet points written."],
+        )
+        token = document_quotes.current.set(cast(Any, sources))
         try:
             with (
                 patch.object(details, "mode", return_value="revise_mark"),
-                patch.object(details, "turn_passages", return_value=[]),
                 patch.object(readback, "read", side_effect=ValueError("read")) as read,
             ):
                 deliverable_check.detail_gaps(tools, ".pptx", b"x")
@@ -577,8 +584,19 @@ class FileDetailsFollowStatesFacts(unittest.TestCase):
         finally:
             document_quotes.current.reset(token)
 
-    def test_no_facts_stated_no_detail_check(self) -> None:
+    def test_tool_results_are_not_the_persons_sources(self) -> None:
         self.assertEqual(self.reads(False), 0)
+
+    def test_a_provided_document_is_checked_against(self) -> None:
+        self.assertEqual(
+            self.reads(False, provided=[("plan.txt", "Budget 4 200 euros")]), 1
+        )
+
+    def test_a_pasted_text_is_checked_against(self) -> None:
+        self.assertEqual(self.reads(False, conversation=["x" * 500]), 1)
+
+    def test_a_short_message_is_not_a_pasted_source(self) -> None:
+        self.assertEqual(self.reads(False, conversation=["Make it friendly."]), 0)
 
     def test_facts_stated_the_details_are_checked(self) -> None:
         self.assertEqual(self.reads(True), 1)
