@@ -6,7 +6,12 @@ import json
 from fastapi import Request
 from fastapi.responses import Response
 
-from services.orchestrator.api_key_edge import ModelAccounting, error, require
+from services.orchestrator.api_key_edge import (
+    ModelAccounting,
+    budget_limit,
+    error,
+    require,
+)
 from services.orchestrator.daily_budget import BudgetRefusal
 from services.orchestrator.dev_inference import chat
 from services.orchestrator.dev_input import SemanticFieldError, StorageRefusal
@@ -80,10 +85,4 @@ async def respond(request: Request) -> Response:
             public_model=public_model,
         )
     except BudgetRefusal as exc:
-        return error(
-            429,
-            "budget_limit",
-            used=str(exc.used),
-            limit=str(exc.limit),
-            category=exc.category,
-        )
+        return budget_limit(exc)
