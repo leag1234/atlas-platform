@@ -245,6 +245,9 @@ html:root body #chat-input, html:root body #chat-input p { font-family:var(--atl
 #message-input-container > .justify-between > :first-child > :not(:has(#input-menu-button)) { display:none!important; }
 #message-input-container > .justify-between > :last-child { grid-column:3; grid-row:2; display:flex!important; align-items:center; justify-content:center; min-width:0; min-height:52px; margin:0!important; }
 #message-input-container > .justify-between > :last-child > :not(:has(#send-message-button,#stop-response-button)) { display:none!important; }
+/* An account offered more than one model (brand-ui.js) keeps the native model selector before the microphone and send; everyone else is offered Atlas alone (owner report 2026-12-01: the selector was hidden with the other native controls). */
+html[data-atlas-model-choice] #message-input-container > .justify-between > :last-child > :has(#model-selector-model-button) { display:flex!important; min-width:0; max-width:11rem; }
+html[data-atlas-model-choice] #message-input-container:has(#model-selector-model-button) { grid-template-columns:52px minmax(0,1fr) auto; }
 /* Dictation is the native microphone (Atlas speech-to-text behind it): it stays beside send, in a wider last column. */
 #message-input-container:has(#voice-input-button) { grid-template-columns:52px minmax(0,1fr) 96px; }
 #message-input-container > .justify-between > :last-child > :has(> #voice-input-button) { display:flex!important; }
