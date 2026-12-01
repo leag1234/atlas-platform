@@ -277,6 +277,23 @@ def _one(item: Constraint, view: View) -> tuple[bool | None, str]:
                 count += 1
             previous = block.kind
         return _relation(count, item), f"{where}{count} paragraph(s)"
+    if item.kind == "item_words":
+        # Words in each list item ("no bullet point longer than ten words"), read
+        # on the points as the items rule reads them: the list, else a deck's
+        # cards, else its lines (expectations layout rule "item_words").
+        points = [
+            block
+            for block in blocks
+            if block.kind in {"bullet", "numbered", "checkbox"}
+        ]
+        if view.kind == "deck" and not points:
+            cards = [block for block in blocks if block.kind == "card"]
+            points = cards or [block for block in blocks if block.kind == "paragraph"]
+        if not points:
+            return None, ""
+        sizes = [len(block.text.split()) for block in points]
+        ok = all(_relation(size, item) for size in sizes)
+        return ok, f"{where}{len(points)} item(s), {min(sizes)} to {max(sizes)} word(s)"
     if item.kind in {"items", "list_style"}:
         listed = [
             block
