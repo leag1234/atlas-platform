@@ -222,9 +222,12 @@ def contradicted(
     files: Mapping[str, Mapping[str, int]],
     suffixes: Mapping[str, str],
     mentioned: list[str] | None = None,
+    asked: Mapping[str, set[int]] | None = None,
 ) -> list[str]:
     """The units whose figure this sentence gives wrongly, for every file;
-    mentioned collects every unit the sentence gives a figure for."""
+    mentioned collects every unit the sentence gives a figure for. asked: the
+    figures the turn's unmet requirements ask for (asked_figures); a sentence
+    that gives one names the request, as a gap does, not the file."""
     if _SKIP.search(sentence) or not files:
         return []
     wrong: list[str] = []
@@ -244,6 +247,11 @@ def contradicted(
         if not match["number"].isdigit() and match["between"].count(" ") > 1:
             # Look again from the next word: "no tiene ninguna casilla".
             position = match.start() + len(match["number"])
+            continue
+        if asked and wanted in asked.get(unit, set()):
+            # "Slide 5 lacks the 3 bullet points asked", in any wording: the
+            # figure of an unmet requirement is the request's (staging -238:
+            # the stated gap went, with the missing reference in it).
             continue
         approximate = bool(match["approx"])
         if mentioned is not None:
@@ -356,9 +364,11 @@ def held_to_file(
     files: Mapping[str, Mapping[str, int]] | None,
     language: str,
     suffixes: Mapping[str, str] | None = None,
+    asked: Mapping[str, set[int]] | None = None,
 ) -> tuple[str, list[str]]:
     """The answer without the figure statements the file contradicts, with one
-    code-written line of the measured figures; the wrong units found."""
+    code-written line of the measured figures; the wrong units found. asked:
+    see contradicted."""
     if not files or not text.strip():
         return text, []
     suffixes = suffixes or {
@@ -379,7 +389,7 @@ def held_to_file(
             for match in _SENTENCES.finditer(line):
                 sentence = match.group(0)
                 said: list[str] = []
-                wrong = contradicted(sentence, files, suffixes, said)
+                wrong = contradicted(sentence, files, suffixes, said, asked)
                 if wrong:
                     units += wrong + said
                 else:
@@ -436,6 +446,33 @@ def without_unproven_status(text: str) -> str:
         if lines:
             paragraphs.append("\n".join(lines))
     return "\n\n".join(paragraphs).strip()
+
+
+def asked_figures(tools: Any) -> dict[str, set[int]]:
+    """Figures the unmet requirements of the delivered file ask for, by unit
+    (expectations ledger): a slide count, or a number of points per slide."""
+    from services.orchestrator import expectations
+
+    turn = getattr(tools, "expectations", None)
+    if not isinstance(turn, expectations.TurnLedger):
+        return {}
+    found: dict[str, set[int]] = {}
+    for result in expectations.failed(turn.last_results):
+        item = turn.ledger.find(result.id)
+        if item is None:
+            continue
+        count = item.check.get("count")
+        if not isinstance(count, int) or isinstance(count, bool):
+            continue
+        if item.check.get("part") == "size":
+            unit = str(item.check.get("unit") or "")
+        elif item.check.get("part") == "layout" and item.check.get("rule") == "items":
+            unit = "bullets"
+        else:
+            continue
+        if unit in LABELS["en"]:
+            found.setdefault(unit, set()).add(count)
+    return found
 
 
 def figures_of(tools: Any) -> dict[str, dict[str, int]]:

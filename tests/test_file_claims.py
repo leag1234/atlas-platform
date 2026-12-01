@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 from packages.doc_render import render
@@ -150,6 +151,59 @@ class HeldToFileTests(unittest.TestCase):
                 self.assertIn(first, answer)
                 self.assertIn(second, answer)
                 self.assertNotIn("12", answer)
+
+    def test_the_figure_of_an_unmet_requirement_is_the_request(self) -> None:
+        # A stated gap gives the figure asked, whatever its wording: it stays,
+        # with what else it says (staging -238: a missing reference went with it).
+        gap = (
+            "Folie 5 hat nicht die vorgesehenen 4 Aufzählungspunkte, "
+            "und die Referenz QX-2047 fehlt."
+        )
+        kept, units = file_claims.held_to_file(gap, FILES, "de", asked={"bullets": {4}})
+        self.assertEqual((kept, units), (gap, []))
+        # Without that unmet requirement, the same figure is the file's and goes.
+        gone, units = file_claims.held_to_file(gap, FILES, "de")
+        self.assertNotIn("QX-2047", gone)
+        self.assertEqual(units, ["bullets"])
+        # A wrong figure that no requirement asks for still goes.
+        wrong, _ = file_claims.held_to_file(
+            "It has 12 bullets.", FILES, "en", asked={"bullets": {4}}
+        )
+        self.assertNotIn("12", wrong)
+
+    def test_asked_figures_come_from_the_unmet_requirements(self) -> None:
+        from services.orchestrator import expectations
+
+        ledger = expectations.Ledger("deck")
+        ledger.requirements = [
+            expectations.Requirement(
+                "R1",
+                "Each slide after the first has 4 points",
+                1,
+                method="code",
+                check={"part": "layout", "rule": "items", "count": 4, "where": "each"},
+            ),
+            expectations.Requirement(
+                "R2",
+                "Exactly 6 slides",
+                1,
+                method="code",
+                check={
+                    "part": "size",
+                    "unit": "slides",
+                    "count": 6,
+                    "relation": "exact",
+                },
+            ),
+        ]
+        turn = expectations.TurnLedger("k", ledger, "profile", "en")
+        turn.last_results = [
+            expectations.Result("R1", False, "measured"),
+            expectations.Result("R2", True, ""),
+        ]
+        tools = SimpleNamespace(expectations=turn)
+        self.assertEqual(file_claims.asked_figures(tools), {"bullets": {4}})
+        self.assertEqual(file_claims.asked_figures(SimpleNamespace()), {})
 
     def test_true_figures_limits_and_requests_stay(self) -> None:
         text = (

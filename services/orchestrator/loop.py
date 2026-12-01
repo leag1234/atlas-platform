@@ -842,6 +842,7 @@ async def run(
                                 result.text,
                                 file_claims.figures_of(tools),
                                 query.lang,
+                                asked=file_claims.asked_figures(tools),
                             )
                             if getattr(tools, "file_unverified", False):
                                 result.text = (
