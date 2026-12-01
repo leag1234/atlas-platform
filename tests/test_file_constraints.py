@@ -680,6 +680,59 @@ class InTheLedger(unittest.TestCase):
         self.assertTrue(all(result.passed for result in results))
         self.assertEqual(judged, [])
 
+    def test_words_per_point_and_the_last_slide(self) -> None:
+        # "No bullet point longer than N words" is a number of words per point,
+        # never a number of points; "the last slide" is the built deck's last
+        # (staging -242: both were read wrongly and the misses went unsaid).
+        def deck_with(points: list[str], closing: str) -> Content:
+            return Content.model_validate(
+                {
+                    "title": "Garden club",
+                    "sections": [
+                        {"heading": "Plan", "bullets": points},
+                        {"heading": "Budget", "bullets": points},
+                        {"heading": "Thanks", "paragraphs": [closing]},
+                    ],
+                }
+            )
+
+        short = ["Pack the crates", "Count the seeds", "Water the beds"]
+        long = short[:2] + [
+            "Water every bed twice before the evening walk starts today"
+        ]
+        at_most_six = requirement(
+            "R1",
+            {
+                "method": "code",
+                "part": "layout",
+                "rule": "item_words",
+                "count": 6,
+                "relation": "max",
+                "where": "each",
+            },
+        )
+        _, fine = built(deck_with(short, "See you soon."), ".pptx")
+        _, wordy = built(deck_with(long, "See you soon."), ".pptx")
+        self.assertTrue(expectations.layout_result(at_most_six, fine).passed)
+        self.assertIs(expectations.layout_result(at_most_six, wordy).passed, False)
+        self.assertIn(
+            "words in each list item", expectations.describe_check(at_most_six)
+        )
+        on_last = requirement(
+            "R2",
+            {
+                "method": "code",
+                "part": "layout",
+                "rule": "contains",
+                "texts": ["See you soon."],
+                "where": "last",
+            },
+        )
+        _, other = built(deck_with(short, "Goodbye."), ".pptx")
+        self.assertEqual(on_last.check["where"], "last")
+        self.assertTrue(expectations.layout_result(on_last, fine).passed)
+        self.assertIs(expectations.layout_result(on_last, other).passed, False)
+
     def test_check_document_reads_the_view_and_judges_the_undecided(self) -> None:
         raw, _ = built(deck(False, True), ".pptx")
         ledger = expectations.Ledger("deck")
