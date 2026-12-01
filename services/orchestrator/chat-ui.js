@@ -1653,7 +1653,7 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
   // button: the voice button; note: the small error bubble (failures only); status: the
   // screen reader's live region. All three live in document.body.
   let button = null, note = null, ui = null, status = null, observed = null, resize = null, queued = false, lastPlace = "", config = null, nextConfig = 0;
-  const fresh = () => ({ state: "idle", socket: null, audio: null, stream: null, finals: [], partial: "", closed: [], live: null, transcript: "", started: 0, ticker: 0, finishing: 0, deadline: 0, engine: "", fallback: false, privacy: "standard", audioOut: false, textOut: false, error: "", note: "", cursor: null, ready: false, base: 0, carry: "", send: false, shown: "", shownText: "", analyser: null, levels: [], wave: 0 });
+  const fresh = () => ({ state: "idle", socket: null, audio: null, stream: null, finals: [], partial: "", closed: [], live: null, transcript: "", started: 0, ticker: 0, finishing: 0, deadline: 0, engine: "", fallback: false, privacy: "standard", audioOut: false, textOut: false, error: "", note: "", cursor: null, ready: false, base: 0, carry: "", send: false, shown: "", shownText: "", analyser: null, levels: [], wave: 0, partialAt: 0, liveAt: 0 });
   let s = fresh();
 
   // --- text: stable (cleaned or final) and the open utterance ---
@@ -1666,11 +1666,15 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
       const live = s.live;
       if (withOpen && live && live.from === i && live.to === s.finals.length) {
         if (!live.partial) { stable.push(live.text); i = live.to; continue; }
-        if (s.partial) { open = live.text; i = live.to; break; }
+        // The cleaned text of the open utterance comes at each clean-up call, every
+        // few seconds; the raw partial comes every fraction of a second. Newer raw
+        // words are shown until the clean-up catches up (owner, 2026-12-01: words
+        // arrived in bursts of 2.5 to 3 s).
+        if (s.partial) { open = s.partialAt > s.liveAt ? clean([...s.finals.slice(i), s.partial].join(" ")) : live.text; i = live.to; break; }
       }
       stable.push(s.finals[i] || ""); i += 1;
     }
-    if (withOpen && !open && s.partial) open = s.live && s.live.partial && s.live.from === s.finals.length ? s.live.text : s.partial;
+    if (withOpen && !open && s.partial) open = s.live && s.live.partial && s.live.from === s.finals.length && s.liveAt >= s.partialAt ? s.live.text : s.partial;
     return { stable: stable.filter(Boolean).join(" "), open };
   };
   const clean = text => text.replace(/\s+/g, " ").trim();
@@ -1981,12 +1985,12 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
       // Unknown means it may leave: an older server did not say.
       s.audioOut = data.audio_out !== false; s.textOut = data.text_out !== false && Boolean(data.cleanup);
       if (s.state === "starting") s.state = "live";
-    } else if (data.type === "partial") s.partial = data.text || "";
+    } else if (data.type === "partial") { s.partial = data.text || ""; s.partialAt = performance.now(); }
     else if (data.type === "final") {
       s.finals[data.index] = data.text || ""; s.partial = "";
       if (s.live && !s.live.final) s.live = null;
     } else if (data.type === "cleaned") {
-      if (data.final) { s.closed.push(data); s.live = null; } else s.live = data;
+      if (data.final) { s.closed.push(data); s.live = null; } else { s.live = data; s.liveAt = performance.now(); }
     } else if (data.type === "transcript") {
       const text = typeof data.text === "string" ? clean(data.text) : "";
       if (data.last === false) insertPiece(text, data.to);
