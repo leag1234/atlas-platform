@@ -64,6 +64,9 @@ class Body:
         return json.dumps(self.value)
 
 
+UI_DEFAULTS: list[dict[str, Any]] = []
+
+
 def configured_models() -> list[dict[str, Any]]:
     """The model bodies the chat UI receives when the trusted relay configures it."""
     bodies: list[dict[str, Any]] = []
@@ -81,6 +84,10 @@ def configured_models() -> list[dict[str, Any]]:
             }
         if body is not None and path.startswith("/models/"):
             bodies.append(body)
+        if body is not None and path == "/configs/models":
+            UI_DEFAULTS.append(body)
+        if path == "/configs/models":
+            return {"DEFAULT_PINNED_MODELS": "pinned-by-admin"}
         return {}
 
     with patch("services.orchestrator.webui.build_opener") as opener_factory:
@@ -158,6 +165,32 @@ class DefaultProfileTests(unittest.TestCase):
             for profile in PROFILES[1:]:
                 self.assertEqual(models[profile]["name"], profile)
                 self.assertEqual(models[profile]["access_grants"], [])
+
+    def test_new_conversations_start_on_the_default_for_every_account(self) -> None:
+        # An administrator also sees the comparison profiles: without a default
+        # set in the UI, a new conversation started on the first of them.
+        for environment, default in (
+            ({}, PROFILES[0]),
+            (
+                {"ATLAS_HIDDEN_PROFILES": HIDDEN, "ATLAS_DEFAULT_PROFILE": HIDDEN},
+                HIDDEN,
+            ),
+        ):
+            with (
+                self.subTest(default=default),
+                patch.dict(os.environ, unset() | environment, clear=True),
+            ):
+                UI_DEFAULTS.clear()
+                configured_models()
+                self.assertEqual(len(UI_DEFAULTS), 1)
+                body = UI_DEFAULTS[0]
+                self.assertEqual(body["DEFAULT_MODELS"], default)
+                self.assertEqual(body["MODEL_ORDER_LIST"][0], default)
+                self.assertEqual(
+                    sorted(body["MODEL_ORDER_LIST"]), sorted(chat_ui_profiles())
+                )
+                # What an administrator pinned stays pinned.
+                self.assertEqual(body["DEFAULT_PINNED_MODELS"], "pinned-by-admin")
 
     def test_public_default_moves_atlas_to_that_profile(self) -> None:
         with patch.dict(

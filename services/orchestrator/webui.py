@@ -6,7 +6,12 @@ from typing import Any
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from urllib.parse import quote
-from packages.profiles import MODEL_PROFILE_IMAGE_URL, chat_ui_access, chat_ui_profiles
+from packages.profiles import (
+    MODEL_PROFILE_IMAGE_URL,
+    chat_ui_access,
+    chat_ui_profiles,
+    default_profile,
+)
 from packages.ports import atlas_ports
 
 
@@ -115,3 +120,20 @@ def configure(
                 "/models/model/update" if current is not None else "/models/create",
                 managed_model(profile),
             )
+        # A new conversation starts on the default profile, first in the
+        # selector. Unset, the UI takes the first model each account sees: an
+        # administrator, who also sees the comparison profiles, started on one
+        # of them (staging, 2026-12-01).
+        default = default_profile()
+        current = call("/configs/models") or {}
+        call(
+            "/configs/models",
+            {
+                "DEFAULT_MODELS": default,
+                "DEFAULT_PINNED_MODELS": current.get("DEFAULT_PINNED_MODELS"),
+                "MODEL_ORDER_LIST": [
+                    default,
+                    *(name for name in chat_ui_profiles() if name != default),
+                ],
+            },
+        )
