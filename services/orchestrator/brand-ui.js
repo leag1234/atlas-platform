@@ -86,6 +86,21 @@
     } catch { /* The host owns sign-in and account error handling. */ }
   }
 
+  // An account offered more than one model (the comparison profiles an
+  // administrator sees on staging) keeps the native model selector beside
+  // send; everyone else is offered one model, Atlas, and sees no selector.
+  async function markModelChoice() {
+    try {
+      const response = await fetch('/api/models', {credentials:'same-origin'});
+      if (!response.ok) return;
+      const listed = await response.json();
+      const models = Array.isArray(listed) ? listed : listed.data || [];
+      const offered = models.filter(model => !model?.info?.meta?.hidden);
+      if (offered.length > 1) document.documentElement.dataset.atlasModelChoice = '';
+      else delete document.documentElement.dataset.atlasModelChoice;
+    } catch { /* No list, no selector: the default model answers. */ }
+  }
+
   // Closed sidebar: only the logo opened it (owner report 2026-11-09). An explicit
   // button with the panel icon of the close button sits under the logo.
   const panelIcon = '<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" width="18" height="18" aria-hidden="true"><rect x="3.75" y="4.5" width="16.5" height="15" rx="2.25"/><path stroke-linecap="round" d="M9.75 4.5v15"/></svg>';
@@ -163,5 +178,6 @@
   });
   systemDark.addEventListener('change', refresh);
   loadAccountName();
+  markModelChoice();
   refresh();
 })();
