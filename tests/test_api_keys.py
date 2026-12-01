@@ -168,6 +168,23 @@ class KeyTests(unittest.TestCase):
         self.assertEqual(reply.status_code, 403, reply.text)
         self.assertEqual(reply.json()["error"]["type"], "strict_privacy_unavailable")
 
+    def test_a_key_in_use_never_expires(self) -> None:
+        # Owner decision 2026-12-01: each successful call moves the end of the
+        # key 90 days ahead; only a key nobody uses expires.
+        row, key = self.create(lifetime_days=1)
+        day = 86400
+        self.now[0] += 0.5 * day
+        self.store.resolve(key)
+        self.assertEqual(
+            self.store.get(row["id"])["expires_at"], int(self.now[0]) + 90 * day
+        )
+        for _ in range(4):  # used every 80 days: never stopped
+            self.now[0] += 80 * day
+            self.store.resolve(key)
+        self.now[0] += 91 * day  # then left unused
+        with self.assertRaisesRegex(PermissionError, "expired"):
+            self.store.resolve(key)
+
     def test_hash_expiry_revocation_metadata_and_permissions(self) -> None:
         row, key = self.create()
         self.assertRegex(row["prefix"], r"^atl_[0-9a-f]{8}$")
@@ -1195,9 +1212,11 @@ class KeyTests(unittest.TestCase):
                     client.get("/api/atlas/v1/models", headers=auth).status_code, 401
                 )
             self.now[0] = float(row["expires_at"])
-            self.assertEqual(
-                client.get("/api/atlas/v1/models", headers=headers).status_code, 401
-            )
+            expired = client.get("/api/atlas/v1/models", headers=headers)
+            self.assertEqual(expired.status_code, 401)
+            # Said in words: an expired key is not a lost or wrong key.
+            self.assertEqual(expired.json()["error"]["code"], "key_expired")
+            self.assertIn("extend it", expired.json()["error"]["message"])
             self.now[0] -= 1
             self.store.revoke(row["id"])
             self.assertEqual(
