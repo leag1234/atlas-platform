@@ -11,8 +11,9 @@ final pass), so the check needs no speech engine, no provider key and no shared 
 
 Checks (DICTATION_UI_MODE=after, the default): a click starts and the state is on the button
 (aria-pressed, red, tooltip with time, place of processing and keys, live region); each paused
-piece is written into the composer while listening, once, and nothing else changes in the
-composer; a second click stops and leaves the text in the field without sending; Enter while
+utterance shows in the composer while it is spoken, beside a waveform, and each paused piece
+replaces it once, nothing else changing in the composer (owner, 2026-12-01: the words appear in
+the text field itself, never in a frame above it); a second click stops and leaves the text in the field without sending; Enter while
 dictating stops, waits for the final text and sends it; Enter with a late final pass sends the
 live text after a short wait; Escape cancels and keeps only what was already written; a
 refused microphone gives a sentence in a bubble above the composer, never over the text
@@ -547,8 +548,23 @@ def flow_click(
     )
     wait_text(page, keyword(lang, 1))
     page.wait_for_function("() => (window.__dict || {}).open === 2", timeout=10000)
-    page.wait_for_timeout(300)
+    page.wait_for_timeout(600)
     shot(page, name + "-2-second-piece.png", viewport)
+    speaking = composer_text(page)
+    check(
+        f"{name} the open utterance shows in the field while spoken",
+        SPEECH[lang][2][0][0] in speaking,
+        speaking,
+    )
+    wave = page.evaluate(
+        "() => { const w = document.querySelector('.atlas-dictation-wave'); const r = w && w.getBoundingClientRect();"
+        " return w ? { hidden: w.hidden, width: Math.round(r.width), height: Math.round(r.height) } : null; }"
+    )
+    check(
+        f"{name} waveform shown while listening",
+        bool(wave) and not wave["hidden"] and wave["width"] > 0 and wave["height"] > 0,
+        wave,
+    )
     page.click(".atlas-dictation-button")
     page.wait_for_function(
         "() => document.querySelector('.atlas-dictation-button').dataset.state === 'idle'",
@@ -571,8 +587,8 @@ def flow_click(
         text,
     )
     check(
-        f"{name} three writes, nothing else changed in the composer",
-        watch["inserts"] == 3 and watch["stray"] == 0,
+        f"{name} only dictation writes changed the composer",
+        watch["inserts"] >= 3 and watch["stray"] == 0,
         watch,
     )
     check(f"{name} click does not send", len(sent) == before, sent[before:])

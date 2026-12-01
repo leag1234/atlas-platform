@@ -1601,17 +1601,19 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
 // microphone, as in other assistants' dictation: a click starts, a
 // second click stops and leaves the text in the field, Enter stops and sends what was
 // recognised (the send arrow too), Escape cancels. The button shows its state itself
-// (colour, pulse, stop icon); the elapsed time and where the audio goes are in its
-// tooltip. There is no panel: only a failure opens a small bubble above the composer, never
-// over the text field.
+// (colour, pulse, stop icon) and a waveform beside it follows the microphone; the elapsed
+// time and where the audio goes are in its tooltip. The words appear in the text field
+// itself while the person speaks (owner, 2026-12-01: never in a frame above it). There is no
+// panel: only a failure opens a small bubble above the composer, never over the text field.
 // Everything Atlas adds lives in document.body: the button is laid over the native
 // microphone's place (hidden by chat-ui.css, kept in the layout), and the Svelte composer is
 // only read (positions) between writes. No observer inserts nodes into Open WebUI's trees
 // (#334 and #335 froze the page twice). Each pause closes a piece (``commit``): the server's
-// final pass of that piece is written once at the cursor, through the composer's own editing
-// path, while the dictation goes on; stop closes the last piece. Nothing already written is
-// changed (text is written once, never rewritten live) and no piece is dropped. The open
-// utterance is never written: it would have to be rewritten.
+// final pass of that piece replaces, at the cursor, the live text shown for it, through the
+// composer's own editing path, while the dictation goes on; stop closes the last piece. The
+// live text (the open utterance) is shown at the same place and replaced as it grows, at
+// most every LIVE_EVERY ms; text before the dictation cursor is never changed and no piece
+// is dropped.
 (() => {
   "use strict";
   const WORDS = {
@@ -1651,7 +1653,7 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
   // button: the voice button; note: the small error bubble (failures only); status: the
   // screen reader's live region. All three live in document.body.
   let button = null, note = null, ui = null, status = null, observed = null, resize = null, queued = false, lastPlace = "", config = null, nextConfig = 0;
-  const fresh = () => ({ state: "idle", socket: null, audio: null, stream: null, finals: [], partial: "", closed: [], live: null, transcript: "", started: 0, ticker: 0, finishing: 0, deadline: 0, engine: "", fallback: false, privacy: "standard", audioOut: false, textOut: false, error: "", note: "", cursor: null, ready: false, base: 0, carry: "", send: false });
+  const fresh = () => ({ state: "idle", socket: null, audio: null, stream: null, finals: [], partial: "", closed: [], live: null, transcript: "", started: 0, ticker: 0, finishing: 0, deadline: 0, engine: "", fallback: false, privacy: "standard", audioOut: false, textOut: false, error: "", note: "", cursor: null, ready: false, base: 0, carry: "", send: false, shown: "", shownText: "", analyser: null, levels: [], wave: 0 });
   let s = fresh();
 
   // --- text: stable (cleaned or final) and the open utterance ---
@@ -1698,6 +1700,7 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
           lastPlace = key;
           const [left, top, width, height] = key.split(",");
           button.style.left = left + "px"; button.style.top = top + "px"; button.style.width = width + "px"; button.style.height = height + "px";
+          if (wave) { const size = parseFloat(getComputedStyle(wave).width) || 62; wave.style.left = (Number(left) - size - 8) + "px"; wave.style.top = (Number(top) + Number(height) / 2 - 12) + "px"; }
         }
         if (note && !note.hidden) placeNote(composer(mic).getBoundingClientRect());
       }
@@ -1760,6 +1763,9 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     const listening = s.state === "starting" || s.state === "live";
     button.setAttribute("aria-pressed", String(listening));
     button.setAttribute("aria-busy", String(s.state === "finishing"));
+    const active = s.state === "starting" || s.state === "live" || s.state === "finishing";
+    if (active) document.documentElement.dataset.atlasDictating = ""; else delete document.documentElement.dataset.atlasDictating;
+    if (wave) wave.hidden = !(s.state === "starting" || s.state === "live");
     button.dataset.state = s.state;
     const label = listening ? t("stop") : s.state === "finishing" ? t("finishing") : t("dictate");
     if (button.getAttribute("aria-label") !== label) button.setAttribute("aria-label", label);
@@ -1783,7 +1789,9 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
   };
 
   // --- each write into the composer, through its own editing path ---
-  const write = text => {
+  // replace: the characters just before the dictation cursor that this text replaces (the
+  // live text shown so far). An empty text removes them.
+  const write = (text, replace = 0) => {
     const editor = document.getElementById("chat-input");
     if (!editor) return false;
     window.dispatchEvent(new CustomEvent("atlas:dictation-insert"));
@@ -1795,7 +1803,7 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     if (textarea) {
       const end = editor.value.length;
       const at = cursor && typeof cursor.start === "number" && cursor.start <= end ? cursor : { start: end, end };
-      editor.setSelectionRange(at.start, Math.min(at.end, end));
+      editor.setSelectionRange(Math.max(0, at.start - replace), Math.min(at.end, end));
       before = editor.value.slice(0, editor.selectionStart);
     } else {
       const selection = getSelection();
@@ -1803,14 +1811,23 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
       const target = kept ? cursor.range : document.createRange();
       if (!kept) { target.selectNodeContents(editor); target.collapse(false); }
       selection.removeAllRanges(); selection.addRange(target);
-      const range = selection.getRangeAt(0).cloneRange(); range.setStart(editor, 0);
+      if (replace) { selection.collapseToEnd(); for (let i = 0; i < replace; i += 1) selection.modify("extend", "backward", "character"); }
+      const range = selection.getRangeAt(0).cloneRange(); range.collapse(true); range.setStart(editor, 0);
       before = range.toString();
     }
-    const value = (before && !/\s$/.test(before) ? " " : "") + text;
+    const value = text ? (before && !/\s$/.test(before) ? " " : "") + text : "";
     const length = textarea ? editor.value.length : editor.textContent.length;
+    if (!value) {
+      // Only the live text goes: the selection holds it.
+      if (replace) document.execCommand("delete");
+      if (textarea) s.cursor = { start: editor.selectionEnd, end: editor.selectionEnd };
+      else { const selection = getSelection(); s.cursor = selection.rangeCount && editor.contains(selection.anchorNode) ? { range: selection.getRangeAt(0).cloneRange() } : null; }
+      s.written = "";
+      return true;
+    }
     // Open WebUI's state follows the editor's own input handling (Tiptap or the textarea binding).
     let done = document.execCommand("insertText", false, value);
-    const grew = () => (textarea ? editor.value.length : editor.textContent.length) > length;
+    const grew = () => (textarea ? editor.value.length : editor.textContent.length) >= length - replace + value.length;
     if (!done || !grew()) {
       if (textarea) {
         editor.setRangeText(value, editor.selectionStart, editor.selectionEnd, "end");
@@ -1822,6 +1839,7 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
       done = grew();
     }
     // The next piece goes right after this one.
+    s.written = done ? value : "";
     if (done) {
       if (textarea) s.cursor = { start: editor.selectionEnd, end: editor.selectionEnd };
       else { const selection = getSelection(); s.cursor = selection.rangeCount && editor.contains(selection.anchorNode) ? { range: selection.getRangeAt(0).cloneRange() } : null; }
@@ -1835,9 +1853,24 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     const value = clean(text || stable);
     s.base = upto; s.closed = s.closed.filter(range => range.to > s.base);
     if (s.live && s.live.from < s.base) s.live = null;
-    if (!value) return;
+    if (!value) { if (s.shown && write("", s.shown.length)) { s.shown = ""; s.shownText = ""; } return; }
     // Without a composer the piece is kept, in front of the rest: never dropped.
-    if (s.carry || !write(value)) s.carry = clean(s.carry + " " + value);
+    if (s.carry || !write(value, s.shown.length)) s.carry = clean(s.carry + " " + value);
+    else { s.shown = ""; s.shownText = ""; }
+    showLive();
+  };
+  // The open text, shown where the dictation writes and replaced as it grows.
+  const LIVE_EVERY = 180;
+  let liveTimer = 0, liveAt = 0;
+  const showLive = () => {
+    if (liveTimer) return;
+    liveTimer = setTimeout(() => requestAnimationFrame(() => {
+      liveTimer = 0; liveAt = performance.now();
+      if (s.state !== "live" || s.carry) return;
+      const text = liveText();
+      if (text === s.shownText) return;
+      if (write(text, s.shown.length)) { s.shown = s.written || ""; s.shownText = text; }
+    }), Math.max(0, LIVE_EVERY - (performance.now() - liveAt)));
   };
   // Enter: Open WebUI's own send button, once its state has the text (a few frames later).
   const submit = () => {
@@ -1852,7 +1885,33 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
   };
 
   // --- session ---
+  // --- the waveform: the microphone's level, drawn beside the button while listening ---
+  let wave = null;
+  const WAVE_BARS = 22;
+  const drawWave = () => {
+    s.wave = 0;
+    if (!wave || !s.analyser || (s.state !== "live" && s.state !== "starting")) return;
+    const samples = new Float32Array(s.analyser.fftSize);
+    s.analyser.getFloatTimeDomainData(samples);
+    let sum = 0; for (const value of samples) sum += value * value;
+    const level = Math.min(1, Math.sqrt(sum / samples.length) * 6);
+    s.levels.push(level); if (s.levels.length > WAVE_BARS) s.levels.shift();
+    const ratio = devicePixelRatio || 1, width = wave.clientWidth, height = wave.clientHeight;
+    if (wave.width !== Math.round(width * ratio)) { wave.width = Math.round(width * ratio); wave.height = Math.round(height * ratio); }
+    const context = wave.getContext("2d");
+    context.setTransform(ratio, 0, 0, ratio, 0, 0); context.clearRect(0, 0, width, height);
+    context.fillStyle = getComputedStyle(wave).color;
+    const step = width / WAVE_BARS, bar = Math.max(2, step * 0.55);
+    s.levels.forEach((value, index) => {
+      const h = Math.max(2, value * (height - 2));
+      const x = width - (s.levels.length - index) * step + (step - bar) / 2;
+      context.beginPath(); context.roundRect(x, (height - h) / 2, bar, h, bar / 2); context.fill();
+    });
+    s.wave = requestAnimationFrame(drawWave);
+  };
   const release = () => {
+    if (s.wave) { cancelAnimationFrame(s.wave); s.wave = 0; }
+    s.analyser = null;
     if (s.stream) s.stream.getTracks().forEach(track => track.stop());
     if (s.audio) s.audio.close().catch(() => {});
     s.stream = null; s.audio = null;
@@ -1876,19 +1935,20 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
   };
   const stopAll = () => { release(); closeSocket(); clearInterval(s.ticker); clearTimeout(s.finishing); };
   const reset = () => { stopAll(); s = fresh(); render(); };
-  // Escape: the microphone stops and the text not yet written is dropped. Pieces already in
+  // Escape: the microphone stops and the live text not yet closed is removed. Pieces already in
   // the composer stay (written text is never changed); the server gets no stop, so no final pass.
-  const cancel = () => { if (s.state === "idle") return; stopAll(); s = fresh(); render(); announce(t("cancelled")); };
+  const cancel = () => { if (s.state === "idle") return; stopAll(); if (s.shown) write("", s.shown.length); s = fresh(); render(); announce(t("cancelled")); };
   const fail = key => {
     if (s.state === "idle") return;
     stopAll();
+    if (s.shown) { s.finals = []; s.partial = ""; s.closed = []; s.live = null; s.transcript = ""; s.shown = ""; s.shownText = ""; }
     s.state = "error"; s.error = t(key); render();
   };
   // The rest of the text is written once; without a composer it waits in the bubble.
   const deliver = () => {
     const value = finalText(), send = s.send;
     stopAll();
-    if (!value || write(value)) { s = fresh(); render(); announce(t("stopped")); if (send) submit(); return; }
+    if (!value ? (!s.shown || write("", s.shown.length)) : write(value, s.shown.length)) { s = fresh(); render(); announce(t("stopped")); if (send) submit(); return; }
     s.state = "error"; s.error = t("noComposer"); render();
   };
   const complete = () => {
@@ -1944,6 +2004,7 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     else if (data.type === "error") { fail((data.code === "local_busy" && data.privacy === "strict") ? "strictBusy" : ERRORS[data.code] || "unavailable"); return; }
     else if (data.type === "done") { complete(); return; }
     render();
+    if (data.type === "partial" || data.type === "final" || data.type === "cleaned") showLive();
   };
   const microphoneError = error => {
     const name = error && error.name;
@@ -1982,7 +2043,10 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
       await s.audio.audioWorklet.addModule("/api/atlas/dictation/dictation-worklet.js");
       if (s !== current) return;
       capture = new AudioWorkletNode(s.audio, "dictation-capture");
-      s.audio.createMediaStreamSource(stream).connect(capture);
+      const source = s.audio.createMediaStreamSource(stream);
+      source.connect(capture);
+      s.analyser = s.audio.createAnalyser(); s.analyser.fftSize = 1024; source.connect(s.analyser);
+      if (!s.wave) s.wave = requestAnimationFrame(drawWave);
     } catch { if (s === current) fail("unavailable"); return; }
     if (draining) { await draining; if (s !== current) return; }
     const socket = new WebSocket(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/api/atlas/dictation/stream`);
@@ -2028,6 +2092,8 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     button.addEventListener("mousedown", event => event.preventDefault());
     button.addEventListener("click", toggle);
     document.body.append(button);
+    wave = make("canvas", "atlas-dictation-wave"); wave.hidden = true; wave.setAttribute("aria-hidden", "true");
+    document.body.append(wave);
     status = make("span", "atlas-dictation-status"); status.setAttribute("role", "status"); status.setAttribute("aria-live", "polite");
     document.body.append(status);
     document.documentElement.dataset.atlasDictation = "on";
