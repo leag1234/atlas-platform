@@ -640,6 +640,18 @@ class InTheLedger(unittest.TestCase):
         self.assertEqual(
             expectations.layout_elsewhere([on_two, nowhere_else]), {"R2": 2}
         )
+        each = requirement(
+            "R3",
+            {
+                "method": "code",
+                "part": "layout",
+                "rule": "excludes",
+                "texts": ["QX-2047"],
+                "where": "each",
+            },
+        )
+        # "On every other slide" may be extracted as an exclusion on each slide.
+        self.assertEqual(expectations.layout_elsewhere([on_two, each]), {"R3": 2})
         # Without a place for the text, an exclusion keeps its whole-file reading.
         self.assertEqual(expectations.layout_elsewhere([nowhere_else]), {})
         _, only = built(placed("During"), ".pptx")

@@ -271,6 +271,10 @@ class UnmetTests(unittest.TestCase):
         )
         self.assertTrue(answer.startswith("Die Präsentation wurde geliefert.\n\n"))
         self.assertIn("Die Referenz QX-2047 steht auf Folie 5", answer)
+        # Not between quotation marks: the answer's quotations are checked
+        # against the documents, and this is a requirement, not a quotation.
+        self.assertNotIn("„", answer)
+        self.assertNotIn("“", answer)
         self.assertNotIn("Genau 5 Folien", answer)
 
     def test_a_gap_already_quoted_is_not_repeated(self) -> None:
