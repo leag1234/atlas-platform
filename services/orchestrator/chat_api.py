@@ -37,7 +37,7 @@ from services.orchestrator import time_cut
 from services.orchestrator.chat_stream import response as stream_response
 from services.orchestrator.model import GatewayError
 from packages.owned_server import OwnedServerUnavailable
-from packages.provider_calls import track, use
+from packages.provider_calls import settle_unknown, track, use
 from services.orchestrator.interactions import Interaction, write_interaction
 from services.orchestrator.daily_budget import (
     BudgetRefusal,
@@ -482,9 +482,12 @@ async def chat(request: Request) -> Response:
                         billing["kind"] = "reserved_upper_bound"
                 if not known:
                     # A provider call may have consumed tokens that were never
-                    # measured: the daily cap keeps at least the reservation, as
-                    # the API key ledger does.
-                    measured = max(measured, reservation.amount)
+                    # measured. When every pending call has its own token-and-price
+                    # ceiling, the turn pays that sum, capped by the reservation it
+                    # already holds; otherwise the whole reservation stays.
+                    measured = settle_unknown(
+                        measured, calls.pending_bound, reservation.amount
+                    )
                     billing["kind"] = "reserved_upper_bound"
                 ledger.settle_cost(reservation, measured)
                 if key_reservation is not None:

@@ -1,7 +1,7 @@
 """Gateway streaming boundary, invoked only after the harness reservation."""
 
 from packages.limits import LimitError
-from packages.provider_calls import mark_started
+from packages.provider_calls import call_bound, mark_started
 from packages import privacy
 from packages.owned_server import parse as parse_owned
 
@@ -33,7 +33,8 @@ def provider_credit_detail(status: object) -> str:
 async def receive(
     url: str, payload: dict[str, object], timeout: float, sink: Sink
 ) -> dict[str, object]:
-    calls = mark_started()
+    bound = call_bound()
+    calls = mark_started(bound)
     total = 0
     result: dict[str, object] | None = None
     # Whether any answer text came back: a refusal after it may follow consumed
@@ -53,7 +54,7 @@ async def receive(
 
                     if calls is not None and response.status in REFUSED_BEFORE_OUTPUT:
                         # Refused before the stream opened: nothing consumed.
-                        calls.answered()
+                        calls.answered(None, bound)
                         calls = None
                     raise RuntimeError("gateway_error")
                 async for line in response.content:
@@ -167,7 +168,7 @@ async def receive(
             raise ValueError("incomplete_stream")
         if calls is not None:
             # The stream ended with its result: the cost the gateway measured.
-            calls.answered(result.get("cost_eur"))
+            calls.answered(result.get("cost_eur"), bound)
         return result
     except aiohttp.ClientError:
         raise RuntimeError("gateway_unavailable") from None
@@ -178,5 +179,5 @@ async def receive(
             # A refusal event before any answer text (privacy, owned server
             # starting, provider account exhausted, budget, context): nothing
             # was consumed. A provider failure (502) stays unknown.
-            calls.answered()
+            calls.answered(None, bound)
         raise
