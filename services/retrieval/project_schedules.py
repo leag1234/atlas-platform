@@ -13,6 +13,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from packages.task_schedule import TaskSchedule, next_run
+from packages.provider_calls import settle_unknown
 from services.retrieval.project_identity import ProjectError
 from services.retrieval.project_store import Scope
 from services.retrieval.project_files import ProjectFiles
@@ -279,7 +280,9 @@ class Schedules:
         """
         value, data = row["data"], row["run_data"]
         reserved = Decimal(str(data.get("reserved_eur", 0)))
-        charged = reserved if measured is None else measured
+        charged = (
+            settle_unknown(Decimal(0), None, reserved) if measured is None else measured
+        )
         if value["spent_day"] == data.get("day"):
             value["spent_eur"] = float(
                 max(Decimal(0), Decimal(str(value["spent_eur"])) - reserved + charged)

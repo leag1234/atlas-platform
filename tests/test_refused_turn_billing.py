@@ -10,6 +10,7 @@ cost the provider calls measured. A call cut in flight still keeps the reservati
 import json
 import sqlite3
 import unittest
+from decimal import Decimal
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from typing import Any, cast
@@ -20,6 +21,14 @@ from fastapi.testclient import TestClient
 from services.orchestrator.api_keys import Store
 from services.orchestrator.chat_api import app
 from services.orchestrator.daily_budget import DailyLedger
+from packages.provider_calls import (
+    bounded,
+    call_bound,
+    mark_started,
+    settle_unknown,
+    track,
+)
+from services.orchestrator.loop import Reservation
 import test_api_keys
 
 QUOTA_DETAIL = (
@@ -266,6 +275,83 @@ class RefusedTurnBillingTests(unittest.TestCase):
                 self.assertEqual(
                     reply.json()["atlas"]["cost_kind"], "reserved_upper_bound"
                 )
+
+    def test_cut_call_is_charged_its_own_bound_not_the_turn_reservation(self) -> None:
+        track()
+        calls = mark_started(Decimal("0.004"))
+        assert calls is not None
+        calls.answered(Decimal("0.001"))
+        cut = mark_started(Decimal("0.004"))
+        assert cut is not None
+        reservation = Reservation(1000, Decimal("0.50"))
+        self.assertTrue(calls.unmeasured)
+        self.assertEqual(calls.pending_bound, Decimal("0.004"))
+        assert calls.pending_bound is not None
+        self.assertEqual(
+            max(calls.measured, min(cut.pending_bound or Decimal(0), reservation.cost)),
+            Decimal("0.004"),
+        )
+
+    def test_answered_call_releases_its_bound_and_cut_call_keeps_its_own(self) -> None:
+        track()
+        calls = mark_started(Decimal("0.002"))
+        assert calls is not None
+        calls.answered(Decimal("0.002"))
+        cut = mark_started(Decimal("0.004"))
+        assert cut is not None
+        self.assertEqual(cut.measured, Decimal("0.002"))
+        self.assertEqual(cut.pending_bound, Decimal("0.004"))
+
+    def test_cut_call_without_bound_keeps_the_whole_reservation(self) -> None:
+        track()
+        calls = mark_started()
+        assert calls is not None
+        reservation = Reservation(1000, Decimal("0.50"))
+        self.assertIsNone(calls.pending_bound)
+        self.assertEqual(
+            max(calls.measured, reservation.cost),
+            Decimal("0.50"),
+        )
+
+    def test_pending_bound_is_capped_by_the_reservation(self) -> None:
+        track()
+        calls = mark_started(Decimal("0.90"))
+        assert calls is not None
+        reservation = Reservation(1000, Decimal("0.50"))
+        self.assertEqual(
+            min(calls.pending_bound or Decimal(0), reservation.cost), Decimal("0.50")
+        )
+
+    def test_refused_call_still_pays_only_measured_cost(self) -> None:
+        track()
+        calls = mark_started(Decimal("0.004"))
+        assert calls is not None
+        calls.answered(None)
+        self.assertFalse(calls.unmeasured)
+        self.assertEqual(calls.measured, Decimal(0))
+
+    def test_unknown_charge_adds_measured_spend_and_pending_bound(self) -> None:
+        self.assertEqual(
+            settle_unknown(Decimal("0.002"), Decimal("0.004"), Decimal("0.50")),
+            Decimal("0.006"),
+        )
+        self.assertEqual(
+            settle_unknown(Decimal("0.70"), Decimal("0.004"), Decimal("0.50")),
+            Decimal("0.70"),
+        )
+
+    def test_calls_answered_out_of_order_release_their_own_bounds(self) -> None:
+        track()
+        first = mark_started(Decimal("0.010"))
+        assert first is not None
+        mark_started(Decimal("0.003"))
+        first.answered(Decimal("0.001"), Decimal("0.010"))
+        self.assertEqual(first.pending_bound, Decimal("0.003"))
+
+    def test_a_bounded_block_gives_its_calls_their_ceiling_then_clears_it(self) -> None:
+        with bounded(Decimal("0.007")):
+            self.assertEqual(call_bound(), Decimal("0.007"))
+        self.assertIsNone(call_bound())
 
     def test_delivered_answer_is_charged_its_measured_cost(self) -> None:
         async def answered(payload: Any, item: Any) -> None:

@@ -5,7 +5,7 @@ from services.orchestrator.image_errors import read_error, decode_error
 from packages.profiles import accepted_profile, chat_seconds
 from packages import context_usage
 from packages.limits import LimitError
-from packages.provider_calls import mark_started
+from packages.provider_calls import bounded, call_bound, mark_started
 from packages import owned_server, privacy
 from packages.image_response import IMAGE_RESPONSE_BODY_LIMIT
 
@@ -277,7 +277,8 @@ class GatewayModel:
         calls = None
         if not url.endswith(FREE_PATHS):
             # Conservative: any other gateway or retrieval call may reach a provider.
-            calls = mark_started()
+            bound = call_bound()
+            calls = mark_started(bound)
         try:
             async with aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=timeout), trust_env=False
@@ -477,13 +478,13 @@ class GatewayModel:
                 raise ValueError("gateway_response_invalid")
             if calls is not None:
                 # The call came back whole: its cost is the one the gateway measured.
-                calls.answered(value.get("cost_eur"))
+                calls.answered(value.get("cost_eur"), bound)
             return value
         except GatewayError as exc:
             if calls is not None and refused_before_output(exc):
                 # The gateway refused the call before any provider output: the
                 # call consumed nothing (a refusal is never billed as an answer).
-                calls.answered()
+                calls.answered(None, bound)
             raise
         except aiohttp.ClientError:
             if url.endswith(("/images/generate", "/images/start", "/images/ready")):
@@ -703,7 +704,10 @@ class GatewayModel:
             from services.orchestrator.stream_client import metadata_only_context
 
             if self.sink is None or metadata_only_context.get():
-                wire = await self.post(self.url + "/agent/complete", payload, transport)
+                with bounded(reserved.cost):
+                    wire = await self.post(
+                        self.url + "/agent/complete", payload, transport
+                    )
             else:
                 payload["reasoning_effort"] = self.reasoning_effort
                 self.stream_turn += 1
@@ -758,12 +762,13 @@ class GatewayModel:
                 # A strict call that finds the owned server starting waits for it,
                 # with its status on the turn's stream, and is made again: the
                 # refusal comes before any answer text.
-                wire = await owned_wait.call(
-                    lambda: receive(
-                        self.url + "/agent/stream", payload, transport, filtered
-                    ),
-                    sink,
-                )
+                with bounded(reserved.cost):
+                    wire = await owned_wait.call(
+                        lambda: receive(
+                            self.url + "/agent/stream", payload, transport, filtered
+                        ),
+                        sink,
+                    )
                 tail = parser.finish()
                 if tail:
                     if draft is not None:

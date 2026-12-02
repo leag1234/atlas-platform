@@ -1,6 +1,7 @@
 """Authenticated inference: reserve before I/O, settle usage or retain the bound."""
 
 from packages.limits import LimitError
+from packages.provider_calls import settle_unknown
 from packages.validation import describe_validation
 from packages.privacy import PrivacyRefusal
 from packages.owned_server import STARTING, OwnedServerUnavailable
@@ -9,6 +10,7 @@ from packages.user_errors import failure_sentence
 import asyncio
 import os
 import uuid
+from decimal import Decimal
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
 import json
@@ -325,7 +327,11 @@ def settle_unmeasured(
         store.finish(request_id, 0)
     elif not meter.attempts:
         store.finish(request_id, None)
-        total["charged"] = total["estimated"] = plan.reserved
+        total["charged"] = total["estimated"] = int(
+            settle_unknown(
+                Decimal(0), Decimal(plan.attempt_bound), Decimal(plan.reserved)
+            )
+        )
     else:
         store.finish(
             request_id,
