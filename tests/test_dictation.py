@@ -183,6 +183,76 @@ class DictationTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual((measured, reserved), (10000, 0))
 
+    def test_early_cloud_finals_are_replaced_by_the_corrected_utterance(self) -> None:
+        P = realtime_transcription.ProviderEvent
+        FakeProvider.script = [
+            P("turn_start", time_s=0.0),
+            P("delta", "E"),
+            P("turn_end", time_s=0.2),
+            P("turn_start", time_s=0.2),
+            P("delta", "Et"),
+            P("turn_end", time_s=0.4),
+            P("turn_start", time_s=0.4),
+            P("delta", "And"),
+            P("turn_end", time_s=0.6),
+            P("turn_start", time_s=0.6),
+            P("delta", "Bonjour, je voudrais une table pour quatre personnes."),
+            P("turn_end", time_s=2.0),
+            P("done", seconds=2.0),
+        ]
+
+        async def clean(
+            self: Any, context: str, raw: str, **options: Any
+        ) -> dictation_cleanup.Outcome:
+            return dictation_cleanup.Outcome(raw, "accepted")
+
+        async def batch(audio: bytes, **options: Any) -> dict[str, Any]:
+            return {
+                "text": "Bonjour, je voudrais une table pour quatre personnes.",
+                "language": "fr",
+                "duration": 2.0,
+                "cost_micro": 134,
+            }
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "ATLAS_DICTATION_CLEANUP": "1",
+                    "ATLAS_DICTATION_FINAL_PASS": "on",
+                    "ATLAS_DICTATION_DELAY_MS": "0",
+                },
+            ),
+            patch.object(dictation_cleanup.Cleaner, "clean", clean),
+            patch.object(transcription, "transcribe", batch),
+        ):
+            result = self.session(
+                [b"\0\0" * 32000, {"type": "stop"}],
+                engine="cloud",
+                cleanup=True,
+                privacy="standard",
+            )
+
+        finals = [message for message in result if message["type"] == "final"]
+        self.assertEqual(
+            [message["text"] for message in finals],
+            ["Bonjour, je voudrais une table pour quatre personnes."],
+        )
+        self.assertIn(
+            "And",
+            [message["text"] for message in result if message["type"] == "partial"],
+        )
+        self.assertEqual(
+            [message["index"] for message in finals],
+            [0],
+        )
+        transcript = [message for message in result if message["type"] == "transcript"]
+        self.assertEqual(len(transcript), 1)
+        self.assertEqual(
+            transcript[0]["text"],
+            "Bonjour, je voudrais une table pour quatre personnes.",
+        )
+
     def test_provider_quota_is_reported_as_a_limit(self) -> None:
         class Limited(FakeProvider):
             async def connect(self, **options: object) -> None:
