@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, patch
 from packages.limits import LimitError
 from packages.user_errors import app_failure, app_quota
 from services.orchestrator import artifact_store
+from services.orchestrator.artifact_store import ArtifactError
 from services.orchestrator import app_turn as app_turn_module
 from services.orchestrator.app_turn import output_tokens, process_app_turn
 from services.orchestrator.artifact_tools import current_artifact_message, footer
@@ -291,6 +292,41 @@ class AppTurnTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(item.reponse, "Il suffit de cliquer sur Démarrer.")
         self.assertEqual(item.artifacts, [])
         self.assertEqual(artifact_store.read(artifact_id, OWNER, 1).version, 1)
+
+    async def test_prose_answer_never_links_a_version_that_was_not_stored(
+        self,
+    ) -> None:
+        """Staging nightly -247: a repair answered in words only copied the
+        previous footer and plan for a version that was never stored."""
+        cases = (
+            ("fr", "Le bouton ne répond plus", "Minuteur", "minuteur.html"),
+            ("en", "nothing shows up when i open it", "Quiz", "quiz.html"),
+            ("de", "Die Liste bleibt leer", "Einkauf", "einkauf.html"),
+        )
+        for language, text, title, filename in cases:
+            with self.subTest(language=language):
+                created = artifact_store.create(
+                    OWNER, title, filename, APP.encode(), "request-1"
+                )
+                artifact_id = str(created["id"])
+                history = [
+                    {
+                        "role": "assistant",
+                        "content": footer(artifact_id, 1, title, filename, language),
+                    }
+                ]
+                invented = footer(artifact_id, 2, title, filename, language)
+                prose = "Fixed.\n\n" + invented + "\n\n**Plan**\n\n- ✓ Done"
+                item, _, _ = await self.turn(
+                    [prose],
+                    self.request(text, history, lang=language),
+                    intent="modify",
+                )
+                self.assertNotIn("/versions/2/", item.reponse)
+                self.assertNotIn("**Plan**", item.reponse)
+                self.assertEqual(item.artifacts, [])
+                with self.assertRaises(ArtifactError):
+                    artifact_store.read(artifact_id, OWNER, 2)
 
     async def test_identical_code_is_not_announced_as_a_change(self) -> None:
         """C2 (class suite, staging -184): a change request whose code came back

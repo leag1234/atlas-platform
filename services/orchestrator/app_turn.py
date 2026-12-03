@@ -58,6 +58,7 @@ from services.orchestrator import (
     app_features,
     app_media,
     app_render,
+    artifact_links,
     artifact_store,
     expectations,
 )
@@ -1090,6 +1091,7 @@ async def process_app_turn(
                         answer = _held_to_facts(
                             answer, _stored_facts(previous), language
                         )
+                    answer = _stored_links_only(request, answer, language)
                     item.reponse, item.state = answer, "done"
                     if plan is not None:
                         plan.discard()
@@ -1470,6 +1472,26 @@ def _stored_facts(previous: Current) -> app_facts.FileFacts:
         artifact_media.embed(previous.source, previous.media),
         [item.filename or item.name for item in previous.media],
     )
+
+
+def _stored_links_only(request: ChatRequest, text: str, language: str) -> str:
+    """The prose answer without links to versions Atlas did not store.
+
+    Staging nightly battery -247 (2026-12-03): a repair request whose model
+    call failed was answered on retry in words only; the words copied the
+    previous turn's footer and plan for a version that was never stored. The
+    answer pipeline skips its own link check on app turns, whose footer Atlas
+    writes after storing, so a prose answer of an app turn is checked here.
+    """
+    owner = str(getattr(request, "artifact_owner", "") or "")
+    if not owner or os.environ.get("ATLAS_ARTIFACTS") != "1":
+        return text
+    checked, removed = artifact_links.checked(text, language, owner)
+    if removed:
+        logging.getLogger(__name__).warning(
+            "app_turn_invented_links_removed count=%d", removed
+        )
+    return checked
 
 
 def _held_to_facts(text: str, facts: app_facts.FileFacts, language: str) -> str:
