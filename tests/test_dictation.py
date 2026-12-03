@@ -5,7 +5,9 @@ import json
 import os
 import re
 import tempfile
+import io
 import unittest
+import wave
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -25,6 +27,7 @@ from services.orchestrator.daily_budget import DailyLedger
 from services.orchestrator.terminal_stack import dictation_upgrade
 from services.retrieval.project_identity import ProjectError
 from services.stt import streaming
+from tools import dictation_trace
 
 ORIGIN = {"origin": "http://testserver"}
 
@@ -1306,6 +1309,65 @@ class ProxyTests(unittest.TestCase):
                 b"GET /api/atlas/dictation/stream HTTP/1.1\r\nConnection: close",
             )
         )
+
+
+class DictationTraceToolTests(unittest.TestCase):
+    def test_cases_cover_languages_preambles_and_durations(self) -> None:
+        names = [case.name for case in dictation_trace.cases()]
+        self.assertEqual(len(names), 18)
+        self.assertIn("fr-silence-0s", names)
+        self.assertIn("en-noise-0.5s", names)
+        self.assertIn("de-noise-1.5s", names)
+
+    def test_start_message_matches_the_browser_contract(self) -> None:
+        self.assertEqual(
+            dictation_trace.start_message(),
+            {
+                "type": "start",
+                "engine": "auto",
+                "dictation_language": None,
+                "scope": None,
+                "chat": "",
+                "privacy": "standard",
+                "cleanup": True,
+            },
+        )
+
+    def test_summary_uses_only_first_1_5_seconds_of_finals(self) -> None:
+        events = [
+            {"arrival": 0.0, "event": {"type": "ready"}},
+            {"arrival": 0.4, "event": {"type": "final", "text": "wrong"}},
+            {"arrival": 1.5, "event": {"type": "final", "text": "edge"}},
+            {"arrival": 2.0, "event": {"type": "final", "text": "right"}},
+            {"arrival": 2.1, "event": {"type": "transcript", "text": "right"}},
+        ]
+        self.assertEqual(dictation_trace.early_finals(events), ["wrong", "edge"])
+        self.assertEqual(dictation_trace.final_text(events), "right")
+        self.assertEqual(
+            dictation_trace.event_counts(events),
+            {"ready": 1, "final": 3, "transcript": 1},
+        )
+
+    def test_audio_helpers_produce_the_browser_stream_format(self) -> None:
+        silence = dictation_trace.preamble_audio("silence", 0.5)
+        noise = dictation_trace.preamble_audio("noise", 0.5)
+        self.assertEqual(len(silence), 16_000)
+        self.assertEqual(len(noise), 16_000)
+        self.assertEqual(silence, b"\0" * 16_000)
+        self.assertNotEqual(noise, silence)
+        self.assertEqual(
+            dictation_trace.pink_noise(4, seed=7), dictation_trace.pink_noise(4, seed=7)
+        )
+
+    def test_decode_wav_resamples_to_16_khz_s16le(self) -> None:
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(32_000)
+            audio.writeframes(b"\x01\x00\x02\x00\x03\x00\x04\x00")
+        decoded = dictation_trace.decode_wav(buffer.getvalue())
+        self.assertEqual(decoded, b"\x01\x00\x03\x00")
 
 
 if __name__ == "__main__":
