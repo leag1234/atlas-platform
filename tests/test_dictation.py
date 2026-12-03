@@ -253,6 +253,47 @@ class DictationTests(unittest.TestCase):
             "Bonjour, je voudrais une table pour quatre personnes.",
         )
 
+    def test_a_short_cloud_utterance_alone_is_committed(self) -> None:
+        P = realtime_transcription.ProviderEvent
+        FakeProvider.script = [
+            P("turn_start", time_s=0.0),
+            P("delta", "Oui."),
+            P("turn_end", time_s=0.4),
+            P("done", seconds=0.4),
+        ]
+
+        result = self.start(engine="cloud", language="fr")
+
+        self.assertIn({"type": "partial", "text": "Oui."}, result)
+        self.assertIn({"type": "final", "index": 0, "text": "Oui."}, result)
+        self.assertEqual(result[-1]["type"], "done")
+
+    def test_a_short_cloud_utterance_last_before_stop_is_committed(self) -> None:
+        P = realtime_transcription.ProviderEvent
+        FakeProvider.script = [
+            P("turn_start", time_s=0.0),
+            P("delta", "Bonjour, je voudrais une table pour quatre personnes."),
+            P("turn_end", time_s=2.0),
+            P("turn_start", time_s=2.0),
+            P("delta", "Oui."),
+            P("turn_end", time_s=2.4),
+            P("done", seconds=2.4),
+        ]
+
+        result = self.start(engine="cloud", language="fr")
+
+        self.assertIn(
+            {
+                "type": "final",
+                "index": 0,
+                "text": "Bonjour, je voudrais une table pour quatre personnes.",
+            },
+            result,
+        )
+        self.assertIn({"type": "partial", "text": "Oui."}, result)
+        self.assertIn({"type": "final", "index": 1, "text": "Oui."}, result)
+        self.assertEqual(result[-1]["type"], "done")
+
     def test_provider_quota_is_reported_as_a_limit(self) -> None:
         class Limited(FakeProvider):
             async def connect(self, **options: object) -> None:

@@ -641,6 +641,7 @@ class Session:
         self.committed = 0  # bytes of the recording already given to a piece
         self.turn_end = 0  # bytes of the recording at the latest end of turn
         self.turn_started: float | None = None
+        self.live_final = False
         self.pieces: list[asyncio.Task[None]] = []
         self.final_task: asyncio.Task[None] | None = None
         self.stopped: float | None = None  # monotonic time of the user's stop
@@ -688,6 +689,7 @@ class Session:
                     self.commit()
                 elif control.get("type") == "stop":
                     self.stopped = time.monotonic()
+                    self.commit_live_text()
                     await stream.finish()
                     return
 
@@ -712,6 +714,7 @@ class Session:
                         self.partial = ""
                         self.finals.append(text)
                         self.changed = True
+                        self.live_final = True
                         await self.emit(
                             {
                                 "type": "final",
@@ -743,6 +746,29 @@ class Session:
                     # No final pass replaces the live text: it gets its last clean-up.
                     await self.close_turn(last=True)
                 return
+
+    def commit_live_text(self) -> None:
+        """A short utterance never waits for a later turn to become stable."""
+        if not self.live_final:
+            return
+        text = self.partial.strip()
+        if not text:
+            return
+        self.partial = ""
+        self.live_final = False
+        self.finals.append(text)
+        self.changed = True
+        self.closing.append(
+            asyncio.create_task(
+                self.emit(
+                    {
+                        "type": "final",
+                        "index": len(self.finals) - 1,
+                        "text": text,
+                    }
+                )
+            )
+        )
 
     def commit(self) -> None:
         """Close a piece at the latest end of turn; its final pass runs meanwhile."""
