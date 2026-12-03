@@ -91,10 +91,14 @@ app = FastAPI()
 
 @app.get("/v1/models")
 async def models() -> dict[str, Any]:
+    offered = [PROFILES[0]]
+    if os.environ.get("DICTATION_UI_MODELS") == "many":
+        offered.extend(PROFILES[1:])
     return {
         "object": "list",
         "data": [
-            {"id": PROFILES[0], "object": "model", "name": "Atlas", "owned_by": "atlas"}
+            {"id": model, "object": "model", "name": "Atlas", "owned_by": "atlas"}
+            for model in offered
         ],
     }
 
@@ -461,6 +465,25 @@ def state(page: Page) -> dict[str, Any]:
     )
 
 
+def wave_overlap(page: Page) -> dict[str, Any]:
+    return dict(
+        page.evaluate("""() => {
+      const wave = document.querySelector('.atlas-dictation-wave');
+      if (!wave || wave.hidden) return { hidden: true, overlaps: [] };
+      const waveBox = wave.getBoundingClientRect();
+      const mic = document.getElementById('voice-input-button');
+      const column = mic && mic.closest('.justify-between') ? mic.closest('.justify-between').lastElementChild : mic && mic.parentElement;
+      const overlaps = [];
+      if (column) for (const node of column.querySelectorAll('*')) {
+        if (node === mic || node.closest('#voice-input-button') || node === wave || wave.contains(node) || !node.offsetParent) continue;
+        const box = node.getBoundingClientRect();
+        if (box.width > 0 && box.height > 0 && !(waveBox.right <= box.left || waveBox.left >= box.right || waveBox.bottom <= box.top || waveBox.top >= box.bottom)) overlaps.push(node.className || node.tagName);
+      }
+      return { hidden: false, width: Math.round(waveBox.width), overlaps };
+    }""")
+    )
+
+
 def wait_text(page: Page, word: str, timeout: int = 20000) -> None:
     page.wait_for_function(
         "word => document.querySelector('#chat-input').innerText.includes(word)",
@@ -496,11 +519,17 @@ def flow_click(
         idle,
     )
     check(f"{name} button never over the text field", not idle["overlap"], idle)
-    prefix = "Note: " if lang == "en" else "Note : "
+    prefix = ("Note: " if lang == "en" else "Note : ") * 257
     page.click("#chat-input")
     page.keyboard.type(prefix)
     page.mouse.move(viewport["width"] // 2, 40)
     page.wait_for_timeout(800)
+    if os.environ.get("DICTATION_UI_MODELS") == "many":
+        check(
+            f"{name} model selector present",
+            page.locator("#model-selector-model-button").count() == 1,
+            page.locator("#model-selector-model-button").count(),
+        )
     page.evaluate(WATCH)
     before = len(sent)
     page.click(".atlas-dictation-button")
@@ -564,6 +593,12 @@ def flow_click(
         f"{name} waveform shown while listening",
         bool(wave) and not wave["hidden"] and wave["width"] > 0 and wave["height"] > 0,
         wave,
+    )
+    overlap = wave_overlap(page)
+    check(
+        f"{name} waveform intersects no other control",
+        not overlap["overlaps"],
+        overlap,
     )
     page.click(".atlas-dictation-button")
     page.wait_for_function(
@@ -822,6 +857,12 @@ def main() -> None:
             if only in ("", "refused"):
                 flow_refused(browser, "en", "light", DESKTOP, "desktop")
                 flow_refused(browser, "fr", "dark", PHONE, "phone")
+            if only in ("", "models"):
+                os.environ["DICTATION_UI_MODELS"] = "many"
+                for theme, viewport, layout in layouts:
+                    lang = "en" if layout == "desktop" else "fr"
+                    flow_click(browser, lang, theme, viewport, layout)
+                del os.environ["DICTATION_UI_MODELS"]
         browser.close()
     results["failures"] = failures
     (OUT / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=1))
