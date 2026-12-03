@@ -16,6 +16,7 @@ playwright package but no browser).
 from __future__ import annotations
 
 import json
+import asyncio
 from pathlib import Path
 import unittest
 from typing import Any
@@ -90,12 +91,28 @@ def activity(plan_data: dict[str, Any] | None, done: bool = False) -> dict[str, 
     return status(data)
 
 
+class ClosedLoopBeforeBrowserTest(unittest.TestCase):
+    loop: asyncio.AbstractEventLoop
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(cls.loop)
+        asyncio.run(asyncio.sleep(0))
+        cls.loop.close()
+
+    def test_the_next_browser_suite_gets_a_usable_loop(self) -> None:
+        self.assertTrue(self.loop.is_closed())
+
+
 class PlanCardBrowserTest(unittest.TestCase):
     playwright: Any = None
     browser: Any = None
 
     @classmethod
     def setUpClass(cls) -> None:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
         try:
             from playwright.sync_api import sync_playwright
 
@@ -104,12 +121,18 @@ class PlanCardBrowserTest(unittest.TestCase):
         except Exception as error:  # noqa: BLE001 - no browser on this machine
             if cls.playwright is not None:
                 cls.playwright.stop()
+            loop.close()
+            asyncio.set_event_loop(None)
             raise unittest.SkipTest(f"no browser: {type(error).__name__}")
 
     @classmethod
     def tearDownClass(cls) -> None:
-        cls.browser.close()
-        cls.playwright.stop()
+        try:
+            cls.browser.close()
+        finally:
+            cls.playwright.stop()
+            asyncio.get_event_loop().close()
+            asyncio.set_event_loop(None)
 
     def setUp(self) -> None:
         # A French browser: the interface (and the state words) are French.
