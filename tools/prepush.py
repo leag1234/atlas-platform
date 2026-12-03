@@ -89,15 +89,40 @@ TEST_ENV = {  # same defaults as scripts/test.sh
 # discovery sets it) and prints each module's duration for the time budget.
 RUNNER = """
 import sys, time, unittest
+
+
+class ModuleTimer(unittest.result.TestResult):
+    def __init__(self):
+        super().__init__()
+        self.module = None
+        self.start = None
+        self.times = {}
+
+    def startTest(self, test):
+        super().startTest(test)
+        module = test.__class__.__module__
+        if module != self.module:
+            self.module = module
+            self.start = time.perf_counter()
+
+    def stopTest(self, test):
+        self.times[self.module] = (
+            self.times.get(self.module, 0.0) + time.perf_counter() - self.start
+        )
+        if self.module is not None:
+            self.module = None
+        super().stopTest(test)
+
+
 sys.path.insert(0, "tests")
-result = unittest.TextTestRunner(verbosity=1)._makeResult()
-began = time.perf_counter()
-for name in sys.argv[1:]:
-    start = time.perf_counter()
-    unittest.defaultTestLoader.loadTestsFromName(name).run(result)
-    print(f"\\n##prepush-time {name} {time.perf_counter() - start:.2f}", flush=True)
+suite = unittest.defaultTestLoader.loadTestsFromNames(sys.argv[1:])
+result = ModuleTimer()
+suite.run(result)
+for module, seconds in result.times.items():
+    print(f"\\n##prepush-time {module} {seconds:.2f}", flush=True)
 result.printErrors()
-print(f"Ran {result.testsRun} tests in {time.perf_counter() - began:.1f}s")
+began = time.perf_counter()
+print(f"Ran {result.testsRun} tests in {sum(result.times.values()):.1f}s")
 counts = f"failures={len(result.failures)}, errors={len(result.errors)}"
 print("OK" if result.wasSuccessful() else f"FAILED ({counts})")
 sys.exit(not result.wasSuccessful())
