@@ -528,6 +528,7 @@ class CloudSegments:
 
         source = self.stream.events().__aiter__()
         current, ending = "", False
+        turn_time: float | None = None
         upcoming: asyncio.Future[Any] | None = None
         try:
             while True:
@@ -540,7 +541,7 @@ class CloudSegments:
                 if not ready:
                     # Turn ended and the streaming delay has passed: the turn text is final.
                     if current.strip():
-                        yield Segmented("final", current.strip())
+                        yield Segmented("final", current.strip(), time_s=turn_time)
                     current, ending = "", False
                     continue
                 try:
@@ -561,17 +562,19 @@ class CloudSegments:
                     if current.strip() != shown:
                         yield Segmented("partial", current.strip())
                 elif event.kind == "turn_start":
+                    turn_time = event.time_s
                     if ending and current.strip():
-                        yield Segmented("final", current.strip())
+                        yield Segmented("final", current.strip(), time_s=turn_time)
                         current = ""
                     ending = False
                     yield Segmented("turn_start", time_s=event.time_s)
                 elif event.kind == "turn_end":
+                    turn_time = event.time_s
                     ending = True
                     yield Segmented("turn_end", time_s=event.time_s)
                 elif event.kind == "done":
                     if current.strip():
-                        yield Segmented("final", current.strip())
+                        yield Segmented("final", current.strip(), time_s=event.time_s)
                     yield Segmented("done", seconds=event.seconds)
                     return
                 elif event.kind == "error":
@@ -637,6 +640,8 @@ class Session:
         self.passes: list[FinalPass] = []  # every piece's final pass, for cost and logs
         self.committed = 0  # bytes of the recording already given to a piece
         self.turn_end = 0  # bytes of the recording at the latest end of turn
+        self.turn_started: float | None = None
+        self.live_final = False
         self.pieces: list[asyncio.Task[None]] = []
         self.final_task: asyncio.Task[None] | None = None
         self.stopped: float | None = None  # monotonic time of the user's stop
@@ -684,6 +689,7 @@ class Session:
                     self.commit()
                 elif control.get("type") == "stop":
                     self.stopped = time.monotonic()
+                    self.commit_live_text()
                     await stream.finish()
                     return
 
@@ -695,19 +701,32 @@ class Session:
                 self.partial, self.changed = text, True
                 await self.emit({"type": "partial", "text": text})
             elif event.kind == "final":
-                self.partial = ""
                 text = remove_hesitations(event.text, self.language)
                 if text:
-                    self.finals.append(text)
-                    self.changed = True
-                    await self.emit(
-                        {
-                            "type": "final",
-                            "index": len(self.finals) - 1,
-                            "text": text,
-                        }
-                    )
+                    if (
+                        self.turn_started is not None
+                        and event.time_s is not None
+                        and event.time_s - self.turn_started < 1.0
+                    ):
+                        self.partial, self.changed = text, True
+                        await self.emit({"type": "partial", "text": text})
+                    else:
+                        self.partial = ""
+                        self.finals.append(text)
+                        self.changed = True
+                        self.live_final = True
+                        await self.emit(
+                            {
+                                "type": "final",
+                                "index": len(self.finals) - 1,
+                                "text": text,
+                            }
+                        )
+                else:
+                    self.partial = ""
             elif event.kind in {"turn_start", "turn_end"}:
+                if event.kind == "turn_start" and event.time_s is not None:
+                    self.turn_started = event.time_s
                 if event.kind == "turn_end" and event.time_s is not None:
                     # Where the next piece starts when the browser commits this turn.
                     at = int(event.time_s * BYTES_PER_SECOND)
@@ -727,6 +746,29 @@ class Session:
                     # No final pass replaces the live text: it gets its last clean-up.
                     await self.close_turn(last=True)
                 return
+
+    def commit_live_text(self) -> None:
+        """A short utterance never waits for a later turn to become stable."""
+        if not self.live_final:
+            return
+        text = self.partial.strip()
+        if not text:
+            return
+        self.partial = ""
+        self.live_final = False
+        self.finals.append(text)
+        self.changed = True
+        self.closing.append(
+            asyncio.create_task(
+                self.emit(
+                    {
+                        "type": "final",
+                        "index": len(self.finals) - 1,
+                        "text": text,
+                    }
+                )
+            )
+        )
 
     def commit(self) -> None:
         """Close a piece at the latest end of turn; its final pass runs meanwhile."""

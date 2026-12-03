@@ -5,7 +5,9 @@ import json
 import os
 import re
 import tempfile
+import io
 import unittest
+import wave
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -25,6 +27,7 @@ from services.orchestrator.daily_budget import DailyLedger
 from services.orchestrator.terminal_stack import dictation_upgrade
 from services.retrieval.project_identity import ProjectError
 from services.stt import streaming
+from tools import dictation_trace
 
 ORIGIN = {"origin": "http://testserver"}
 
@@ -182,6 +185,117 @@ class DictationTests(unittest.TestCase):
                 "SELECT measured_micro, reserved_micro FROM budget_ledger WHERE kind='day' AND user='user-1'"
             ).fetchone()
         self.assertEqual((measured, reserved), (10000, 0))
+
+    def test_early_cloud_finals_are_replaced_by_the_corrected_utterance(self) -> None:
+        P = realtime_transcription.ProviderEvent
+        FakeProvider.script = [
+            P("turn_start", time_s=0.0),
+            P("delta", "E"),
+            P("turn_end", time_s=0.2),
+            P("turn_start", time_s=0.2),
+            P("delta", "Et"),
+            P("turn_end", time_s=0.4),
+            P("turn_start", time_s=0.4),
+            P("delta", "And"),
+            P("turn_end", time_s=0.6),
+            P("turn_start", time_s=0.6),
+            P("delta", "Bonjour, je voudrais une table pour quatre personnes."),
+            P("turn_end", time_s=2.0),
+            P("done", seconds=2.0),
+        ]
+
+        async def clean(
+            self: Any, context: str, raw: str, **options: Any
+        ) -> dictation_cleanup.Outcome:
+            return dictation_cleanup.Outcome(raw, "accepted")
+
+        async def batch(audio: bytes, **options: Any) -> dict[str, Any]:
+            return {
+                "text": "Bonjour, je voudrais une table pour quatre personnes.",
+                "language": "fr",
+                "duration": 2.0,
+                "cost_micro": 134,
+            }
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "ATLAS_DICTATION_CLEANUP": "1",
+                    "ATLAS_DICTATION_FINAL_PASS": "on",
+                    "ATLAS_DICTATION_DELAY_MS": "0",
+                },
+            ),
+            patch.object(dictation_cleanup.Cleaner, "clean", clean),
+            patch.object(transcription, "transcribe", batch),
+        ):
+            result = self.session(
+                [b"\0\0" * 32000, {"type": "stop"}],
+                engine="cloud",
+                cleanup=True,
+                privacy="standard",
+            )
+
+        finals = [message for message in result if message["type"] == "final"]
+        self.assertEqual(
+            [message["text"] for message in finals],
+            ["Bonjour, je voudrais une table pour quatre personnes."],
+        )
+        self.assertIn(
+            "And",
+            [message["text"] for message in result if message["type"] == "partial"],
+        )
+        self.assertEqual(
+            [message["index"] for message in finals],
+            [0],
+        )
+        transcript = [message for message in result if message["type"] == "transcript"]
+        self.assertEqual(len(transcript), 1)
+        self.assertEqual(
+            transcript[0]["text"],
+            "Bonjour, je voudrais une table pour quatre personnes.",
+        )
+
+    def test_a_short_cloud_utterance_alone_is_committed(self) -> None:
+        P = realtime_transcription.ProviderEvent
+        FakeProvider.script = [
+            P("turn_start", time_s=0.0),
+            P("delta", "Oui."),
+            P("turn_end", time_s=0.4),
+            P("done", seconds=0.4),
+        ]
+
+        result = self.start(engine="cloud", language="fr")
+
+        self.assertIn({"type": "partial", "text": "Oui."}, result)
+        self.assertIn({"type": "final", "index": 0, "text": "Oui."}, result)
+        self.assertEqual(result[-1]["type"], "done")
+
+    def test_a_short_cloud_utterance_last_before_stop_is_committed(self) -> None:
+        P = realtime_transcription.ProviderEvent
+        FakeProvider.script = [
+            P("turn_start", time_s=0.0),
+            P("delta", "Bonjour, je voudrais une table pour quatre personnes."),
+            P("turn_end", time_s=2.0),
+            P("turn_start", time_s=2.0),
+            P("delta", "Oui."),
+            P("turn_end", time_s=2.4),
+            P("done", seconds=2.4),
+        ]
+
+        result = self.start(engine="cloud", language="fr")
+
+        self.assertIn(
+            {
+                "type": "final",
+                "index": 0,
+                "text": "Bonjour, je voudrais une table pour quatre personnes.",
+            },
+            result,
+        )
+        self.assertIn({"type": "partial", "text": "Oui."}, result)
+        self.assertIn({"type": "final", "index": 1, "text": "Oui."}, result)
+        self.assertEqual(result[-1]["type"], "done")
 
     def test_provider_quota_is_reported_as_a_limit(self) -> None:
         class Limited(FakeProvider):
@@ -1195,6 +1309,65 @@ class ProxyTests(unittest.TestCase):
                 b"GET /api/atlas/dictation/stream HTTP/1.1\r\nConnection: close",
             )
         )
+
+
+class DictationTraceToolTests(unittest.TestCase):
+    def test_cases_cover_languages_preambles_and_durations(self) -> None:
+        names = [case.name for case in dictation_trace.cases()]
+        self.assertEqual(len(names), 18)
+        self.assertIn("fr-silence-0s", names)
+        self.assertIn("en-noise-0.5s", names)
+        self.assertIn("de-noise-1.5s", names)
+
+    def test_start_message_matches_the_browser_contract(self) -> None:
+        self.assertEqual(
+            dictation_trace.start_message(),
+            {
+                "type": "start",
+                "engine": "auto",
+                "dictation_language": None,
+                "scope": None,
+                "chat": "",
+                "privacy": "standard",
+                "cleanup": True,
+            },
+        )
+
+    def test_summary_uses_only_first_1_5_seconds_of_finals(self) -> None:
+        events = [
+            {"arrival": 0.0, "event": {"type": "ready"}},
+            {"arrival": 0.4, "event": {"type": "final", "text": "wrong"}},
+            {"arrival": 1.5, "event": {"type": "final", "text": "edge"}},
+            {"arrival": 2.0, "event": {"type": "final", "text": "right"}},
+            {"arrival": 2.1, "event": {"type": "transcript", "text": "right"}},
+        ]
+        self.assertEqual(dictation_trace.early_finals(events), ["wrong", "edge"])
+        self.assertEqual(dictation_trace.final_text(events), "right")
+        self.assertEqual(
+            dictation_trace.event_counts(events),
+            {"ready": 1, "final": 3, "transcript": 1},
+        )
+
+    def test_audio_helpers_produce_the_browser_stream_format(self) -> None:
+        silence = dictation_trace.preamble_audio("silence", 0.5)
+        noise = dictation_trace.preamble_audio("noise", 0.5)
+        self.assertEqual(len(silence), 16_000)
+        self.assertEqual(len(noise), 16_000)
+        self.assertEqual(silence, b"\0" * 16_000)
+        self.assertNotEqual(noise, silence)
+        self.assertEqual(
+            dictation_trace.pink_noise(4, seed=7), dictation_trace.pink_noise(4, seed=7)
+        )
+
+    def test_decode_wav_resamples_to_16_khz_s16le(self) -> None:
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(32_000)
+            audio.writeframes(b"\x01\x00\x02\x00\x03\x00\x04\x00")
+        decoded = dictation_trace.decode_wav(buffer.getvalue())
+        self.assertEqual(decoded, b"\x01\x00\x03\x00")
 
 
 if __name__ == "__main__":
