@@ -1704,7 +1704,7 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
           lastPlace = key;
           const [left, top, width, height] = key.split(",");
           button.style.left = left + "px"; button.style.top = top + "px"; button.style.width = width + "px"; button.style.height = height + "px";
-          if (wave) { const size = parseFloat(getComputedStyle(wave).width) || 62; wave.style.left = (Number(left) - size - 8) + "px"; wave.style.top = (Number(top) + Number(height) / 2 - 12) + "px"; }
+          if (wave) placeWave(Number(left), Number(top), Number(width), Number(height));
         }
         if (note && !note.hidden) placeNote(composer(mic).getBoundingClientRect());
       }
@@ -1712,6 +1712,28 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     // An open session keeps its button (the user must be able to stop) even if the composer moved away.
     const show = visible || s.state !== "idle";
     if (button.hidden === show) button.hidden = !show;
+  };
+  // The waveform takes the free room between the composer's text field and the controls
+  // actually present (selector, send, stop, any future control): it shrinks, then hides.
+  const placeWave = (micLeft, micTop, micWidth, micHeight) => {
+    const editor = document.getElementById("chat-input");
+    const editorRect = editor ? editor.getBoundingClientRect() : null;
+    const column = mic.closest(".justify-between")?.lastElementChild || mic.parentElement;
+    let leftEdge = micLeft;
+    if (column) for (const node of column.querySelectorAll("*")) {
+      if (node === mic || node.closest("#voice-input-button") || node === wave || wave.contains(node) || !node.offsetParent) continue;
+      const rect = node.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0 && rect.right <= micLeft && rect.top < micTop + micHeight && rect.bottom > micTop) leftEdge = Math.min(leftEdge, rect.left);
+    }
+    const gap = 8, full = 62, minimum = 24;
+    const available = editorRect ? leftEdge - editorRect.right - gap : 0;
+    const width = available >= full ? full : available >= minimum ? available : 0;
+    wave.hidden = width <= 0;
+    if (width > 0) {
+      wave.style.width = width + "px";
+      wave.style.left = (leftEdge - width - gap) + "px";
+      wave.style.top = (micTop + micHeight / 2 - 12) + "px";
+    }
   };
   // The error bubble sits above the composer, on its right edge: it never covers the text field.
   const placeNote = box => {
