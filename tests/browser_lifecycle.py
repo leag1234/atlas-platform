@@ -16,7 +16,14 @@ class SharedPlaywright:
             from playwright.sync_api import sync_playwright
 
             cls._playwright = sync_playwright().start()
-            cls._browser = cls._playwright.chromium.launch()
+            try:
+                cls._browser = cls._playwright.chromium.launch()
+            except Exception:
+                # Without a browser, Playwright must not stay started: its event
+                # loop would break every asyncio test that runs afterwards.
+                cls._playwright.stop()
+                cls._playwright = None
+                raise
         cls._users += 1
         return cls._browser, cls._playwright
 
