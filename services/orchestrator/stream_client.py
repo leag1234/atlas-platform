@@ -34,6 +34,10 @@ async def receive(
     url: str, payload: dict[str, object], timeout: float, sink: Sink
 ) -> dict[str, object]:
     bound = call_bound()
+    if bound is None:
+        from services.orchestrator.model import default_bound
+
+        bound = default_bound(url, payload)
     calls = mark_started(bound)
     total = 0
     result: dict[str, object] | None = None
