@@ -30,6 +30,10 @@ LABELS: dict[str, dict[str, str]] = {
         "machine": "Travail sur la machine…",
         "working": "Travail en cours…",
         "writing_document": "Rédaction du document… {sections} sections, {words} mots",
+        "work_continuing": "Le travail continue en arrière-plan. Le résultat apparaîtra dans cette conversation.",
+        "work_running": "Le travail est toujours en cours. Le résultat apparaîtra dans cette conversation.",
+        "work_failed": "Le travail s’est arrêté avant la fin. Envoyez « continue » pour reprendre à la dernière étape terminée.",
+        "work_interrupted": "Le travail a été interrompu par un redémarrage. Envoyez « continue » pour reprendre à la dernière étape terminée.",
     },
     "en": {
         "preparing_workspace": "Preparing the workspace…",
@@ -43,6 +47,10 @@ LABELS: dict[str, dict[str, str]] = {
         "machine": "Working on the machine…",
         "working": "Working…",
         "writing_document": "Writing the document… {sections} sections, {words} words",
+        "work_continuing": "Work is continuing in the background. The result will appear in this conversation.",
+        "work_running": "Work is still running. The result will appear in this conversation.",
+        "work_failed": "Work stopped before it finished. Send “continue” to resume from the last completed step.",
+        "work_interrupted": "Work was interrupted by a restart. Send “continue” to resume from the last completed step.",
     },
     "de": {
         "preparing_workspace": "Arbeitsbereich vorbereiten…",
@@ -56,6 +64,10 @@ LABELS: dict[str, dict[str, str]] = {
         "machine": "Arbeit auf dem Rechner…",
         "working": "In Arbeit…",
         "writing_document": "Dokument wird geschrieben… {sections} Abschnitte, {words} Wörter",
+        "work_continuing": "Die Arbeit läuft im Hintergrund weiter. Das Ergebnis erscheint in dieser Unterhaltung.",
+        "work_running": "Die Arbeit läuft noch. Das Ergebnis erscheint in dieser Unterhaltung.",
+        "work_failed": "Die Arbeit wurde vor dem Ende gestoppt. Senden Sie „continue“, um beim letzten abgeschlossenen Schritt fortzufahren.",
+        "work_interrupted": "Die Arbeit wurde durch einen Neustart unterbrochen. Senden Sie „continue“, um beim letzten abgeschlossenen Schritt fortzufahren.",
     },
     "es": {
         "preparing_workspace": "Preparando el espacio de trabajo…",
@@ -69,6 +81,10 @@ LABELS: dict[str, dict[str, str]] = {
         "machine": "Trabajando en la máquina…",
         "working": "Trabajando…",
         "writing_document": "Redactando el documento… {sections} secciones, {words} palabras",
+        "work_continuing": "El trabajo continúa en segundo plano. El resultado aparecerá en esta conversación.",
+        "work_running": "El trabajo sigue en curso. El resultado aparecerá en esta conversación.",
+        "work_failed": "El trabajo se detuvo antes de terminar. Envíe «continue» para reanudar desde el último paso completado.",
+        "work_interrupted": "El trabajo se interrumpió por un reinicio. Envíe «continue» para reanudar desde el último paso completado.",
     },
     "it": {
         "preparing_workspace": "Preparazione dell’area di lavoro…",
@@ -82,6 +98,10 @@ LABELS: dict[str, dict[str, str]] = {
         "machine": "Lavoro sulla macchina…",
         "working": "Lavoro in corso…",
         "writing_document": "Stesura del documento… {sections} sezioni, {words} parole",
+        "work_continuing": "Il lavoro continua in background. Il risultato apparirà in questa conversazione.",
+        "work_running": "Il lavoro è ancora in corso. Il risultato apparirà in questa conversazione.",
+        "work_failed": "Il lavoro è stato interrotto prima della fine. Invia «continue» per riprendere dall'ultimo passo completato.",
+        "work_interrupted": "Il lavoro è stato interrotto da un riavvio. Invia «continue» per riprendere dall'ultimo passo completato.",
     },
 }
 

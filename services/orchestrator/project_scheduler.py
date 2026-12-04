@@ -270,6 +270,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         try:
             await sweep_at_startup()
             await reap_orphans()
+            from services.orchestrator.chat_work import recover_interrupted_runs
+
+            await recover_interrupted_runs()
         except Exception:
             logging.getLogger(__name__).warning(
                 "work_orphan_sweep_startup_failed", exc_info=True

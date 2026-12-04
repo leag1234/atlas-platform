@@ -14,14 +14,20 @@ import asyncio
 import re
 import logging
 import os
+import time
+from urllib.parse import urlsplit
 from typing import Any
+from pathlib import Path
 from uuid import uuid4
 
 import aiohttp
 
+from services.retrieval.projects import Projects
+
 from packages.work_intent import continues_work, work_reason
 from services.orchestrator.chat_pipeline import retrieval_url
 from services.orchestrator.chat_schema import ChatMessage, ChatRequest
+from services.orchestrator.code_mode import process_work
 from services.orchestrator.interactions import Interaction
 
 logger = logging.getLogger(__name__)
@@ -35,19 +41,104 @@ CHAT_ANSWER_SECONDS = 25.0
 # has this much time for Work; otherwise the stop is said with its reason.
 PROVIDER_RETRY_SECONDS = 90.0
 
+_ACTIVE_RUNS: dict[str, dict[str, object]] = {}
+
+
+def _run_store() -> Projects:
+    from services.retrieval.projects import Projects
+
+    return Projects(Path(os.environ.get("ATLAS_PROJECT_DB", "BRAIN/projects.sqlite")))
+
+
+def _routed_json(routed: object) -> str | None:
+    from services.orchestrator.request_router import Decision
+
+    if not isinstance(routed, Decision):
+        return None
+    return routed.model_dump_json(exclude_none=True)
+
+
+def _record_run(
+    chat_id: str,
+    project_conversation_id: str,
+    session_id: str,
+    language: str,
+    routed: object,
+    state: str,
+    progress: str | None = None,
+) -> None:
+    try:
+        _run_store().record_detached_work_run(
+            chat_id,
+            project_conversation_id,
+            session_id,
+            language,
+            _routed_json(routed),
+            state,
+            progress,
+        )
+    except Exception:
+        logger.warning("chat_work_run_registry_failed", exc_info=True)
+
+
+def _clear_run(chat_id: str) -> None:
+    try:
+        _run_store().clear_detached_work_run(chat_id)
+    except Exception:
+        logger.warning("chat_work_run_registry_clear_failed", exc_info=True)
+
+
+def _stored_run(chat_id: str) -> dict[str, object] | None:
+    try:
+        rows = _run_store().detached_work_runs()
+    except Exception:
+        logger.warning("chat_work_run_registry_read_failed", exc_info=True)
+        return None
+    for row in rows:
+        if str(row["native_chat_id"]) == chat_id:
+            return row
+    return None
+
+
+async def recover_interrupted_runs() -> int:
+    """Close detached runs left active by a restart and tell their conversation."""
+    try:
+        rows = _run_store().detached_work_runs("active")
+    except Exception:
+        logger.warning("chat_work_run_registry_read_failed", exc_info=True)
+        return 0
+    for row in rows:
+        chat_id = str(row["native_chat_id"])
+        language = str(row["language"])
+        try:
+            _run_store().record_detached_work_run(
+                chat_id,
+                str(row["project_conversation_id"]),
+                str(row["work_session_id"]),
+                language,
+                str(row["routed_decision"] or ""),
+                "interrupted",
+            )
+        except Exception:
+            logger.warning(
+                "chat_work_run_registry_interrupt_failed conversation=%s", chat_id
+            )
+            continue
+        await append_native_message(
+            chat_id, _continuation(language, "interrupted"), language
+        )
+    return len(rows)
+
 
 def work_time_limit() -> float | None:
-    """The Work time limit of a turn run behind the chat, or None without a deadline.
+    """Work's own wall clock for a turn run behind the chat.
 
-    The chat stream has its own deadline (300 s for a routed Work turn), far below
-    Work's (ATLAS_CODE_WALL_SECONDS). Work stopped by the chat deadline never
-    reached its own limit, and the person got a timeout and no answer (staging
-    2026-11-12, a Go function with tests on a runner without Go).
+    The detached task runs without the chat stream's deadline: Work's own
+    wall clock and budget apply unchanged.
     """
-    from services.orchestrator.deadline import remaining
+    from services.orchestrator.code_mode import settings
 
-    left = remaining()
-    return None if left is None else max(0.0, left - CHAT_ANSWER_SECONDS)
+    return settings().wall_clock
 
 
 # Said to the chat that answers a turn whose Work run stopped. The model
@@ -70,6 +161,118 @@ def work_stopped_instruction(request: Any) -> str:
     return WORK_STOPPED if request.__dict__.get("work_stopped") else ""
 
 
+def _continuation(language: str, key: str) -> str:
+    from services.orchestrator.work_progress import label
+
+    return label(language, f"work_{key}" if key != "closing" else "work_continuing")
+
+
+async def append_native_message(conversation_id: str, text: str, language: str) -> None:
+    """Append an assistant message to the native Open WebUI conversation."""
+    from packages.ports import atlas_ports
+
+    base = os.environ.get("ATLAS_WEBUI_URL") or atlas_ports().url("chat_ui")
+    token = os.environ.get("ATLAS_WEBUI_ADMIN_TOKEN", "")
+    url = urlsplit(base)
+    if (
+        not conversation_id
+        or not token
+        or url.scheme not in {"http", "https"}
+        or url.username
+        or url.password
+        or url.query
+        or url.fragment
+        or (
+            url.scheme == "http"
+            and url.hostname not in {"127.0.0.1", "localhost", "::1"}
+        )
+    ):
+        logger.warning(
+            "chat_work_append_unavailable conversation=%s", conversation_id or "unknown"
+        )
+        return
+    headers = {"Authorization": "Bearer " + token}
+    try:
+        async with aiohttp.ClientSession(
+            trust_env=False, timeout=aiohttp.ClientTimeout(total=30)
+        ) as client:
+            chat_url = base.rstrip("/") + "/api/v1/chats/" + conversation_id
+            async with client.get(
+                chat_url, headers=headers, allow_redirects=False
+            ) as reply:
+                if reply.status != 200:
+                    logger.warning("chat_work_append_read status=%s", reply.status)
+                    return
+                chat = await reply.json()
+            history = chat.get("chat", {}).get("history", {})
+            messages = history.get("messages")
+            if not isinstance(messages, dict):
+                logger.warning(
+                    "chat_work_append_invalid conversation=%s", conversation_id
+                )
+                return
+            message_id = str(uuid4())
+            now = int(time.time())
+            messages[message_id] = {
+                "id": message_id,
+                "role": "assistant",
+                "content": text,
+                "createdAt": now,
+                "updatedAt": now,
+                "status": "finished",
+            }
+            history["currentId"] = message_id
+            async with client.post(
+                chat_url,
+                headers=headers,
+                json={"chat": chat.get("chat", {})},
+                allow_redirects=False,
+            ) as reply:
+                if reply.status not in (200, 201):
+                    body = await reply.text()
+                    logger.warning(
+                        "chat_work_append_write status=%s body=%s",
+                        reply.status,
+                        body[:160],
+                    )
+    except (aiohttp.ClientError, TimeoutError, ValueError, AttributeError) as exc:
+        logger.warning(
+            "chat_work_append_failed conversation=%s error=%s",
+            conversation_id,
+            type(exc).__name__,
+        )
+
+
+def _plan_markdown(event: dict[str, object]) -> str | None:
+    """The persisted plan event as a native chat message, or None."""
+    from services.orchestrator import work_plan
+
+    if event.get("type") != "plan":
+        return None
+    output = event.get("output")
+    items = output.get("items") if isinstance(output, dict) else None
+    if not isinstance(items, list):
+        return None
+    plan = work_plan.ChatPlan("en", "", route="work")
+    plan.update(
+        [
+            {
+                **item,
+                "type": item.get("type") or plan._guess(item),
+            }
+            for item in items
+            if isinstance(item, dict)
+        ]
+    )
+    if not plan.shown:
+        return None
+    return plan.markdown()
+
+
+def _plan_version(markdown: str) -> int:
+    return hash(markdown)
+
+
 def chat_work_enabled() -> bool:
     return os.environ.get("ATLAS_CHAT_WORK") == "1"
 
@@ -89,7 +292,9 @@ def eligible(request: ChatRequest) -> bool:
         return False
     if request.code_mode or request.project_action != "chat":
         return False
-    if request.continuation or request.has_attachments:
+    if request.continuation:
+        _mark_failed_resume(request)
+    if request.has_attachments:
         return False
     # The interface sends its own tasks (title, tags, suggestions) through the
     # same endpoint, quoting the conversation: they are never the user's request.
@@ -414,6 +619,37 @@ async def escalate_to_work(request: ChatRequest, item: Interaction) -> bool:
     return handed
 
 
+def _active_reply(request: ChatRequest, item: Interaction, language: str) -> bool:
+    chat_id = str(request.__dict__.get("native_chat_id", "") or "")
+    run = _ACTIVE_RUNS.get(chat_id)
+    if run is None or run.get("state") != "active":
+        return False
+    item.state, item.task_type = "done", "work"
+    item.reponse = _continuation(language, "running")
+    return True
+
+
+def _mark_failed_resume(request: ChatRequest) -> None:
+    chat_id = str(request.__dict__.get("native_chat_id", "") or "")
+    run = _ACTIVE_RUNS.get(chat_id)
+    if run is not None and run.get("state") != "failed":
+        return
+    row = _stored_run(chat_id) if run is None else None
+    if run is None and row is None:
+        return
+    from services.orchestrator.request_router import DECISION_KEY, decision
+
+    routed = request.__dict__.get(DECISION_KEY) or decision(request)
+    if routed is None or not routed.follow_up:
+        return
+    request.__dict__["resumes_failed_work"] = True
+
+
+def _failed_resume(request: ChatRequest) -> bool:
+    _mark_failed_resume(request)
+    return bool(request.__dict__.get("resumes_failed_work"))
+
+
 # Set on the request: the planning call (work_plan.py) and the outcome of the
 # Work turn for its plan (True: delivered; False: stopped and explained).
 _PLANNING_KEY = "work_planning"
@@ -479,9 +715,12 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
     if not eligible(request):
         return False
     chat_conversation_id = str(getattr(request, "native_chat_id", "") or "") or None
+    if chat_conversation_id and _active_reply(request, item, request.lang):
+        return True
     from services.orchestrator.request_router import decision
 
     routed = decision(request)
+    failed_resume = _failed_resume(request)
     reason: str | None
     if routed is not None:
         # The model decided (ATLAS_MODEL_ROUTER=1): a file, code to run or a
@@ -493,7 +732,7 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
         # A changed file says which kind it was delivered as (see below).
         hint = routed.follow_up
     else:
-        reason = work_reason(request.user_text)
+        reason = "run" if failed_resume else work_reason(request.user_text)
         # A change or a rerun in a conversation that already reached Work goes back
         # to its workspace; anything else stays an ordinary chat turn.
         follow_up = reason is None and continues_work(request.user_text)
@@ -517,6 +756,9 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
         approval = None if allowed is None else dict(approval, allowed=allowed)
     if approval is not None and reason is None:
         follow_up = True
+    if failed_resume:
+        follow_up = True
+        reason = reason or "run"
     if reason is None and not (follow_up and chat_conversation_id):
         return False
     # The same subject as the project interface (the verified email), so the
@@ -601,7 +843,7 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
         )
         return False
 
-    from services.orchestrator.code_mode import process_work, work_failure_reply
+    from services.orchestrator.code_mode import work_failure_reply
     from services.orchestrator.code_context import code_hint
     from services.orchestrator.work_execution import run_requested
 
@@ -678,6 +920,10 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
     # an app): a file of the same format this conversation delivered gets its
     # next version instead of a new name (project_document_tools.publish_revision).
     scoped.__dict__["revises_delivered"] = bool(hint and not setup and approval is None)
+    resume = bool(request.__dict__.get("resumes_failed_work"))
+    if resume:
+        assert chat_conversation_id is not None
+        _ACTIVE_RUNS.pop(chat_conversation_id, None)
     if setup:
         scoped.__dict__["machine_setup_pending"] = True
     if approval is not None:
@@ -693,6 +939,319 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
     # GatewayError), for the answer that names it.
     provider: tuple[str, int] | None = None
     carried = 0.0
+    work_task: asyncio.Task[bool] | None = None
+    detached_item = Interaction()
+    detached_tasks: dict[str, object] = {}
+    detached_deadline: float | None = None
+    detached_provider: tuple[str, int] | None = None
+
+    def _run_result(result: Interaction) -> bool:
+        return result.state == "done" and not result.erreurs and not result.work_failure
+
+    def _normalize_failure(result: Interaction) -> bool:
+        from services.orchestrator.code_mode import work_failure_reply
+
+        errors = ",".join(str(error) for error in result.erreurs)[:120]
+        reply = work_failure_reply(result, scoped.lang)
+        produced = str(result.work_failure.get("answer", ""))
+        if (
+            result.work_failure.get("category") == "tool_error"
+            and "/deliverables/" in produced
+        ):
+            result.reponse, result.task_type, result.state = produced, "work", "done"
+            result.erreurs, result.work_failure = before[1], {}
+            logger.warning(
+                "chat_work_incomplete conversation=%s state=%s errors=%s "
+                "exception= outcome=file_delivered detail=",
+                chat_conversation_id or "unknown",
+                result.state,
+                errors,
+            )
+            return True
+        timed_out = any(
+            error in {"time_limit", "wall_clock"}
+            for error in result.erreurs[len(before[1]) :]
+        )
+        project_gone = result.work_failure.get("category") == "project_gone"
+        needs_work = reason in {"remote", "run"} or setup or timed_out or project_gone
+        if needs_work and reply is None:
+            from services.orchestrator.code_mode import stopped_work_reply
+
+            reply = stopped_work_reply(result, scoped.lang)
+        if reply is not None and (
+            result.work_failure.get("category") != "tool_error" or needs_work
+        ):
+            result.reponse, result.task_type, result.state = reply, "work", "done"
+            result.erreurs, result.work_failure = list(before[1]), {}
+            logger.warning(
+                "chat_work_incomplete conversation=%s state=%s errors=%s "
+                "exception= outcome=explained detail=",
+                chat_conversation_id or "unknown",
+                result.state,
+                ",".join(str(error) for error in result.erreurs)[:120],
+            )
+            return True
+        result.state, result.erreurs, result.reponse = (
+            before[0],
+            list(before[1]),
+            before[2],
+        )
+        request.__dict__["work_stopped"] = True
+        logger.warning(
+            "chat_work_incomplete conversation=%s state=%s errors=%s "
+            "exception= outcome=chat_answers detail=",
+            chat_conversation_id or "unknown",
+            result.state,
+            errors,
+        )
+        return False
+
+    async def _run_work() -> bool:
+        from services.orchestrator.project_transcript import process_scoped_project
+        from services.orchestrator.stream_client import sink_context
+
+        nonlocal carried, detached_item, detached_provider
+        chat_id = chat_conversation_id
+        assert chat_id is not None
+
+        _record_run(
+            chat_id,
+            bound_conversation,
+            session_id,
+            scoped.lang,
+            routed,
+            "active",
+        )
+        scoped._transcript_key = "chat-work:" + str(uuid4())
+        plan_versions: set[int] = set()
+
+        async def detached_sink(event: dict[str, object]) -> None:
+            project_event = event.get("project")
+            if not isinstance(project_event, dict):
+                return
+            markdown = _plan_markdown(project_event)
+            if markdown is None:
+                return
+            version = _plan_version(markdown)
+            if version in plan_versions:
+                return
+            plan_versions.add(version)
+            _record_run(
+                chat_id,
+                bound_conversation,
+                session_id,
+                scoped.lang,
+                routed,
+                "active",
+                markdown,
+            )
+            await append_native_message(chat_id, markdown, scoped.lang)
+
+        scoped.__dict__["detached_plan_sink"] = detached_sink
+
+        def retry_detached_provider(attempt: int, code: str) -> bool:
+            from services.orchestrator.code_mode import PROVIDER_LIMIT_CODES
+
+            work_limit = work_time_limit()
+            return (
+                attempt == 0
+                and code not in PROVIDER_LIMIT_CODES
+                and "/deliverables/" not in detached_item.reponse
+                and (work_limit is None or work_limit >= PROVIDER_RETRY_SECONDS)
+            )
+
+        for attempt in range(2):
+            try:
+                token = sink_context.set(detached_sink)
+                try:
+                    await process_scoped_project(
+                        scoped,
+                        detached_item,
+                        turn_request_id=None if attempt == 0 else str(uuid4()),
+                    )
+                finally:
+                    sink_context.reset(token)
+            except asyncio.CancelledError:
+                raise
+            except TimeoutError:
+                break
+            except Exception as exc:
+                from services.orchestrator.model import GatewayError
+
+                if isinstance(exc, GatewayError):
+                    detached_provider = (str(exc.code), int(exc.status or 0))
+                if (
+                    attempt == 0
+                    and isinstance(exc, GatewayError)
+                    and retry_detached_provider(attempt, str(exc.code))
+                ):
+                    logger.warning(
+                        "chat_work_retry conversation=%s error=%s",
+                        chat_id,
+                        str(exc.code),
+                    )
+                    continue
+                if (
+                    attempt == 0
+                    and isinstance(exc, (aiohttp.ClientError, OSError))
+                    and detached_item.state == before[0]
+                    and not detached_item.reponse
+                ):
+                    logger.warning(
+                        "chat_work_retry conversation=%s error=%s",
+                        chat_id,
+                        type(exc).__name__,
+                    )
+                    continue
+                logger.warning(
+                    "chat_work_detached_exception conversation=%s",
+                    chat_id,
+                    exc_info=True,
+                )
+                break
+            stopped_by_service = detached_item.state != "done" and "provider_error" in [
+                str(error) for error in detached_item.erreurs
+            ]
+            if stopped_by_service and detached_provider is None:
+                detached_provider = ("provider_error", 0)
+            if stopped_by_service and retry_detached_provider(
+                attempt, "provider_error"
+            ):
+                logger.warning(
+                    "chat_work_retry conversation=%s error=provider_error",
+                    chat_id,
+                )
+                carried += detached_item.cout_eur
+                detached_item = Interaction()
+                detached_item.cout_eur = carried
+                detached_provider = None
+                detached_item.request_id = "chatcmpl-" + uuid4().hex
+                scoped._transcript_key = "chat-work:" + str(uuid4())
+                continue
+            break
+        detached_item.cout_eur += carried
+        if not _run_result(detached_item):
+            if detached_provider is not None:
+                from services.orchestrator.code_mode import provider_failure_reply
+
+                detached_item.reponse = provider_failure_reply(
+                    scoped.lang,
+                    *detached_provider,
+                )
+                detached_item.state, detached_item.task_type = "done", "work"
+                detached_item.erreurs = list(before[1])
+                detached_item.work_failure = {}
+            else:
+                _normalize_failure(detached_item)
+        return _run_result(detached_item)
+
+    if chat_conversation_id is not None:
+        chat_id = chat_conversation_id
+        from services.orchestrator.deadline import detached_context, remaining
+
+        loop = asyncio.get_running_loop()
+
+        def _finished(task: asyncio.Task[bool]) -> None:
+            try:
+                delivered = task.result()
+            except asyncio.CancelledError:
+                delivered = False
+                logger.warning(
+                    "chat_work_detached_cancelled conversation=%s",
+                    chat_id,
+                )
+            except Exception as exc:
+                delivered = False
+                logger.warning(
+                    "chat_work_detached_failed conversation=%s error=%s",
+                    chat_conversation_id,
+                    type(exc).__name__,
+                )
+            if not delivered:
+                _ACTIVE_RUNS[chat_id] = {
+                    "state": "failed",
+                    "task": task,
+                    "session_id": session_id,
+                    "language": scoped.lang,
+                    "routed": routed,
+                }
+                _record_run(
+                    chat_id,
+                    bound_conversation,
+                    session_id,
+                    scoped.lang,
+                    routed,
+                    "failed",
+                )
+            else:
+                _ACTIVE_RUNS.pop(chat_id, None)
+                _clear_run(chat_id)
+            text = (
+                detached_item.reponse
+                if delivered
+                else _continuation(scoped.lang, "failed")
+            )
+            try:
+                append_task = loop.create_task(
+                    append_native_message(chat_id, text, scoped.lang)
+                )
+                detached_tasks["append"] = append_task
+            except RuntimeError:
+                logger.warning("chat_work_append_no_loop conversation=%s", chat_id)
+
+        detached_deadline = remaining()
+        work_task = loop.create_task(_run_work(), context=detached_context())
+        _ACTIVE_RUNS[chat_id] = {
+            "state": "active",
+            "task": work_task,
+            "session_id": session_id,
+            "language": scoped.lang,
+            "routed": routed,
+        }
+        work_task.add_done_callback(_finished)
+        request.__dict__["detached_work_task"] = work_task
+        request.__dict__["detached_tasks"] = detached_tasks
+        if detached_deadline is None:
+            await work_task
+        else:
+            try:
+                margin = float(
+                    os.environ.get("ATLAS_DETACHED_WAIT_MARGIN", CHAT_ANSWER_SECONDS)
+                )
+                await asyncio.wait_for(
+                    asyncio.shield(work_task),
+                    timeout=max(0.0, detached_deadline - margin),
+                )
+            except TimeoutError:
+                pass
+            except asyncio.CancelledError:
+                raise
+        if not work_task.done():
+            item.state, item.task_type = "done", "work"
+            item.reponse = _continuation(scoped.lang, "closing")
+            request.__dict__[_PLAN_OUTCOME_KEY] = True
+            request.__dict__["detached_work_task"] = work_task
+            request.__dict__["detached_tasks"] = detached_tasks
+            return True
+        if work_task.done():
+            if _run_result(detached_item):
+                item.reponse = detached_item.reponse
+                item.cout_eur = detached_item.cout_eur
+                item.erreurs = detached_item.erreurs
+                item.work_failure = detached_item.work_failure
+                item.task_type = "work"
+                item.state = "done"
+                request.__dict__[_PLAN_OUTCOME_KEY] = True
+                return True
+            item.state = detached_item.state
+            item.erreurs = detached_item.erreurs
+            item.reponse = detached_item.reponse
+            item.work_failure = detached_item.work_failure
+            item.cout_eur = detached_item.cout_eur
+            request.__dict__["detached_work_task"] = work_task
+            request.__dict__["detached_tasks"] = detached_tasks
+            return False
+        return False
 
     def retry_on_provider(attempt: int, code: str) -> bool:
         """A run the model service stopped, with nothing delivered, is run once
@@ -781,6 +1340,7 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
             if (
                 attempt == 0
                 and isinstance(exc, (aiohttp.ClientError, OSError))
+                and not isinstance(exc, asyncio.TimeoutError)
                 and item.state == before[0]
                 and not item.reponse
             ):

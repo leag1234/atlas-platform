@@ -457,10 +457,10 @@ def response(
             elif item.task_type != "vision":
                 await render_citations(temporary)
             for citation in temporary.citations:
-                key = str(citation["chunk_id"])
+                key = str(citation.get("chunk_id", ""))
                 citation_numbers.setdefault(key, len(citation_numbers) + 1)
             labels = {
-                str(index): citation_numbers[str(c["chunk_id"])]
+                str(index): citation_numbers[str(c.get("chunk_id", ""))]
                 for index, c in enumerate(temporary.citations, 1)
             }
             temporary.reponse = re.sub(

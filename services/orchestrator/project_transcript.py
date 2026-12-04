@@ -487,7 +487,9 @@ work_dispatch: ContextVar[DispatchEvents | None] = ContextVar(
 )
 
 
-async def process_scoped_project(request: ChatRequest, item: Interaction) -> None:
+async def process_scoped_project(
+    request: ChatRequest, item: Interaction, *, turn_request_id: str | None = None
+) -> None:
     if (
         not request.org_id
         or not request.project_id
@@ -606,6 +608,8 @@ async def process_scoped_project(request: ChatRequest, item: Interaction) -> Non
             work_options: dict[str, Any] = (
                 {"saved_reply": memory_reply} if memory_reply is not None else {}
             )
+            if turn_request_id is not None:
+                work_options["turn_request_id"] = turn_request_id
             dispatch_token = work_dispatch.set(events)
             try:
                 await process_work(
@@ -615,6 +619,7 @@ async def process_scoped_project(request: ChatRequest, item: Interaction) -> Non
                     org_id=request.org_id,
                     project_id=request.project_id,
                     session_id=str(request.work_session_id),
+                    turn_request_id=turn_request_id,
                     **work_options,
                 )
                 if item.state == "failed":

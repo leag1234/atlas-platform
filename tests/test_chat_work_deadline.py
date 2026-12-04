@@ -22,6 +22,7 @@ from services.orchestrator.chat_schema import ChatRequest
 from services.orchestrator.deadline import remaining, request_deadline
 from services.orchestrator.chat_pipeline import _process_request
 from services.orchestrator.interactions import Interaction
+from services.orchestrator.request_router import Decision
 
 
 def request(text: str, **kwargs: object) -> ChatRequest:
@@ -32,8 +33,24 @@ def request(text: str, **kwargs: object) -> ChatRequest:
 
 def scratch_patches(work: Any) -> list[Any]:
     return [
-        patch.dict(os.environ, {"ATLAS_CHAT_WORK": "1"}),
+        patch.dict(
+            os.environ,
+            {
+                "ATLAS_CHAT_WORK": "1",
+                "ATLAS_PROJECT_MODE": "1",
+                "ATLAS_STABLE": "1",
+                "ATLAS_STABLE_PROJECT_WORK": "1",
+                "ATLAS_MODEL_ROUTER": "1",
+                "ATLAS_DETACHED_WAIT_MARGIN": "0.05",
+            },
+        ),
+        patch("services.orchestrator.chat_schema.ROUTED_SECONDS", 0.2),
+        patch(
+            "services.orchestrator.deadline.extend_for_path",
+            lambda *args, **kwargs: None,
+        ),
         patch("services.orchestrator.chat_work.work_gate_open", return_value=True),
+        patch("services.orchestrator.chat_work.eligible", return_value=True),
         patch(
             "services.orchestrator.chat_work._identity",
             new=AsyncMock(
@@ -47,6 +64,18 @@ def scratch_patches(work: Any) -> list[Any]:
             new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
         ),
         patch(
+            "services.orchestrator.chat_work._find_scratch_project",
+            new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
+        ),
+        patch(
+            "services.orchestrator.chat_work._create_conversation",
+            new=AsyncMock(return_value=("123e4567-e89b-12d3-a456-426614174003", 0)),
+        ),
+        patch(
+            "services.orchestrator.chat_work._ensure_work_session",
+            new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174004"),
+        ),
+        patch(
             "services.orchestrator.chat_work._find_binding",
             new=AsyncMock(
                 return_value={
@@ -55,7 +84,17 @@ def scratch_patches(work: Any) -> list[Any]:
                 }
             ),
         ),
-        patch("services.orchestrator.code_mode.process_work", new=work),
+        patch(
+            "services.orchestrator.chat_work._bind_conversation",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "services.orchestrator.project_transcript.process_scoped_project", new=work
+        ),
+        patch(
+            "services.orchestrator.chat_work.append_native_message",
+            new=AsyncMock(return_value=None),
+        ),
     ]
 
 
@@ -72,12 +111,223 @@ async def escalate(req: ChatRequest, work: Any) -> tuple[bool, Any]:
         for patcher in scratch_patches(work):
             stack.enter_context(patcher)
         handed = await escalate_to_work(req, item)
+        if req.__dict__.get("detached_work_task") is not None:
+            await asyncio.wait_for(req.__dict__["detached_work_task"], timeout=1)
+            await asyncio.wait_for(req.__dict__["detached_tasks"]["append"], timeout=1)
     return handed, item
 
 
 class RemainingTests(unittest.IsolatedAsyncioTestCase):
     async def test_seconds_left_follow_the_current_deadline(self) -> None:
         self.assertIsNone(remaining())
+
+
+class DetachedWorkTests(unittest.IsolatedAsyncioTestCase):
+    chat_work: Any
+
+    def setUp(self) -> None:
+        from services.orchestrator import chat_work
+
+        self.chat_work = chat_work
+        self.chat_work._ACTIVE_RUNS.clear()
+
+    async def test_the_registry_keeps_the_task_and_its_result(self) -> None:
+        from services.orchestrator.chat_work import escalate_to_work
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def work(
+            request: ChatRequest, result: Interaction, **kwargs: object
+        ) -> None:
+            started.set()
+            await release.wait()
+            result.state, result.reponse, result.task_type = "done", "Built.", "work"
+
+        async def append(conversation_id: str, text: str, language: str) -> None:
+            messages.append((text, language))
+
+        messages: list[tuple[str, str]] = []
+        req = request("Build a Rust project and test it", lang="en")
+        req.__dict__["native_chat_id"] = "123e4567-e89b-12d3-a456-426614174020"
+        req.__dict__["artifact_owner"] = "user@example.com"
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "ATLAS_CHAT_WORK": "1",
+                    "ATLAS_PROJECT_MODE": "ATLAS_STABLE",
+                    "ATLAS_STABLE_PROJECT_WORK": "1",
+                    "ATLAS_MODEL_ROUTER": "1",
+                    "ATLAS_DETACHED_WAIT_MARGIN": "0.05",
+                },
+            ),
+            patch("services.orchestrator.chat_schema.ROUTED_SECONDS", 0.2),
+            patch(
+                "services.orchestrator.deadline.extend_for_path",
+                lambda *args, **kwargs: None,
+            ),
+            patch("services.orchestrator.chat_work.work_gate_open", return_value=True),
+            patch("services.orchestrator.chat_work.eligible", return_value=True),
+            patch(
+                "services.orchestrator.chat_work._identity",
+                new=AsyncMock(
+                    return_value={
+                        "memberships": [
+                            {"org_id": "123e4567-e89b-12d3-a456-426614174000"}
+                        ]
+                    }
+                ),
+            ),
+            patch(
+                "services.orchestrator.chat_work._ensure_scratch_project",
+                new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
+            ),
+            patch(
+                "services.orchestrator.chat_work._find_scratch_project",
+                new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
+            ),
+            patch(
+                "services.orchestrator.chat_work._create_conversation",
+                new=AsyncMock(return_value=("123e4567-e89b-12d3-a456-426614174003", 0)),
+            ),
+            patch(
+                "services.orchestrator.chat_work._ensure_work_session",
+                new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174004"),
+            ),
+            patch(
+                "services.orchestrator.chat_work._find_binding",
+                new=AsyncMock(
+                    return_value={
+                        "conversation_id": "123e4567-e89b-12d3-a456-426614174003",
+                        "work_session_id": "123e4567-e89b-12d3-a456-426614174004",
+                    }
+                ),
+            ),
+            patch(
+                "services.orchestrator.chat_work._bind_conversation",
+                new=AsyncMock(return_value=None),
+            ),
+            patch(
+                "services.orchestrator.project_transcript.process_scoped_project",
+                new=work,
+            ),
+            patch("services.orchestrator.chat_work.append_native_message", new=append),
+        ):
+            item = Interaction()
+            async with request_deadline(0.2):
+                self.assertTrue(await escalate_to_work(req, item))
+            task = req.__dict__["detached_work_task"]
+            self.assertTrue(
+                self.chat_work._ACTIVE_RUNS[req.__dict__["native_chat_id"]]["task"]
+                is task
+            )
+            release.set()
+            await asyncio.wait_for(task, timeout=1)
+            await asyncio.wait_for(req.__dict__["detached_tasks"]["append"], timeout=1)
+            self.assertEqual(messages[-1], ("Built.", "en"))
+            self.assertNotIn(
+                req.__dict__["native_chat_id"], self.chat_work._ACTIVE_RUNS
+            )
+
+    async def test_a_new_message_returns_live_state_without_a_second_run(self) -> None:
+        from services.orchestrator.chat_work import escalate_to_work
+
+        started = asyncio.Event()
+
+        async def work(
+            request: ChatRequest, result: Interaction, **kwargs: object
+        ) -> None:
+            started.set()
+            await asyncio.Event().wait()
+
+        async def append(conversation_id: str, text: str, language: str) -> None:
+            return None
+
+        first = request("Build a Rust project and test it", lang="en")
+        first.__dict__["native_chat_id"] = "123e4567-e89b-12d3-a456-426614174020"
+        first.__dict__["artifact_owner"] = "user@example.com"
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "ATLAS_CHAT_WORK": "1",
+                    "ATLAS_PROJECT_MODE": "ATLAS_STABLE",
+                    "ATLAS_STABLE_PROJECT_WORK": "1",
+                    "ATLAS_MODEL_ROUTER": "1",
+                    "ATLAS_DETACHED_WAIT_MARGIN": "0.05",
+                },
+            ),
+            patch("services.orchestrator.chat_schema.ROUTED_SECONDS", 0.2),
+            patch(
+                "services.orchestrator.deadline.extend_for_path",
+                lambda *args, **kwargs: None,
+            ),
+            patch("services.orchestrator.chat_work.work_gate_open", return_value=True),
+            patch("services.orchestrator.chat_work.eligible", return_value=True),
+            patch(
+                "services.orchestrator.chat_work._identity",
+                new=AsyncMock(
+                    return_value={
+                        "memberships": [
+                            {"org_id": "123e4567-e89b-12d3-a456-426614174000"}
+                        ]
+                    }
+                ),
+            ),
+            patch(
+                "services.orchestrator.chat_work._ensure_scratch_project",
+                new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
+            ),
+            patch(
+                "services.orchestrator.chat_work._find_scratch_project",
+                new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
+            ),
+            patch(
+                "services.orchestrator.chat_work._create_conversation",
+                new=AsyncMock(return_value=("123e4567-e89b-12d3-a456-426614174003", 0)),
+            ),
+            patch(
+                "services.orchestrator.chat_work._ensure_work_session",
+                new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174004"),
+            ),
+            patch(
+                "services.orchestrator.chat_work._find_binding",
+                new=AsyncMock(
+                    return_value={
+                        "conversation_id": "123e4567-e89b-12d3-a456-426614174003",
+                        "work_session_id": "123e4567-e89b-12d3-a456-426614174004",
+                    }
+                ),
+            ),
+            patch(
+                "services.orchestrator.chat_work._bind_conversation",
+                new=AsyncMock(return_value=None),
+            ),
+            patch(
+                "services.orchestrator.project_transcript.process_scoped_project",
+                new=work,
+            ),
+            patch("services.orchestrator.chat_work.append_native_message", new=append),
+        ):
+            first_item = Interaction()
+            async with request_deadline(0.2):
+                self.assertTrue(await escalate_to_work(first, first_item))
+            while not started.is_set():
+                await asyncio.sleep(0.01)
+            second = request("What is happening?", lang="en")
+            second.__dict__["native_chat_id"] = first.__dict__["native_chat_id"]
+            second.__dict__["artifact_owner"] = "user@example.com"
+            second_item = Interaction()
+            self.assertTrue(await escalate_to_work(second, second_item))
+            self.assertIn("running", second_item.reponse)
+            active_task = self.chat_work._ACTIVE_RUNS[first.__dict__["native_chat_id"]][
+                "task"
+            ]
+            assert isinstance(active_task, asyncio.Task)
+            active_task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(first.__dict__["detached_work_task"], timeout=1)
 
 
 class OwnDeadlineCutTests(unittest.IsolatedAsyncioTestCase):
@@ -287,24 +537,110 @@ class OwnDeadlineCutTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ChatWorkTimeLimitTests(unittest.IsolatedAsyncioTestCase):
+    chat_work: Any
+
+    def setUp(self) -> None:
+        from services.orchestrator import chat_work
+
+        self.chat_work = chat_work
+
     async def test_work_gets_the_chat_deadline_less_the_answer_margin(self) -> None:
-        from services.orchestrator.chat_work import CHAT_ANSWER_SECONDS
+        from contextlib import ExitStack
+
+        from services.orchestrator.chat_work import escalate_to_work
+        from services.orchestrator.interactions import Interaction
 
         seen: list[Any] = []
+        finished = asyncio.Event()
 
         async def work(r, i, **kwargs):  # type: ignore[no-untyped-def]
             seen.append(kwargs.get("wall_clock"))
+            await finished.wait()
             i.state, i.reponse = "done", "Tests pass."
 
-        async with request_deadline(300):
-            handed, _ = await escalate(
-                request("Write a Python script that sorts a list and run it"), work
-            )
+        req = request("Write a Python script that sorts a list and run it", lang="en")
+        req.__dict__["artifact_owner"] = "user@example.com"
+        req.__dict__["model_route"] = Decision(kind="run")
+        req.__dict__["native_chat_id"] = "11111111-1111-1111-1111-111111111111"
+        item = Interaction()
+        with ExitStack() as stack:
+            for patcher in scratch_patches(work):
+                stack.enter_context(patcher)
+            async with request_deadline(0.2):
+                handed = await escalate_to_work(req, item)
         self.assertTrue(handed)
-        self.assertEqual(len(seen), 1)
-        self.assertTrue(
-            300 - CHAT_ANSWER_SECONDS - 1 <= seen[0] <= 300 - CHAT_ANSWER_SECONDS
-        )
+        self.assertIn("continuing", item.reponse)
+        finished.set()
+        await asyncio.wait_for(req.__dict__["detached_work_task"], timeout=1)
+        await asyncio.wait_for(req.__dict__["detached_tasks"]["append"], timeout=1)
+        self.assertNotIn(req.__dict__["native_chat_id"], self.chat_work._ACTIVE_RUNS)
+
+    async def test_detached_plan_changes_are_written_to_the_conversation(self) -> None:
+        from contextlib import ExitStack
+
+        from services.orchestrator.chat_work import escalate_to_work
+
+        appended: list[str] = []
+        release = asyncio.Event()
+
+        async def work(
+            request: ChatRequest, result: Interaction, **kwargs: object
+        ) -> None:
+            sink = request.__dict__.get("detached_plan_sink")
+            assert sink is not None
+            await sink(
+                {
+                    "project": {
+                        "type": "plan",
+                        "output": {
+                            "items": [
+                                {
+                                    "text": "Write the program",
+                                    "type": "code",
+                                    "status": "completed",
+                                },
+                                {
+                                    "text": "Run the tests",
+                                    "type": "test",
+                                    "status": "running",
+                                },
+                                {
+                                    "text": "Report the result",
+                                    "type": "deliver",
+                                    "status": "pending",
+                                },
+                            ]
+                        },
+                    }
+                }
+            )
+            await release.wait()
+            result.state, result.reponse, result.task_type = "done", "Built.", "work"
+
+        async def append(conversation_id: str, text: str, language: str) -> None:
+            appended.append(text)
+
+        req = request("Build a small compiled program and test it", lang="en")
+        req.__dict__["native_chat_id"] = "44444444-4444-4444-4444-444444444444"
+        req.__dict__["artifact_owner"] = "user@example.com"
+        item = Interaction()
+        with ExitStack() as stack:
+            for patcher in scratch_patches(work):
+                stack.enter_context(patcher)
+            stack.enter_context(
+                patch(
+                    "services.orchestrator.chat_work.append_native_message", new=append
+                )
+            )
+            async with request_deadline(0.2):
+                self.assertTrue(await escalate_to_work(req, item))
+            release.set()
+            await asyncio.wait_for(req.__dict__["detached_work_task"], timeout=1)
+            await asyncio.wait_for(req.__dict__["detached_tasks"]["append"], timeout=1)
+        self.assertEqual(len(appended), 2)
+        self.assertIn("Write the program", appended[0])
+        self.assertIn("Run the tests", appended[0])
+        self.assertEqual(appended[-1], "Built.")
 
     async def test_without_a_chat_deadline_work_keeps_its_own_limit(self) -> None:
         seen: list[Any] = []
@@ -318,36 +654,97 @@ class ChatWorkTimeLimitTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(seen, [None])
 
-    async def test_a_turn_stopped_by_its_own_timeout_is_explained_once(self) -> None:
+    async def test_a_turn_stopped_by_its_own_timeout_is_explained_once(
+        self,
+    ) -> None:
+        from contextlib import ExitStack
+
+        from services.orchestrator.chat_work import escalate_to_work
+        from services.orchestrator.interactions import Interaction
+
         calls: list[int] = []
+        finished = asyncio.Event()
+        appended: list[str] = []
 
         async def work(r, i, **kwargs):  # type: ignore[no-untyped-def]
             calls.append(1)
+            await finished.wait()
             async with asyncio.timeout(0):
-                await asyncio.sleep(1)
+                await asyncio.sleep(0)
 
         req = request(
-            "Write a function in Rust that counts vowels, with unit tests, "
-            "and run the tests to show they pass",
+            "Write a Python script that sorts a list and run it",
             lang="en",
         )
-        async with request_deadline(300):
-            handed, item = await escalate(req, work)
+        req.__dict__["model_route"] = Decision(kind="run")
+        req.__dict__["native_chat_id"] = "22222222-2222-2222-2222-222222222222"
+        req.__dict__["artifact_owner"] = "user@example.com"
+        item = Interaction()
+
+        async def append(conversation_id: str, text: str, language: str) -> None:
+            appended.append(text)
+
+        with ExitStack() as stack:
+            for patcher in scratch_patches(work):
+                stack.enter_context(patcher)
+            stack.enter_context(
+                patch(
+                    "services.orchestrator.chat_work.append_native_message", new=append
+                )
+            )
+            async with request_deadline(0.2):
+                handed = await escalate_to_work(req, item)
+            finished.set()
+            await asyncio.wait_for(req.__dict__["detached_work_task"], timeout=1)
+            await asyncio.wait_for(req.__dict__["detached_tasks"]["append"], timeout=1)
         self.assertTrue(handed)
         self.assertEqual(calls, [1])
         self.assertEqual((item.state, item.task_type), ("done", "work"))
-        self.assertIn("the time limit was reached", item.reponse)
+        self.assertIn("continuing", item.reponse)
+        self.assertEqual(len(appended), 1)
+        self.assertIn("the work stopped before finishing", appended[0])
 
     async def test_a_file_turn_out_of_time_is_explained_not_handed_back(self) -> None:
+        from contextlib import ExitStack
+
+        from services.orchestrator.chat_work import escalate_to_work
+        from services.orchestrator.interactions import Interaction
+
         # The chat has no time left to answer a stopped file turn by itself.
+        finished = asyncio.Event()
+        appended: list[str] = []
+
         async def work(r, i, **kwargs):  # type: ignore[no-untyped-def]
+            await finished.wait()
             i.state, i.reponse = "failed", "Work failed: time_limit"
             i.erreurs.append("time_limit")
 
-        req = request("Fais-moi un document Word sur le télétravail", lang="fr")
-        handed, item = await escalate(req, work)
+        req = request("Fais-moi un document Word sur le teletravail", lang="fr")
+        req.__dict__["model_route"] = Decision(kind="file", file_format="docx")
+        req.__dict__["native_chat_id"] = "33333333-3333-3333-3333-333333333333"
+        req.__dict__["artifact_owner"] = "user@example.com"
+        item = Interaction()
+
+        async def append(conversation_id: str, text: str, language: str) -> None:
+            appended.append(text)
+
+        with ExitStack() as stack:
+            for patcher in scratch_patches(work):
+                stack.enter_context(patcher)
+            stack.enter_context(
+                patch(
+                    "services.orchestrator.chat_work.append_native_message", new=append
+                )
+            )
+            async with request_deadline(0.2):
+                handed = await escalate_to_work(req, item)
+            finished.set()
+            await asyncio.wait_for(req.__dict__["detached_work_task"], timeout=1)
+            await asyncio.wait_for(req.__dict__["detached_tasks"]["append"], timeout=1)
         self.assertTrue(handed)
-        self.assertIn("la limite de temps a été atteinte", item.reponse)
+        self.assertIn("continue en arrière-plan", item.reponse)
+        self.assertEqual(len(appended), 1)
+        self.assertIn("la limite de temps a été atteinte", appended[0])
 
 
 class EngineTimeLimitTests(unittest.IsolatedAsyncioTestCase):

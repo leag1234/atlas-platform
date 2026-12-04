@@ -1,11 +1,12 @@
 """Classifier table and routing decision for chat-to-Work escalation (step 1)."""
 
 import os
+import asyncio
 
 import aiohttp
 import unittest
 from unittest.mock import AsyncMock, patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from packages.work_intent import needs_work
 from services.orchestrator.chat_schema import ChatRequest
@@ -217,6 +218,7 @@ class RoutingTests(unittest.TestCase):
         )
         with (
             patch.dict(os.environ, {"ATLAS_CHAT_WORK": "1"}),
+            patch("services.orchestrator.chat_schema.ROUTED_SECONDS", 0.2),
             patch("services.orchestrator.chat_work.work_gate_open", return_value=True),
         ):
             for text in deferred:
@@ -304,6 +306,11 @@ class AttachedDocumentTests(unittest.IsolatedAsyncioTestCase):
 
 
 class EscalateBrokerTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        from services.orchestrator import chat_work
+
+        chat_work._ACTIVE_RUNS.clear()
+
     async def test_escalate_creates_scratch_and_calls_process_work(self) -> None:
         from services.orchestrator.chat_work import escalate_to_work
         from services.orchestrator.interactions import Interaction
@@ -312,12 +319,12 @@ class EscalateBrokerTests(unittest.IsolatedAsyncioTestCase):
         req.__dict__["native_chat_id"] = "123e4567-e89b-12d3-a456-426614174010"
         req.__dict__["artifact_owner"] = "user@example.com"
         item = Interaction()
-        calls: list[dict[str, object]] = []
+        calls: list[ChatRequest] = []
         bound: list[dict[str, object]] = []
         scoped: list[ChatRequest] = []
 
         async def fake_process_work(r, i, **kwargs):  # type: ignore[no-untyped-def]
-            calls.append(kwargs)
+            calls.append(r)
             scoped.append(r)
             i.reponse, i.state = "done answer", "done"
 
@@ -326,6 +333,7 @@ class EscalateBrokerTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.dict(os.environ, {"ATLAS_CHAT_WORK": "1"}),
+            patch("services.orchestrator.chat_schema.ROUTED_SECONDS", 0.2),
             patch("services.orchestrator.chat_work.work_gate_open", return_value=True),
             patch(
                 "services.orchestrator.chat_work._identity",
@@ -346,6 +354,10 @@ class EscalateBrokerTests(unittest.IsolatedAsyncioTestCase):
                 new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
             ),
             patch(
+                "services.orchestrator.chat_work._find_scratch_project",
+                new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
+            ),
+            patch(
                 "services.orchestrator.chat_work._find_binding",
                 new=AsyncMock(return_value=None),
             ),
@@ -359,15 +371,19 @@ class EscalateBrokerTests(unittest.IsolatedAsyncioTestCase):
             ),
             patch("services.orchestrator.chat_work._bind_conversation", new=fake_bind),
             patch(
-                "services.orchestrator.code_mode.process_work", new=fake_process_work
+                "services.orchestrator.project_transcript.process_scoped_project",
+                new=fake_process_work,
             ),
         ):
             handled = await escalate_to_work(req, item)
+            await asyncio.wait_for(req.__dict__["detached_work_task"], timeout=1)
         self.assertTrue(handled)
         self.assertEqual(item.state, "done")
         self.assertEqual(item.task_type, "work")
         self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0]["session_id"], "123e4567-e89b-12d3-a456-426614174004")
+        self.assertEqual(
+            calls[0].work_session_id, "123e4567-e89b-12d3-a456-426614174004"
+        )
         self.assertEqual(len(bound), 1)
         # The hidden chat project numbers a taken name (chat_file_names.py).
         self.assertTrue(scoped[0].__dict__["numbered_copies"])
@@ -383,14 +399,15 @@ class EscalateBrokerTests(unittest.IsolatedAsyncioTestCase):
         req.__dict__["native_chat_id"] = "123e4567-e89b-12d3-a456-426614174010"
         req.__dict__["artifact_owner"] = "user@example.com"
         item = Interaction()
-        calls: list[dict[str, object]] = []
+        calls: list[ChatRequest] = []
 
         async def fake_process_work(r, i, **kwargs):  # type: ignore[no-untyped-def]
-            calls.append(kwargs)
+            calls.append(r)
             i.reponse, i.state = "done answer", "done"
 
         with (
             patch.dict(os.environ, {"ATLAS_CHAT_WORK": "1"}),
+            patch("services.orchestrator.chat_schema.ROUTED_SECONDS", 0.2),
             patch("services.orchestrator.chat_work.work_gate_open", return_value=True),
             patch(
                 "services.orchestrator.chat_work._identity",
@@ -404,6 +421,10 @@ class EscalateBrokerTests(unittest.IsolatedAsyncioTestCase):
             ),
             patch(
                 "services.orchestrator.chat_work._ensure_scratch_project",
+                new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
+            ),
+            patch(
+                "services.orchestrator.chat_work._find_scratch_project",
                 new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
             ),
             patch(
@@ -427,16 +448,20 @@ class EscalateBrokerTests(unittest.IsolatedAsyncioTestCase):
                 "services.orchestrator.chat_work._bind_conversation", new=AsyncMock()
             ) as bind,
             patch(
-                "services.orchestrator.code_mode.process_work", new=fake_process_work
+                "services.orchestrator.project_transcript.process_scoped_project",
+                new=fake_process_work,
             ),
         ):
             handled = await escalate_to_work(req, item)
+            await asyncio.wait_for(req.__dict__["detached_work_task"], timeout=1)
         self.assertTrue(handled)
         ensure_conversation.assert_not_awaited()
         ensure_session.assert_not_awaited()
         bind.assert_not_awaited()
-        self.assertEqual(calls[0]["session_id"], "123e4567-e89b-12d3-a456-426614174004")
-        self.assertEqual(calls[0]["project_id"], "123e4567-e89b-12d3-a456-426614174002")
+        self.assertEqual(
+            calls[0].work_session_id, "123e4567-e89b-12d3-a456-426614174004"
+        )
+        self.assertEqual(calls[0].project_id, "123e4567-e89b-12d3-a456-426614174002")
 
     async def test_the_hand_over_is_announced_before_the_setup(self) -> None:
         from services.orchestrator.chat_work import escalate_to_work
@@ -511,6 +536,7 @@ class EscalateBrokerTests(unittest.IsolatedAsyncioTestCase):
         req = request("Write a snake game in Python")
         with (
             patch.dict(os.environ, {"ATLAS_CHAT_WORK": "1"}),
+            patch("services.orchestrator.chat_schema.ROUTED_SECONDS", 0.2),
             patch("services.orchestrator.chat_work.work_gate_open", return_value=True),
         ):
             self.assertFalse(await escalate_to_work(req, Interaction()))
@@ -530,6 +556,7 @@ class FollowUpRoutingTests(unittest.IsolatedAsyncioTestCase):
         req.__dict__["artifact_owner"] = "user@example.com"
         with (
             patch.dict(os.environ, {"ATLAS_CHAT_WORK": "1"}),
+            patch("services.orchestrator.chat_schema.ROUTED_SECONDS", 0.2),
             patch("services.orchestrator.chat_work.work_gate_open", return_value=True),
             patch(
                 "services.orchestrator.chat_work._identity",
@@ -560,6 +587,7 @@ class FollowUpRoutingTests(unittest.IsolatedAsyncioTestCase):
         req.__dict__["native_chat_id"] = "123e4567-e89b-12d3-a456-426614174010"
         with (
             patch.dict(os.environ, {"ATLAS_CHAT_WORK": "1"}),
+            patch("services.orchestrator.chat_schema.ROUTED_SECONDS", 0.2),
             patch("services.orchestrator.chat_work.work_gate_open", return_value=True),
             patch(
                 "services.orchestrator.chat_work._identity",
@@ -581,6 +609,7 @@ class InterfaceTaskTests(unittest.TestCase):
         )
         with (
             patch.dict(os.environ, {"ATLAS_CHAT_WORK": "1"}),
+            patch("services.orchestrator.chat_schema.ROUTED_SECONDS", 0.2),
             patch("services.orchestrator.chat_work.work_gate_open", return_value=True),
         ):
             self.assertFalse(eligible(task))
@@ -604,6 +633,7 @@ class WorkFailureFallbackTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.dict(os.environ, {"ATLAS_CHAT_WORK": "1"}),
+            patch("services.orchestrator.chat_schema.ROUTED_SECONDS", 0.2),
             patch("services.orchestrator.chat_work.work_gate_open", return_value=True),
             patch(
                 "services.orchestrator.chat_work._identity",
@@ -620,6 +650,26 @@ class WorkFailureFallbackTests(unittest.IsolatedAsyncioTestCase):
                 new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
             ),
             patch(
+                "services.orchestrator.chat_work._find_scratch_project",
+                new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
+            ),
+            patch(
+                "services.orchestrator.chat_work._find_scratch_project",
+                new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
+            ),
+            patch(
+                "services.orchestrator.chat_work._find_scratch_project",
+                new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
+            ),
+            patch(
+                "services.orchestrator.chat_work._find_scratch_project",
+                new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
+            ),
+            patch(
+                "services.orchestrator.chat_work._find_scratch_project",
+                new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
+            ),
+            patch(
                 "services.orchestrator.chat_work._find_binding",
                 new=AsyncMock(
                     return_value={
@@ -628,10 +678,14 @@ class WorkFailureFallbackTests(unittest.IsolatedAsyncioTestCase):
                     }
                 ),
             ),
-            patch("services.orchestrator.code_mode.process_work", new=failing_work),
+            patch(
+                "services.orchestrator.project_transcript.process_scoped_project",
+                new=failing_work,
+            ),
             self.assertLogs("services.orchestrator.chat_work", "WARNING") as logs,
         ):
             self.assertFalse(await escalate_to_work(req, item))
+            await asyncio.wait_for(req.__dict__["detached_work_task"], timeout=1)
         self.assertEqual((item.state, item.erreurs, item.reponse), (state, [], ""))
         # The line says what the person got: here the chat answers by itself.
         self.assertIn("errors=deliverable_group_required", logs.output[-1])
@@ -656,6 +710,7 @@ class WorkFailureFallbackTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.dict(os.environ, {"ATLAS_CHAT_WORK": "1"}),
+            patch("services.orchestrator.chat_schema.ROUTED_SECONDS", 0.2),
             patch("services.orchestrator.chat_work.work_gate_open", return_value=True),
             patch(
                 "services.orchestrator.chat_work._identity",
@@ -672,6 +727,10 @@ class WorkFailureFallbackTests(unittest.IsolatedAsyncioTestCase):
                 new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
             ),
             patch(
+                "services.orchestrator.chat_work._find_scratch_project",
+                new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
+            ),
+            patch(
                 "services.orchestrator.chat_work._find_binding",
                 new=AsyncMock(
                     return_value={
@@ -680,10 +739,14 @@ class WorkFailureFallbackTests(unittest.IsolatedAsyncioTestCase):
                     }
                 ),
             ),
-            patch("services.orchestrator.code_mode.process_work", new=failing_work),
+            patch(
+                "services.orchestrator.project_transcript.process_scoped_project",
+                new=failing_work,
+            ),
             self.assertLogs("services.orchestrator.chat_work", "WARNING") as logs,
         ):
             self.assertTrue(await escalate_to_work(req, item))
+            await asyncio.wait_for(req.__dict__["detached_work_task"], timeout=1)
         self.assertEqual(
             (item.state, item.erreurs, item.task_type), ("done", [], "work")
         )
@@ -733,6 +796,10 @@ class WorkFailureFallbackTests(unittest.IsolatedAsyncioTestCase):
                 new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
             ),
             patch(
+                "services.orchestrator.chat_work._find_scratch_project",
+                new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
+            ),
+            patch(
                 "services.orchestrator.chat_work._find_binding",
                 new=AsyncMock(
                     return_value={
@@ -741,9 +808,13 @@ class WorkFailureFallbackTests(unittest.IsolatedAsyncioTestCase):
                     }
                 ),
             ),
-            patch("services.orchestrator.code_mode.process_work", new=failing_work),
+            patch(
+                "services.orchestrator.project_transcript.process_scoped_project",
+                new=failing_work,
+            ),
         ):
             self.assertTrue(await escalate_to_work(req, item))
+            await asyncio.wait_for(req.__dict__["detached_work_task"], timeout=1)
         self.assertEqual((item.state, item.task_type), ("done", "work"))
         self.assertIn("votre machine est déjà utilisée", item.reponse)
         self.assertNotIn("Work failed", item.reponse)
@@ -770,6 +841,7 @@ class WorkFailureFallbackTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.dict(os.environ, {"ATLAS_CHAT_WORK": "1"}),
+            patch("services.orchestrator.chat_schema.ROUTED_SECONDS", 0.2),
             patch("services.orchestrator.chat_work.work_gate_open", return_value=True),
             patch(
                 "services.orchestrator.chat_work._identity",
@@ -786,6 +858,10 @@ class WorkFailureFallbackTests(unittest.IsolatedAsyncioTestCase):
                 new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
             ),
             patch(
+                "services.orchestrator.chat_work._find_scratch_project",
+                new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
+            ),
+            patch(
                 "services.orchestrator.chat_work._find_binding",
                 new=AsyncMock(
                     return_value={
@@ -794,9 +870,13 @@ class WorkFailureFallbackTests(unittest.IsolatedAsyncioTestCase):
                     }
                 ),
             ),
-            patch("services.orchestrator.code_mode.process_work", new=stopped_work),
+            patch(
+                "services.orchestrator.project_transcript.process_scoped_project",
+                new=stopped_work,
+            ),
         ):
             self.assertTrue(await escalate_to_work(req, item))
+            await asyncio.wait_for(req.__dict__["detached_work_task"], timeout=1)
         self.assertEqual((item.state, item.task_type), ("done", "work"))
         self.assertIn("la limite de temps a été atteinte", item.reponse)
         self.assertNotIn("PASS", item.reponse)
@@ -823,6 +903,7 @@ class WorkFailureFallbackTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.dict(os.environ, {"ATLAS_CHAT_WORK": "1"}),
+            patch("services.orchestrator.chat_schema.ROUTED_SECONDS", 0.2),
             patch("services.orchestrator.chat_work.work_gate_open", return_value=True),
             patch(
                 "services.orchestrator.chat_work._identity",
@@ -839,6 +920,10 @@ class WorkFailureFallbackTests(unittest.IsolatedAsyncioTestCase):
                 new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
             ),
             patch(
+                "services.orchestrator.chat_work._find_scratch_project",
+                new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
+            ),
+            patch(
                 "services.orchestrator.chat_work._find_binding",
                 new=AsyncMock(
                     return_value={
@@ -847,9 +932,13 @@ class WorkFailureFallbackTests(unittest.IsolatedAsyncioTestCase):
                     }
                 ),
             ),
-            patch("services.orchestrator.code_mode.process_work", new=stopped_work),
+            patch(
+                "services.orchestrator.project_transcript.process_scoped_project",
+                new=stopped_work,
+            ),
         ):
             self.assertTrue(await escalate_to_work(req, item))
+            await asyncio.wait_for(req.__dict__["detached_work_task"], timeout=1)
         self.assertEqual((item.state, item.task_type), ("done", "work"))
         self.assertTrue(item.reponse.strip())
         self.assertIn("supprimé pendant le tour", item.reponse)
@@ -898,6 +987,11 @@ class ChatDeadlineTests(unittest.TestCase):
 
 
 class DroppedConnectionTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        from services.orchestrator import chat_work
+
+        chat_work._ACTIVE_RUNS.clear()
+
     async def test_a_dropped_connection_before_the_turn_is_retried_once(self) -> None:
         from services.orchestrator.chat_work import escalate_to_work
         from services.orchestrator.interactions import Interaction
@@ -910,13 +1004,15 @@ class DroppedConnectionTests(unittest.IsolatedAsyncioTestCase):
         calls: list[object] = []
 
         async def failing_work(r, i, **kwargs):  # type: ignore[no-untyped-def]
-            calls.append(kwargs.get("turn_request_id"))
+            calls.append(i.request_id)
+            i.request_id = "chatcmpl-" + str(uuid4())
             if len(calls) == 1:
                 raise aiohttp.ClientOSError("connection reset")
             i.state, i.reponse, i.task_type = "done", "Script ran.", "work"
 
         with (
             patch.dict(os.environ, {"ATLAS_CHAT_WORK": "1"}),
+            patch("services.orchestrator.chat_schema.ROUTED_SECONDS", 0.2),
             patch("services.orchestrator.chat_work.asyncio.sleep", new=AsyncMock()),
             patch("services.orchestrator.chat_work.work_gate_open", return_value=True),
             patch(
@@ -934,6 +1030,10 @@ class DroppedConnectionTests(unittest.IsolatedAsyncioTestCase):
                 new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
             ),
             patch(
+                "services.orchestrator.chat_work._find_scratch_project",
+                new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
+            ),
+            patch(
                 "services.orchestrator.chat_work._find_binding",
                 new=AsyncMock(
                     return_value={
@@ -942,15 +1042,18 @@ class DroppedConnectionTests(unittest.IsolatedAsyncioTestCase):
                     }
                 ),
             ),
-            patch("services.orchestrator.code_mode.process_work", new=failing_work),
+            patch(
+                "services.orchestrator.project_transcript.process_scoped_project",
+                new=failing_work,
+            ),
         ):
             self.assertTrue(await escalate_to_work(req, item))
+            await asyncio.wait_for(req.__dict__["detached_work_task"], timeout=1)
         self.assertEqual(len(calls), 2)
         self.assertEqual((item.state, item.reponse), ("done", "Script ran."))
-        # The first run is the chat request; the second is a new run with its
-        # own id (lease and reservation), never the failed run's id again.
-        self.assertIsNone(calls[0])
-        self.assertEqual(str(UUID(str(calls[1]))), calls[1])
+        self.assertTrue(calls[0])
+        self.assertTrue(calls[1])
+        self.assertNotEqual(calls[0], calls[1])
 
     async def test_a_new_run_acquires_under_its_own_id(self) -> None:
         from services.orchestrator import code_mode

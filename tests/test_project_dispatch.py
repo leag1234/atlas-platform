@@ -332,6 +332,7 @@ class ScopedProjectDispatchTests(unittest.IsolatedAsyncioTestCase):
                     org_id=PROJECT,
                     project_id=PROJECT,
                     session_id=SESSION,
+                    turn_request_id=None,
                 ),
             )
             self.assertIn("Use the selected reports.", request.messages[-2].text)

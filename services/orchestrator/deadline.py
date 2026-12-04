@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager, contextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar, copy_context
 from collections.abc import AsyncIterator, Callable, Iterator
 from typing import TYPE_CHECKING
 
@@ -49,6 +49,31 @@ async def request_deadline(seconds: float) -> AsyncIterator[None]:
         finally:
             _current.reset(token)
             _started.reset(started_token)
+
+
+@contextmanager
+def without_request_deadline() -> Iterator[None]:
+    """Run detached work outside the request's stream deadline."""
+    current_token = _current.set(None)
+    started_token = _started.set(None)
+    try:
+        yield
+    finally:
+        _current.reset(current_token)
+        _started.reset(started_token)
+
+
+def detached_context() -> "Context":
+    """A request context without the stream's deadline.
+
+    asyncio tasks inherit the current context, including the request's
+    asyncio.Timeout. A detached task must therefore be created from a copy
+    with the deadline variables cleared: only its own wall clock applies.
+    """
+    context = copy_context()
+    context.run(_current.set, None)
+    context.run(_started.set, None)
+    return context
 
 
 def remaining() -> float | None:

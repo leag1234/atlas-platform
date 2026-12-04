@@ -782,6 +782,19 @@ class SchemaGateTests(unittest.IsolatedAsyncioTestCase):
 
 
 class WorkGateTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        from services.orchestrator import chat_work
+
+        chat_work._ACTIVE_RUNS.clear()
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.environment = patch.dict(
+            os.environ,
+            {"ATLAS_PROJECT_DB": str(Path(self.directory.name) / "projects.sqlite")},
+        )
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     async def test_work_kinds_escalate_and_others_stay(self) -> None:
         from services.orchestrator.chat_work import should_escalate
 
@@ -849,9 +862,13 @@ class WorkGateTests(unittest.IsolatedAsyncioTestCase):
                 new=AsyncMock(return_value=identifier + "4"),
             ),
             patch("services.orchestrator.chat_work._bind_conversation", AsyncMock()),
-            patch("services.orchestrator.code_mode.process_work", fake_process_work),
+            patch(
+                "services.orchestrator.project_transcript.process_scoped_project",
+                fake_process_work,
+            ),
         ):
             self.assertTrue(await escalate_to_work(req, Interaction()))
+            await req.__dict__["detached_work_task"]
             # The decision travels with the Work request: .xlsx is the named format.
             self.assertEqual(
                 request_router.decision(seen[0]), req.__dict__[DECISION_KEY]
@@ -875,6 +892,27 @@ class WorkGateTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertFalse(await escalate_to_work(req, Interaction()))
         identity.assert_not_awaited()
+
+    async def test_a_failed_run_resumes_only_when_the_router_decides_follow_up(
+        self,
+    ) -> None:
+        from services.orchestrator import chat_work
+        from services.orchestrator.chat_work import _mark_failed_resume
+
+        chat_id = "55555555-5555-5555-5555-555555555555"
+        chat_work._ACTIVE_RUNS[chat_id] = {"state": "failed"}
+        self.addCleanup(chat_work._ACTIVE_RUNS.clear)
+        question = routed(request("What is the current progress?"), kind="answer")
+        question.__dict__["native_chat_id"] = chat_id
+        _mark_failed_resume(question)
+        self.assertFalse(question.__dict__.get("resumes_failed_work"))
+
+        continuation = routed(
+            request("Pick the work back up"), kind="other", follow_up=True
+        )
+        continuation.__dict__["native_chat_id"] = chat_id
+        _mark_failed_resume(continuation)
+        self.assertTrue(continuation.__dict__.get("resumes_failed_work"))
 
 
 class PipelineGateTests(unittest.IsolatedAsyncioTestCase):

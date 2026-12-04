@@ -376,6 +376,11 @@ class ExplanationTests(unittest.TestCase):
 
 
 class ChatBehindWorkTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        from services.orchestrator import chat_work
+
+        chat_work._ACTIVE_RUNS.clear()
+
     async def test_a_stopped_turn_is_explained_and_the_chat_does_not_answer_alone(
         self,
     ) -> None:
@@ -428,6 +433,10 @@ class ChatBehindWorkTests(unittest.IsolatedAsyncioTestCase):
                 new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
             ),
             patch(
+                "services.orchestrator.chat_work._find_scratch_project",
+                new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
+            ),
+            patch(
                 "services.orchestrator.chat_work._find_binding",
                 new=AsyncMock(
                     return_value={
@@ -436,7 +445,10 @@ class ChatBehindWorkTests(unittest.IsolatedAsyncioTestCase):
                     }
                 ),
             ),
-            patch("services.orchestrator.code_mode.process_work", new=stopped_work),
+            patch(
+                "services.orchestrator.project_transcript.process_scoped_project",
+                new=stopped_work,
+            ),
         ):
             self.assertTrue(await escalate_to_work(req, item))
         self.assertEqual((item.state, item.task_type), ("done", "work"))
