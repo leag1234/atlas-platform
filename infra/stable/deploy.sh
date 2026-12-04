@@ -40,6 +40,19 @@ if [[ -e "$stable" ]]; then git -C "$repo" worktree move "$stable" "$previous"; 
 git -C "$repo" worktree add --detach "$stable" "refs/tags/$tag"
 ln -s "$runtime" "$stable/.venv"
 sudo systemctl start atlas-stable.service
+# Schema upgrades are part of every deploy, as on staging (2026-12-04: a promotion without it left
+# project Work turns failing with dependency_unavailable until the upgrade ran). The database
+# container belongs to the service: wait for it, then run the idempotent upgrade as its operator.
+for attempt in $(seq 1 60); do
+  sudo docker exec atlas-chat-100-db pg_isready -U postgres >/dev/null 2>&1 && break
+  sleep 3
+done
+db_port=$(sudo docker port atlas-chat-100-db 5432 | head -n 1 | sed 's/.*://')
+if ! (cd "$stable" && ATLAS_RETRIEVAL_DSN="host=127.0.0.1 port=$db_port user=postgres dbname=postgres connect_timeout=5" \
+      PYTHONPATH=".:services/model-gateway" "$runtime/bin/python3" -m services.retrieval.project_install --upgrade-work); then
+  echo "schema upgrade failed: production runs the new code on the old schema" >&2
+  exit 1
+fi
 ready=false
 for attempt in $(seq 1 60); do
   if "$stable/infra/stable/healthcheck.sh" --ready; then ready=true; break; fi
