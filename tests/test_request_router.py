@@ -471,6 +471,31 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(manages_machine(text))
         self.assertIn("forgetting", request_router.SYSTEM)
 
+    async def test_a_machine_setup_request_is_remote_by_the_router_contract(
+        self,
+    ) -> None:
+        # The model decides; the contract tells it that asking how to connect one's
+        # own machine (or for the command to do it) is "remote", and the router
+        # keeps that decision. No word list decides it.
+        self.assertIn("asking for setup instructions", request_router.SYSTEM)
+        self.assertIn(
+            "command to let this assistant run commands", request_router.SYSTEM
+        )
+        for text in (
+            "my workstation at the office should take your commands: what do I install?",
+            "mon NAS doit pouvoir exécuter tes commandes, comment je fais ?",
+        ):
+            with self.subTest(text=text):
+                gateway = AsyncMock(return_value=reply('{"kind": "remote"}'))
+                with (
+                    router_on(),
+                    patch("services.orchestrator.request_router._gateway", gateway),
+                ):
+                    self.assertEqual(
+                        await request_router.route(request(text)),
+                        Decision(kind="remote"),
+                    )
+
     async def test_invalid_json_falls_back_to_the_local_classifier(self) -> None:
         req = request("Draw me a sheep")
         with (

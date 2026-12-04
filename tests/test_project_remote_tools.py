@@ -205,6 +205,38 @@ class RemoteToolTests(unittest.TestCase):
         only = asyncio.run(execute(Tools(), "list_targets", "{}", 1))
         self.assertNotIn("synced project root", only["working_directory"])
 
+    def test_ssh_target_guidance_distinguishes_the_session_root_from_the_real_home(
+        self,
+    ) -> None:
+        import asyncio
+
+        from services.orchestrator import work_remote_tools
+
+        items = [dict(id="t1", name="build", folder=None)]
+
+        class Execution:
+            class Broker:
+                @staticmethod
+                async def call(operation: str, data: dict[str, Any]) -> dict[str, Any]:
+                    return dict(items=list(items))
+
+            broker = Broker()
+
+            def fence(self) -> dict[str, Any]:
+                return {}
+
+        class Tools:
+            execution = Execution()
+            remote_in_place: Any = None
+
+        result = asyncio.run(execute(Tools(), "list_targets", "{}", 1))
+        text = result["working_directory"]
+        self.assertIn("session's synced project root", text)
+        self.assertIn("under the user's home", text)
+        self.assertIn("Shell HOME and ~ point to that session root", text)
+        self.assertIn("absolute path for the real home", text)
+        self.assertIn("session's synced project root", work_remote_tools.ROOT_CWD)
+
     def test_a_target_is_found_by_the_name_the_user_gives_it(self) -> None:
         import asyncio
 

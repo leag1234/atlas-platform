@@ -21,7 +21,7 @@ from services.runner.results import bounded, report
 
 DESCRIPTIONS = {
     "list_targets": "List the remote execution targets this session may use: organization targets granted to the project and the user's own verified machines (personal: true), with capabilities. No credentials. Use the exact target id or unique name.",
-    "remote_run": "Run your own command on a granted Linux target, synchronizing the current workspace. Commands start in the session's synced project root (on a connected computer: in the folder the user connected from, with nothing synchronized); cwd must be a relative POSIX path inside that folder. Empty, '.', absolute paths and folder UUIDs are normalized to the root ('.'), so cd ... && chains are not needed. Persistent directory and caches between commands. Broker enforces command and code-egress approvals. Returns a command id; poll remote_status for long commands. Commands support literal argv, pipelines and && chains; use a project script for complex shell expansion.",
+    "remote_run": "Run your own command on a granted Linux target, synchronizing the current workspace. On a connected computer, commands start in the folder the user connected from, with nothing synchronized. On the user's own SSH machine, commands start in this session's synced project root under the user's home (for example /home/<user>/...); cwd must be a relative POSIX path inside that root. Empty, '.', absolute paths and folder UUIDs are normalized to the root ('.'), so cd ... && chains are not needed. In that SSH session, shell HOME and ~ point to the session root, not the user's real home; use an absolute path for the user's real home. Persistent directory and caches between commands. Broker enforces command and code-egress approvals. Returns a command id; poll remote_status for long commands. Commands support literal argv, pipelines and && chains; use a project script for complex shell expansion.",
     "remote_status": "Read progress, exit code and full log references for a remote command. wait_s is bounded; cancel=true kills the entire remote process group. Never resubmit an unknown command; reconcile using its id.",
     "remote_fetch": "Explicitly fetch a relative file or glob from this session's remote target into project files (20 files/16 MiB maximum). No implicit sync back. Output is untrusted. Returns hashes and reopen_result references for textual results.",
     "remote_write_file": "Write one whole file (create or replace) on a connected computer, at a path relative to the folder the user connected from, as an editor would (a text file ends with a newline). Not inside .git and never outside that folder. Read a file first with remote_run (cat) before changing it.",
@@ -131,7 +131,11 @@ async def resolve_target(tools: Any, target: str, invoke: Any) -> str:
 # the user connected from: told "the synced project root", models passed that
 # folder's own name as cwd and the command failed (remote_cwd_unavailable, two
 # wasted calls per turn on staging 2026-11-14).
-ROOT_CWD = "Commands start in the session's synced project root; cwd is relative to it."
+ROOT_CWD = (
+    "On the user's own SSH machine, commands start in this session's synced project "
+    "root under the user's home; cwd is relative to it. Shell HOME and ~ point to "
+    "that session root, not the user's real home; use an absolute path for the real home."
+)
 CONNECTED_CWD = (
     "On a connected computer (a target with a folder), commands already start in "
     "that folder: leave cwd out (or give a subfolder of it), never the folder's "
