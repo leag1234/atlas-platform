@@ -76,6 +76,7 @@ class CutCallTest(unittest.IsolatedAsyncioTestCase):
                 await GatewayModel.send("http://gw/agent/complete", PAYLOAD, 5)
         self.assertTrue(calls.unmeasured)
         bound = calls.pending_bound
+        assert bound is not None
         self.assertEqual(bound, expected(PAYLOAD, 64 + 500))
         reservation = Decimal("0.42")
         self.assertEqual(settle_unknown(Decimal(0), bound, reservation), bound)
