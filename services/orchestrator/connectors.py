@@ -28,6 +28,8 @@ router = APIRouter()
 BROWSER_OPERATIONS = frozenset(
     {
         "register",
+        "member-register",
+        "member-forget",
         "list",
         "member-rule",
         "project-list",

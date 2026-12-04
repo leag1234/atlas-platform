@@ -188,6 +188,10 @@ def declarations(*, scoped: bool = False) -> list[dict[str, object]]:
         )
 
         result.extend(machine_declarations())
+        from services.orchestrator import connector_tools
+
+        if connector_tools.enabled():
+            result.extend(connector_tools.declarations())
         from services.orchestrator import work_pictures
 
         if work_pictures.enabled():

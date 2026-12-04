@@ -54,9 +54,17 @@ class Service:
         self.scope, self.store = scope, store
         self.org, self.member = scope.identity.org, scope.identity.member
 
-    def connector(self, identifier: str, require_allow: bool = True) -> Connector:
+    def connector(
+        self,
+        identifier: str,
+        require_allow: bool = True,
+        owner: str = "",
+    ) -> Connector:
         UUID(identifier)
-        value = self.store.get(self.org, "connector", "", identifier)
+        value = self.store.get(self.org, "connector", owner or self.member, identifier)
+        personal = value is not None
+        if value is None:
+            value = self.store.get(self.org, "connector", "", identifier)
         if value is None:
             raise ProjectError(404, "connector_not_found")
         connector = Connector.model_validate(value)
@@ -73,6 +81,7 @@ class Service:
                 identifier,
                 rule["rule"] if rule else None,
                 project=project,
+                personal=personal,
             ):
                 raise ProjectError(403, "connector_policy_denied")
         return connector
@@ -246,6 +255,15 @@ class Service:
     async def execute(self, operation: str, data: dict[str, Any]) -> dict[str, Any]:
         fields = {
             "register": set(Connector.model_fields),
+            "member-register": {
+                "id",
+                "name",
+                "auth",
+                "url",
+                "client_id",
+                "redirect_uri",
+            },
+            "member-forget": {"connector_id"},
             "list": set(),
             "discover": set(),
             "member-rule": {"connector_id", "member_id", "rule"},
@@ -271,9 +289,43 @@ class Service:
             )
             self.scope.event("connector_registered")
             return connector.model_dump()
+        if operation == "member-register":
+            connector = Connector.model_validate({**data, "kind": "personal"})
+            if not connector.url:
+                raise ValueError("connector_https_required")
+            if (
+                self.store.get(self.org, "connector", self.member, connector.id)
+                is not None
+                or self.store.get(self.org, "connector", "", connector.id) is not None
+            ):
+                raise ProjectError(409, "connector_already_registered")
+            if (
+                len(self.store.list(self.org, "connector", self.member))
+                + len(self.store.list(self.org, "connector"))
+                >= 128
+            ):
+                raise ProjectError(413, "connector_registry_limit")
+            self.store.put(
+                self.org,
+                "connector",
+                self.member,
+                connector.id,
+                connector.model_dump(),
+            )
+            self.scope.event("connector_registered")
+            return connector.model_dump()
+        if operation == "member-forget":
+            identifier = str(UUID(data["connector_id"]))
+            name = self.store.get(self.org, "connector", self.member, identifier)
+            if not self.store.delete(self.org, self.member, identifier):
+                raise ProjectError(404, "connector_not_found")
+            self.scope.event("connector_forgotten")
+            return dict(state="forgotten", name=name["name"] if name else identifier)
         if operation == "member-rule":
             self.scope.admin()
-            connector = self.connector(str(data["connector_id"]), False)
+            connector = self.connector(
+                str(data["connector_id"]), False, str(data["member_id"])
+            )
             member = str(UUID(data["member_id"]))
             if (
                 self.scope.db.execute(
@@ -311,7 +363,9 @@ class Service:
             return dict(state="updated")
         if operation in {"list", "discover"}:
             groups = []
-            for value in self.store.list(self.org, "connector"):
+            values = self.store.list(self.org, "connector", self.member)
+            values.extend(self.store.list(self.org, "connector"))
+            for value in values:
                 try:
                     connector = self.connector(value["id"])
                     group: dict[str, Any] = dict(

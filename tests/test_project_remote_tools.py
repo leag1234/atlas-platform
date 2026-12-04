@@ -3,6 +3,7 @@
 import base64
 import io
 import json
+import os
 from pathlib import Path
 import tarfile
 import unittest
@@ -13,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import yaml
 
 from services.orchestrator.work_remote_tools import execute, snapshot
+from services.orchestrator.connector_tools import NAMES as CONNECTOR_TOOLS
 from services.orchestrator.loop import Call
 from services.orchestrator.work_tool_selection import WorkToolSelection, select_group
 from services.runner.contract import RemoteRun, Target, SCHEMAS
@@ -437,12 +439,15 @@ class RemoteToolTests(unittest.TestCase):
     def test_remote_group_is_available_and_stays_bounded(self) -> None:
         from services.orchestrator.work_machine_tools import NAMES as MACHINE_TOOLS
 
-        selection = WorkToolSelection("remote")
+        with patch.dict(os.environ, {"ATLAS_MCP_CONNECTORS": "1"}):
+            selection = WorkToolSelection("remote")
         # The user's own machines are set up from the same group (2026-11-11).
         self.assertEqual(
             set(selection.names)
             - {"update_plan", "request_approval", "switch_tool_group"},
-            set(SCHEMAS) | (set(MACHINE_TOOLS) - {"machine_connect"}),
+            set(SCHEMAS)
+            | (set(MACHINE_TOOLS) - {"machine_connect"})
+            | set(CONNECTOR_TOOLS),
         )
         selection.reopen_enabled = True
         selection.memory_enabled = True

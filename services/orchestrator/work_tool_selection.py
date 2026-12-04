@@ -206,6 +206,11 @@ class WorkToolSelection:
         self.groups = dict(GROUPS)
         from services.orchestrator.work_machine_tools import relay_enabled
 
+        from services.orchestrator import connector_tools
+
+        if connector_tools.enabled():
+            # Connector setup joins the machine setup group when enabled.
+            self.groups["remote"] = (*self.groups["remote"], *connector_tools.NAMES)
         if relay_enabled():
             # The user's own computer, connected through the Atlas relay.
             self.groups["remote"] = (
@@ -367,7 +372,7 @@ class WorkToolSelection:
         selected_group = (
             group if self.group in {"code", "remote"} else group[: 5 - len(extra)]
         )
-        # The remote group with a connected computer has eleven tools: the
+        # The remote group with a connected computer has twelve tools: the
         # extras that do not fit leave first (reopen_result stays longest).
         while len(CORE) + len(extra) + len(selected_group) > 16 and extra:
             extra = extra[:-1]

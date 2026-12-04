@@ -20,6 +20,8 @@ from pathlib import Path
 import unittest
 from typing import Any
 
+from browser_lifecycle import SharedPlaywright
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = (ROOT / "services/orchestrator/chat-ui.js").read_text()
 STYLE = (ROOT / "services/orchestrator/chat-ui.css").read_text()
@@ -91,25 +93,19 @@ def activity(plan_data: dict[str, Any] | None, done: bool = False) -> dict[str, 
 
 
 class PlanCardBrowserTest(unittest.TestCase):
-    playwright: Any = None
-    browser: Any = None
+    playwright: Any
+    browser: Any
 
     @classmethod
     def setUpClass(cls) -> None:
         try:
-            from playwright.sync_api import sync_playwright
-
-            cls.playwright = sync_playwright().start()
-            cls.browser = cls.playwright.chromium.launch()
+            cls.browser, cls.playwright = SharedPlaywright.start()
         except Exception as error:  # noqa: BLE001 - no browser on this machine
-            if cls.playwright is not None:
-                cls.playwright.stop()
             raise unittest.SkipTest(f"no browser: {type(error).__name__}")
 
     @classmethod
     def tearDownClass(cls) -> None:
-        cls.browser.close()
-        cls.playwright.stop()
+        SharedPlaywright.stop()
 
     def setUp(self) -> None:
         # A French browser: the interface (and the state words) are French.

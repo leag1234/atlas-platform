@@ -936,6 +936,10 @@ class Runtime:
             call.name.startswith("mcp_") or call.name == "switch_connector_group"
         ):
             return await self.connectors.execute(call, timeout)
+        from services.orchestrator import connector_tools
+
+        if call.name in connector_tools.NAMES:
+            return await connector_tools.execute(self, call.name, call.arguments)
         if call.name == "mcp_call":
             if os.environ.get("ATLAS_MCP_CONNECTORS") == "1":
                 return {"error": "legacy_connector_disabled"}

@@ -280,6 +280,93 @@ class RegistryTests(unittest.TestCase):
             400,
         )
 
+    def test_personal_connector_needs_no_administrator_grant(self) -> None:
+        identifier = str(uuid4())
+        registered = self.call(
+            "member-register",
+            dict(
+                id=identifier,
+                name="My Handbook",
+                auth="none",
+                url=self.server.url + "/public",
+            ),
+        )
+        self.assertEqual(registered.status_code, 200, registered.text)
+        self.assertEqual(registered.json()["kind"], "personal")
+        self.assertEqual(
+            self.call("call", self.action(identifier)).status_code,
+            200,
+        )
+        self.call(
+            "member-rule",
+            dict(
+                connector_id=identifier,
+                member_id=self.fixture.members["editor"],
+                rule="deny",
+            ),
+            "admin",
+        )
+        self.assertEqual(
+            self.call("call", self.action(identifier)).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.call("call", self.action(identifier), "other").status_code,
+            404,
+        )
+
+    def test_member_forget_removes_only_the_member_connector(self) -> None:
+        identifier = str(uuid4())
+        self.assertEqual(
+            self.call(
+                "member-register",
+                dict(
+                    id=identifier,
+                    name="My Handbook",
+                    auth="none",
+                    url=self.server.url + "/public",
+                ),
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.call(
+                "member-forget", dict(connector_id=identifier), "other"
+            ).status_code,
+            404,
+        )
+        forgotten = self.call("member-forget", dict(connector_id=identifier))
+        self.assertEqual(forgotten.status_code, 200, forgotten.text)
+        self.assertEqual(forgotten.json()["name"], "My Handbook")
+        self.assertIsNone(
+            configured_store().get(
+                self.fixture.org,
+                "connector",
+                self.fixture.members["editor"],
+                identifier,
+            )
+        )
+        self.assertEqual(
+            self.call("call", self.action(identifier)).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.call("call", self.action(self.identifier)).status_code,
+            200,
+        )
+
+    def test_member_registration_rejects_shared_identifier_collision(self) -> None:
+        response = self.call(
+            "member-register",
+            dict(
+                id=self.identifier,
+                name="Collision",
+                auth="none",
+                url=self.server.url + "/public",
+            ),
+        )
+        self.assertEqual(response.status_code, 409, response.text)
+
     def test_invalid_arguments_never_reach_tools_or_create_approval(self) -> None:
         for arguments in ({}, {"query": 4}, {"query": "release", "confirmed": True}):
             result = self.call(
