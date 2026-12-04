@@ -145,9 +145,16 @@ class SecretCheckTest(InstanceEnvCase):
                 self.assertEqual(self.plant(line), [])
 
     def test_staging_only_line_needs_a_declared_trial(self) -> None:
-        self.write_layers(COMMON, STAGING + "# Turns the other feature on.\nATLAS_OTHER=1\n", PRODUCTION)
+        self.write_layers(
+            COMMON,
+            STAGING + "# Turns the other feature on.\nATLAS_OTHER=1\n",
+            PRODUCTION,
+        )
         self.assertTrue(
-            any("ATLAS_OTHER" in f and "declared trial" in f for f in ie.check_layer_dir(self.layers))
+            any(
+                "ATLAS_OTHER" in f and "declared trial" in f
+                for f in ie.check_layer_dir(self.layers)
+            )
         )
 
     def test_staging_only_line_needs_a_comment(self) -> None:

@@ -192,7 +192,9 @@ def parse_env_text(text: str, path: str = "<text>") -> EnvFile:
             previous_comment = ""
             continue
         if stripped.startswith("#"):
-            previous_comment = (previous_comment + " " + stripped.lstrip("#").strip()).strip()
+            previous_comment = (
+                previous_comment + " " + stripped.lstrip("#").strip()
+            ).strip()
             continue
         match = LINE_RE.fullmatch(line)
         if match is None:
