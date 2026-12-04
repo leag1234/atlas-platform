@@ -104,8 +104,9 @@ class WireTurn(BaseModel):
 
 # Gateway endpoints that never call a model provider (configuration and health).
 FREE_PATHS = ("/agent/config", "/images/ready")
-# Gateway paths that send one request to a language or vision model.
-MODEL_PATHS = ("/agent/complete", "/agent/stream", "/vision/complete")
+# Gateway paths that send one request to a language or vision model end with these
+# (/agent/complete, /agent/stream, /vision/complete).
+MODEL_PATHS = ("/complete", "/stream")
 # Prices of the gateway's configuration, kept from its last /agent/config answer.
 _prices: "Configuration | None" = None
 
