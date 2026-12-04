@@ -465,6 +465,10 @@ class StructureTests(unittest.TestCase):
             "am 18. November": {"2026-11-18"},
             "11/18/2026": {"2026-11-18"},
             "05/11/2026": {"2026-11-05", "2026-05-11"},
+            # Dotted dates are day first, even when both numbers could be a month.
+            "Abfahrt 04.09.26 07:12": {"2026-09-04"},
+            "valid 03.02.2027": {"2027-02-03"},
+            "2-1-2027": {"2027-01-02", "2027-02-01"},
             "at 12:30 on platform 4": set(),
         }
         for text, expected in cases.items():
