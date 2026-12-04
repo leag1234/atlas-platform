@@ -124,6 +124,12 @@ class RefusedTurnBillingTests(unittest.TestCase):
     store: Store
 
     def setUp(self) -> None:
+        # These cases start before any gateway configuration is known: a call
+        # without its own ceiling has none (test_unbounded_call_billing covers the rest).
+        from services.orchestrator import model
+
+        self.addCleanup(setattr, model, "_prices", model._prices)
+        model._prices = None
         # The key edge fixture of the key tests (temporary key store and ledgers).
         test_api_keys.KeyTests.setUp(cast(Any, self))
 

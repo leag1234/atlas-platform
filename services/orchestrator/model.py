@@ -104,6 +104,42 @@ class WireTurn(BaseModel):
 
 # Gateway endpoints that never call a model provider (configuration and health).
 FREE_PATHS = ("/agent/config", "/images/ready")
+# Gateway paths that send one request to a language or vision model end with these
+# (/agent/complete, /agent/stream, /vision/complete).
+MODEL_PATHS = ("/complete", "/stream")
+# Prices of the gateway's configuration, kept from its last /agent/config answer.
+_prices: "Configuration | None" = None
+
+
+def default_bound(url: str, payload: Message) -> Decimal | None:
+    """Cost ceiling of a model call whose caller gave none.
+
+    A call cut in flight (client gone, time limit) otherwise keeps the whole turn
+    reservation as its charge. Its ceiling is its request size in bytes taken as
+    input tokens (a token is never shorter than one byte) plus its output room, at
+    the configured prices, doubled for one fallback attempt. Unknown (None, the
+    conservative whole-reservation rule) before any configuration was received or
+    for a path that is not a model call."""
+    prices = _prices
+    if prices is None or not url.endswith(MODEL_PATHS):
+        return None
+    try:
+        size = len(json.dumps(payload, ensure_ascii=False, default=str).encode())
+    except (TypeError, ValueError):
+        return None
+    room = payload.get("max_tokens") if isinstance(payload, dict) else None
+    if type(room) is not int or room <= 0:
+        room = prices.max_tokens
+    room += max(
+        [
+            prices.reasoning_output_tokens,
+            *prices.profile_reasoning_output_tokens.values(),
+        ]
+    )
+    one = (
+        (size + 256) * prices.input_eur_per_mtok + room * prices.output_eur_per_mtok
+    ) / 1_000_000
+    return one * 2
 
 
 # Gateway answers that refuse a call before any provider output: bad request,
@@ -278,6 +314,8 @@ class GatewayModel:
         if not url.endswith(FREE_PATHS):
             # Conservative: any other gateway or retrieval call may reach a provider.
             bound = call_bound()
+            if bound is None:
+                bound = default_bound(url, payload)
             calls = mark_started(bound)
         try:
             async with aiohttp.ClientSession(
@@ -496,7 +534,10 @@ class GatewayModel:
         config = await cls.post(
             url.rstrip("/") + "/agent/config", {"local_enabled": local_enabled}, 5
         )
-        return cls(url, Configuration.model_validate(config))
+        global _prices
+        configuration = Configuration.model_validate(config)
+        _prices = configuration
+        return cls(url, configuration)
 
     def observe(self, messages: list[Message], prompt_tokens: int) -> None:
         self.prefix = json.loads(json.dumps(messages))
