@@ -52,6 +52,7 @@ LAYER_DIR = Path("infra") / "instances"
 COMMON = "common"
 DEFAULT_BACKUP_DIR = Path("/opt/atlas-src/env-backups")
 DEFAULT_KEEP = 20
+STAGING_ONLY = "Staging only:"
 
 
 @dataclass(frozen=True)
@@ -148,7 +149,7 @@ class Entry:
     key: str
     raw: str
     line: int
-    comment: bool  # a comment line directly above
+    comment: str  # the comment lines directly above, joined (empty: none)
 
 
 @dataclass
@@ -184,14 +185,14 @@ def parse_env_text(text: str, path: str = "<text>") -> EnvFile:
     """Parse KEY=VALUE lines; comments and blank lines are allowed, nothing else."""
     result = EnvFile(path)
     seen: set[str] = set()
-    previous_comment = False
+    previous_comment = ""
     for number, line in enumerate(text.splitlines(), 1):
         stripped = line.strip()
         if not stripped:
-            previous_comment = False
+            previous_comment = ""
             continue
         if stripped.startswith("#"):
-            previous_comment = True
+            previous_comment = (previous_comment + " " + stripped.lstrip("#").strip()).strip()
             continue
         match = LINE_RE.fullmatch(line)
         if match is None:
@@ -205,7 +206,7 @@ def parse_env_text(text: str, path: str = "<text>") -> EnvFile:
             raise EnvError(f"{path}:{number}: {key} is defined twice")
         seen.add(key)
         result.entries.append(Entry(key, raw, number, previous_comment))
-        previous_comment = False
+        previous_comment = ""
     return result
 
 
@@ -318,13 +319,17 @@ def check_layer_dir(directory: Path) -> list[str]:
                 findings.append(
                     f"{overlay.path}:{entry.line}: {entry.key}: repeats the common value"
                 )
-    # Every staging line that production does not get must say what it enables.
+    # Owner 2026-12-04: production must not lag behind staging. A feature validated on
+    # staging lives in common.env and reaches production at the next promotion; a key that
+    # only staging sets is refused unless the comment above it starts a declared trial
+    # with "Staging only:" and its reason (an owner decision, test-only traffic).
     production_keys = set(common) | set(overlays["production"].as_dict())
     for entry in overlays["staging"].entries:
-        if entry.key not in production_keys and not entry.comment:
+        if entry.key not in production_keys and STAGING_ONLY not in entry.comment:
             findings.append(
                 f"{overlays['staging'].path}:{entry.line}: {entry.key}: staging-only line "
-                "without a comment line above it"
+                f"without a declared trial (a comment line above it with {STAGING_ONLY!r} "
+                "and the reason); a staging feature goes to common.env"
             )
     return findings
 

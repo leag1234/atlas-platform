@@ -40,7 +40,7 @@ PRODUCTION = "# production\nATLAS_PORT_BASE=100\nATLAS_SECRETS_FILE=/srv/prod.en
 STAGING = (
     "# staging\nATLAS_PORT_BASE=200\nATLAS_SECRETS_FILE=/srv/staging.env\n"
     "# Turns the new feature on.\nATLAS_FEATURE=1\n"
-    "# Staging-only switch.\nATLAS_TRIAL=1\n"
+    "# Staging only: trial switch.\nATLAS_TRIAL=1\n"
 )
 
 
@@ -143,6 +143,12 @@ class SecretCheckTest(InstanceEnvCase):
         ):
             with self.subTest(line):
                 self.assertEqual(self.plant(line), [])
+
+    def test_staging_only_line_needs_a_declared_trial(self) -> None:
+        self.write_layers(COMMON, STAGING + "# Turns the other feature on.\nATLAS_OTHER=1\n", PRODUCTION)
+        self.assertTrue(
+            any("ATLAS_OTHER" in f and "declared trial" in f for f in ie.check_layer_dir(self.layers))
+        )
 
     def test_staging_only_line_needs_a_comment(self) -> None:
         self.write_layers(COMMON, STAGING + "ATLAS_SILENT=1\n", PRODUCTION)
