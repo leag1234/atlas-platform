@@ -887,6 +887,11 @@ class ChatFollowUpTests(unittest.IsolatedAsyncioTestCase):
         + " atlas\" >> ~/.ssh/authorized_keys'\n```"
     )
 
+    def setUp(self) -> None:
+        from services.orchestrator import chat_work
+
+        chat_work._ACTIVE_RUNS.clear()
+
     def request(self, reply: str, shown: str | None = None) -> ChatRequest:
         value = ChatRequest.model_validate(
             {
@@ -944,10 +949,13 @@ class ChatFollowUpTests(unittest.IsolatedAsyncioTestCase):
                 new=AsyncMock(side_effect=AssertionError("must not be called")),
             ),
             patch(
-                "services.orchestrator.code_mode.process_work", new=fake_process_work
+                "services.orchestrator.project_transcript.process_scoped_project",
+                new=fake_process_work,
             ),
         ):
             handled = await escalate_to_work(request, Interaction())
+            if handled:
+                await request.__dict__["detached_work_task"]
         return handled, calls
 
     async def test_any_confirmation_goes_back_to_the_bound_session(self) -> None:
@@ -965,7 +973,7 @@ class ChatFollowUpTests(unittest.IsolatedAsyncioTestCase):
                 handled, calls = await self.escalate(self.request(reply), routed)
                 self.assertTrue(handled)
                 scoped, kwargs = calls[0]
-                self.assertEqual(kwargs["session_id"], self.SESSION)
+                self.assertEqual(scoped.__dict__["work_session_id"], self.SESSION)
                 self.assertTrue(scoped.__dict__["machine_setup_pending"])
                 self.assertEqual(
                     scoped.messages[-1].content, reply + MACHINE_SETUP_HINT

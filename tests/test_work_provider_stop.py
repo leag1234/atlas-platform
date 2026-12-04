@@ -58,7 +58,10 @@ def work(runs: Any, left: float | None = 200.0) -> Iterator[None]:
                 }
             ),
         ),
-        patch("services.orchestrator.code_mode.process_work", new=runs),
+        patch(
+            "services.orchestrator.project_transcript.process_scoped_project",
+            new=runs,
+        ),
         # The model router decided a file (the lexical gate reads fewer words).
         patch(
             "services.orchestrator.request_router.decision",
@@ -84,8 +87,10 @@ class ProviderStopTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_stopped_run_is_run_once_more_while_time_allows(self) -> None:
         calls: list[object] = []
 
-        async def runs(r: Any, i: Interaction, **kwargs: Any) -> None:
-            calls.append(kwargs.get("turn_request_id"))
+        async def runs(
+            r: Any, i: Interaction, *, turn_request_id: str | None = None
+        ) -> None:
+            calls.append(turn_request_id)
             if len(calls) == 1:
                 stopped(i)
             else:

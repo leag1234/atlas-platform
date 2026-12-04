@@ -4,6 +4,7 @@ from packages.limits import LimitError
 
 import os
 import sqlite3
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -49,7 +50,23 @@ class Projects:
                 CREATE TABLE IF NOT EXISTS facts (
                     id TEXT PRIMARY KEY, project TEXT REFERENCES projects(id),
                     conversation_id TEXT, text TEXT, UNIQUE(project,text));
+                CREATE TABLE IF NOT EXISTS detached_work_runs (
+                    native_chat_id TEXT PRIMARY KEY,
+                    project_conversation_id TEXT NOT NULL,
+                    work_session_id TEXT NOT NULL,
+                    language TEXT NOT NULL,
+                    routed_decision TEXT,
+                    progress TEXT,
+                    state TEXT NOT NULL
+                        CHECK(state IN ('active','failed','interrupted')),
+                    updated_at REAL NOT NULL);
             """)
+            columns = {
+                row["name"]
+                for row in db.execute("PRAGMA table_info(detached_work_runs)")
+            }
+            if "progress" not in columns:
+                db.execute("ALTER TABLE detached_work_runs ADD COLUMN progress TEXT")
 
     @contextmanager
     def connection(self) -> Iterator[sqlite3.Connection]:
@@ -98,6 +115,66 @@ class Projects:
             return [
                 dict(r) for r in db.execute("SELECT * FROM projects ORDER BY rowid")
             ]
+
+    def detached_work_runs(self, state: str | None = None) -> list[dict[str, object]]:
+        with self.connection() as db:
+            if state is None:
+                rows = db.execute(
+                    "SELECT * FROM detached_work_runs ORDER BY updated_at"
+                )
+            else:
+                rows = db.execute(
+                    "SELECT * FROM detached_work_runs WHERE state=? ORDER BY updated_at",
+                    (state,),
+                )
+            return [dict(row) for row in rows]
+
+    def record_detached_work_run(
+        self,
+        native_chat_id: str,
+        project_conversation_id: str,
+        work_session_id: str,
+        language: str,
+        routed_decision: str | None,
+        state: str,
+        progress: str | None = None,
+    ) -> None:
+        if state not in ("active", "failed", "interrupted"):
+            raise ValueError("invalid_state")
+        with self.connection() as db:
+            db.execute(
+                """
+                INSERT INTO detached_work_runs
+                (native_chat_id, project_conversation_id, work_session_id,
+                 language, routed_decision, progress, state, updated_at)
+                VALUES (?,?,?,?,?,?,?,?)
+                ON CONFLICT(native_chat_id) DO UPDATE SET
+                    project_conversation_id=excluded.project_conversation_id,
+                    work_session_id=excluded.work_session_id,
+                    language=excluded.language,
+                    routed_decision=excluded.routed_decision,
+                    progress=excluded.progress,
+                    state=excluded.state,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    native_chat_id,
+                    project_conversation_id,
+                    work_session_id,
+                    language,
+                    routed_decision,
+                    progress,
+                    state,
+                    time.time(),
+                ),
+            )
+
+    def clear_detached_work_run(self, native_chat_id: str) -> None:
+        with self.connection() as db:
+            db.execute(
+                "DELETE FROM detached_work_runs WHERE native_chat_id=?",
+                (native_chat_id,),
+            )
 
     def get(self, project: str) -> dict[str, object]:
         with self.connection() as db:
