@@ -18,7 +18,8 @@ from services.orchestrator.constraints import views
 
 def workbook(charts_per_sheet: list[int]) -> bytes:
     book = openpyxl.Workbook()
-    book.remove(book.active)
+    for default in list(book.worksheets):
+        book.remove(default)
     for index, count in enumerate(charts_per_sheet):
         sheet = book.create_sheet(f"Sheet {index + 1}")
         for row in range(1, 6):
