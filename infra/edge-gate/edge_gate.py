@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""edge_gate.py: nginx auth_request gate for an Atlas instance's front door (2026-12-05).
+
+Why: Chrome sends the HTTP Basic credentials with page navigations but not with every
+fetch() the page makes; the interface's own calls (/api/config, the sign-in) got 401 and
+a Chrome member never got in (Firefox sends them every time, so it went unnoticed).
+
+What: nginx asks this gate for every protected request (auth_request). The gate allows
+  - a valid "atlas_gate" cookie: member name, expiry and an HMAC-SHA256 under a secret
+    file; the member must still be in the htpasswd file (removing them revokes it);
+  - HTTP Basic credentials checked against the same htpasswd file (bcrypt or apr1); on
+    success it returns a fresh cookie for nginx to set (X-Atlas-Gate-Cookie);
+  - on the API-key path only (/api-key variant): any "Bearer" request, unchanged
+    behaviour (the key edge behind nginx checks the key).
+Otherwise 401 with WWW-Authenticate Basic, so browsers still show their password prompt.
+The member name goes back to nginx in X-Atlas-Gate-User. Never logs a credential.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import hmac
+import os
+import threading
+import time
+from collections.abc import Callable
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+COOKIE = "atlas_gate"
+LIFETIME = 14 * 24 * 3600
+CACHE_SECONDS = 600
+
+
+def htpasswd_table(path: str) -> Any:
+    """The htpasswd file (bcrypt and apr1), read with passlib on the host."""
+    from passlib.apache import HtpasswdFile
+
+    return HtpasswdFile(path)
+
+
+class Gate:
+    def __init__(
+        self,
+        htpasswd: str,
+        secret_file: str,
+        realm: str,
+        load: Callable[[str], Any] = htpasswd_table,
+    ) -> None:
+        self.path, self.realm, self.load = htpasswd, realm, load
+        with open(secret_file, "rb") as handle:
+            self.secret = handle.read().strip()
+        if len(self.secret) < 32:
+            raise SystemExit("secret too short")
+        self.lock = threading.Lock()
+        self.mtime = -1.0
+        self.users: Any = None
+        # sha256(Authorization header) -> (member, verified_at): bcrypt once per 10 min.
+        self.verified: dict[str, tuple[str, float]] = {}
+
+    def table(self) -> Any:
+        mtime = os.stat(self.path).st_mtime
+        with self.lock:
+            if self.users is None or mtime != self.mtime:
+                self.users, self.mtime = self.load(self.path), mtime
+                self.verified.clear()
+            return self.users
+
+    def sign(self, member: str, expires: int) -> str:
+        body = f"{member}|{expires}"
+        mac = hmac.new(self.secret, body.encode(), hashlib.sha256).digest()
+        return base64.urlsafe_b64encode(body.encode() + b"|" + mac).decode().rstrip("=")
+
+    def cookie_member(self, header: str) -> str | None:
+        for part in header.split(";"):
+            name, _, value = part.strip().partition("=")
+            if name != COOKIE or not value:
+                continue
+            try:
+                raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+                member, expires, mac = raw.split(b"|", 2)
+                body = member + b"|" + expires
+                good = hmac.new(self.secret, body, hashlib.sha256).digest()
+                if hmac.compare_digest(mac, good) and int(expires) > time.time():
+                    name_ = member.decode()
+                    if name_ in self.table().users():
+                        return name_
+            except (ValueError, UnicodeDecodeError):
+                return None
+        return None
+
+    def basic_member(self, header: str) -> str | None:
+        if not header.lower().startswith("basic "):
+            return None
+        key = hashlib.sha256(header.encode()).hexdigest()
+        table = self.table()
+        with self.lock:
+            hit = self.verified.get(key)
+        if hit and time.time() - hit[1] < CACHE_SECONDS:
+            return hit[0]
+        try:
+            member, _, password = (
+                base64.b64decode(header[6:].strip()).decode().partition(":")
+            )
+        except (ValueError, UnicodeDecodeError):
+            return None
+        if not member or not table.check_password(member, password):
+            return None
+        with self.lock:
+            self.verified[key] = (member, time.time())
+        return member
+
+
+def handler(gate: Gate) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 (http.server API)
+            authorization = self.headers.get("Authorization", "")
+            if self.path == "/api-key" and authorization.lower().startswith("bearer "):
+                return self.answer(200, "")
+            member = gate.cookie_member(self.headers.get("Cookie", ""))
+            fresh = None
+            if member is None:
+                member = gate.basic_member(authorization)
+                if member is not None:
+                    fresh = gate.sign(member, int(time.time()) + LIFETIME)
+            if member is None:
+                return self.answer(401, "")
+            return self.answer(200, member, fresh)
+
+        def answer(self, status: int, member: str, cookie: str | None = None) -> None:
+            self.send_response(status)
+            if status == 401:
+                self.send_header("WWW-Authenticate", f'Basic realm="{gate.realm}"')
+            if member:
+                self.send_header("X-Atlas-Gate-User", member)
+            if cookie:
+                self.send_header(
+                    "X-Atlas-Gate-Cookie",
+                    f"{COOKIE}={cookie}; Path=/; Max-Age={LIFETIME}; HttpOnly; Secure; SameSite=Lax",
+                )
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:  # no request log (cookies, users)
+            return
+
+    return Handler
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--htpasswd", required=True)
+    parser.add_argument("--secret-file", required=True)
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--realm", default="Atlas")
+    args = parser.parse_args()
+    gate = Gate(args.htpasswd, args.secret_file, args.realm)
+    gate.table()
+    ThreadingHTTPServer(("127.0.0.1", args.port), handler(gate)).serve_forever()
+
+
+if __name__ == "__main__":
+    main()
