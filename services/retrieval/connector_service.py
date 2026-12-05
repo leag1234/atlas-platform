@@ -231,6 +231,13 @@ class Service:
         result = await self.exchange(
             connector, "tools/call", dict(name=action.tool, arguments=action.arguments)
         )
+        if result.get("isError"):
+            self.record("tool_completed", action, "failed")
+            return dict(
+                trust="untrusted",
+                error="mcp_tool_error",
+                data=dict(content=result.get("content", [])),
+            )
         self.record("tool_completed", action, "succeeded")
         return dict(trust="untrusted", data=result)
 
