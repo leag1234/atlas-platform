@@ -315,6 +315,7 @@ class RemoteGroupTests(unittest.TestCase):
         self.assertIn("machine_connect", selection.groups["remote"])
         self.assertIn("connector_add", selection.groups["connectors"])
         switch = selection.catalog["switch_tool_group"]["function"]
+        assert isinstance(switch, dict)
         self.assertIn("MCP servers", switch["description"])
         self.assertIn("connectors", switch["parameters"]["properties"]["group"]["enum"])
         # Every group still fits the gateway's 16 declarations.
