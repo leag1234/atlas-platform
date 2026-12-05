@@ -481,9 +481,11 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(
             "command to let this assistant run commands", request_router.SYSTEM
         )
+        self.assertIn("MCP servers or connectors", request_router.SYSTEM)
         for text in (
             "my workstation at the office should take your commands: what do I install?",
             "mon NAS doit pouvoir exécuter tes commandes, comment je fais ?",
+            "please plug https://tools.example.org/mcp into my account so you can use it",
         ):
             with self.subTest(text=text):
                 gateway = AsyncMock(return_value=reply('{"kind": "remote"}'))
