@@ -174,21 +174,35 @@ class RegistryTests(unittest.TestCase):
         self.assertIn("12 November", json.dumps(read.json()))
         write = self.call("call", self.action(self.identifier, "publish")).json()
         self.assertEqual(write["state"], "approval_required")
+        self.assertEqual(write["conversation_id"], None)
+        # Nothing is written before the member's approval.
         self.assertEqual(self.server.writes, 0)
         self.assertEqual(
             self.call(
-                "approve", dict(approval_id=write["approval_id"], allow=True), "owner"
+                "approve",
+                dict(
+                    approval_id=write["approval_id"],
+                    conversation_id=None,
+                    allow=True,
+                ),
+                "owner",
             ).status_code,
             409,
         )
         approved = self.call(
-            "approve", dict(approval_id=write["approval_id"], allow=True)
+            "approve",
+            dict(approval_id=write["approval_id"], conversation_id=None, allow=True),
         )
         self.assertEqual(approved.status_code, 200, approved.text)
+        self.assertEqual(approved.json(), dict(state="approved"))
+        # The approved write ran exactly once.
         self.assertEqual(self.server.writes, 1)
         self.assertEqual(
             self.call(
-                "approve", dict(approval_id=write["approval_id"], allow=True)
+                "approve",
+                dict(
+                    approval_id=write["approval_id"], conversation_id=None, allow=True
+                ),
             ).status_code,
             409,
         )
@@ -241,7 +255,11 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(len(self.server.calls), before)
         decision = self.call(
             "approve",
-            dict(approval_id=approval["approval_id"], allow=False),
+            dict(
+                approval_id=approval["approval_id"],
+                conversation_id=approval["conversation_id"],
+                allow=False,
+            ),
             project=True,
         )
         self.assertEqual(decision.json()["state"], "denied")
@@ -395,7 +413,12 @@ class RegistryTests(unittest.TestCase):
                 (self.fixture.org, self.fixture.members["editor"]),
             )
         result = self.call(
-            "approve", dict(approval_id=pending["approval_id"], allow=True)
+            "approve",
+            dict(
+                approval_id=pending["approval_id"],
+                conversation_id=pending["conversation_id"],
+                allow=True,
+            ),
         )
         self.assertEqual(result.status_code, 404)
         self.assertEqual(self.server.writes, 0)
@@ -412,7 +435,11 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(len(self.server.calls), before)
             approved = self.call(
                 "approve",
-                dict(approval_id=result["approval_id"], allow=True),
+                dict(
+                    approval_id=result["approval_id"],
+                    conversation_id=result["conversation_id"],
+                    allow=True,
+                ),
                 project=True,
             )
             self.assertEqual(approved.status_code, 200, approved.text)
@@ -483,9 +510,14 @@ class RegistryTests(unittest.TestCase):
             "call", self.action(self.personal, project=True), "viewer", True
         )
         self.assertEqual(pending.status_code, 200, pending.text)
+        self.assertEqual(pending.json()["conversation_id"], self.conversation)
         approved = self.call(
             "approve",
-            dict(approval_id=pending.json()["approval_id"], allow=True),
+            dict(
+                approval_id=pending.json()["approval_id"],
+                conversation_id=pending.json()["conversation_id"],
+                allow=True,
+            ),
             "viewer",
             True,
         )
@@ -506,7 +538,11 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(
             self.call(
                 "approve",
-                dict(approval_id=pending.json()["approval_id"], allow=True),
+                dict(
+                    approval_id=pending.json()["approval_id"],
+                    conversation_id=pending.json()["conversation_id"],
+                    allow=True,
+                ),
                 "viewer",
                 True,
             ).status_code,
@@ -610,11 +646,137 @@ class RegistryTests(unittest.TestCase):
         pending = self.call("call", self.action(self.personal, "publish")).json()
         self.oauth()
         result = self.call(
-            "approve", dict(approval_id=pending["approval_id"], allow=True)
+            "approve",
+            dict(
+                approval_id=pending["approval_id"],
+                conversation_id=pending["conversation_id"],
+                allow=True,
+            ),
         )
         self.assertEqual(result.status_code, 409)
         self.assertEqual(result.json()["error"], "connector_configuration_changed")
         self.assertEqual(self.server.writes, 0)
+
+    def test_approval_decision_is_conversation_bound_and_delivered_once(self) -> None:
+        self.oauth()
+        self.call("project-list", dict(connectors=[self.personal]), "owner", True)
+        pending = self.call(
+            "call", self.action(self.personal, "publish", True), project=True
+        ).json()
+        self.assertEqual(pending["state"], "approval_required")
+        self.assertEqual(pending["conversation_id"], self.conversation)
+        self.assertEqual(
+            self.call(
+                "approval-status",
+                dict(approval_id=pending["approval_id"], conversation_id=None),
+                project=True,
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.call(
+                "approval-status",
+                dict(
+                    approval_id=pending["approval_id"],
+                    conversation_id=self.conversation,
+                ),
+                "owner",
+                True,
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.call(
+                "approval-status",
+                dict(
+                    approval_id=pending["approval_id"],
+                    conversation_id=self.conversation,
+                ),
+                project=True,
+            ).json(),
+            dict(state="pending"),
+        )
+        decision = self.call(
+            "approve",
+            dict(
+                approval_id=pending["approval_id"],
+                conversation_id=self.conversation,
+                allow=True,
+            ),
+        )
+        self.assertEqual(decision.status_code, 200, decision.text)
+        self.assertEqual(decision.json(), dict(state="approved"))
+        self.assertEqual(self.server.writes, 1)
+        status = self.call(
+            "approval-status",
+            dict(
+                approval_id=pending["approval_id"],
+                conversation_id=self.conversation,
+            ),
+            project=True,
+        )
+        self.assertEqual(status.status_code, 200, status.text)
+        self.assertEqual(
+            status.json(),
+            dict(
+                trust="untrusted",
+                data=dict(
+                    content=[
+                        dict(type="text", text="The handbook update was published.")
+                    ]
+                ),
+            ),
+        )
+        self.assertEqual(
+            self.call(
+                "approval-status",
+                dict(
+                    approval_id=pending["approval_id"],
+                    conversation_id=self.conversation,
+                ),
+                project=True,
+            ).status_code,
+            409,
+        )
+
+    def test_denied_approval_is_delivered_once(self) -> None:
+        self.oauth()
+        self.call("project-list", dict(connectors=[self.personal]), "owner", True)
+        pending = self.call(
+            "call", self.action(self.personal, "publish", True), project=True
+        ).json()
+        decision = self.call(
+            "approve",
+            dict(
+                approval_id=pending["approval_id"],
+                conversation_id=self.conversation,
+                allow=False,
+            ),
+        )
+        self.assertEqual(decision.status_code, 200, decision.text)
+        self.assertEqual(decision.json()["state"], "denied")
+        self.assertEqual(self.server.writes, 0)
+        status = self.call(
+            "approval-status",
+            dict(
+                approval_id=pending["approval_id"],
+                conversation_id=self.conversation,
+            ),
+            project=True,
+        )
+        self.assertEqual(status.status_code, 200, status.text)
+        self.assertEqual(status.json()["state"], "denied")
+        self.assertEqual(
+            self.call(
+                "approval-status",
+                dict(
+                    approval_id=pending["approval_id"],
+                    conversation_id=self.conversation,
+                ),
+                project=True,
+            ).status_code,
+            409,
+        )
 
     def test_confirmation_audit_survives_connector_failure(self) -> None:
         from services.retrieval.connector_service import Service
@@ -627,7 +789,11 @@ class RegistryTests(unittest.TestCase):
         with patch.object(Service, "exchange", side_effect=TimeoutError):
             result = self.call(
                 "approve",
-                dict(approval_id=pending["approval_id"], allow=True),
+                dict(
+                    approval_id=pending["approval_id"],
+                    conversation_id=pending["conversation_id"],
+                    allow=True,
+                ),
                 project=True,
             )
         self.assertEqual(result.status_code, 400)
@@ -645,7 +811,11 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(
             self.call(
                 "approve",
-                dict(approval_id=pending["approval_id"], allow=True),
+                dict(
+                    approval_id=pending["approval_id"],
+                    conversation_id=pending["conversation_id"],
+                    allow=True,
+                ),
                 project=True,
             ).status_code,
             409,

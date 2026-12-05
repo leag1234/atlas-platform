@@ -131,6 +131,7 @@ class ConnectorApprovalCardTest(unittest.TestCase):
         self.send(
             {
                 "approval_id": "approval-1",
+                "conversation_id": "conversation-1",
                 "state": "approval_required",
                 "action": "Publish an update",
                 "connector": "Handbook",
@@ -151,11 +152,37 @@ class ConnectorApprovalCardTest(unittest.TestCase):
             [
                 dict(
                     method="POST",
-                    body={"approval_id": "approval-1", "allow": True},
+                    body={
+                        "approval_id": "approval-1",
+                        "conversation_id": "conversation-1",
+                        "allow": True,
+                    },
                 )
             ],
         )
         self.assertEqual(self.errors, [])
+
+    def test_the_card_shows_approved_and_denied_results(self) -> None:
+        for allow, selector, expected in [
+            (True, ".atlas-connector-approve", "Approved"),
+            (False, ".atlas-connector-deny", "Denied"),
+        ]:
+            with self.subTest(allow=allow):
+                self.page.evaluate("() => localStorage.setItem('locale', 'en')")
+                self.send(
+                    {
+                        "approval_id": f"approval-{allow}",
+                        "conversation_id": "conversation-1",
+                        "state": "approval_required",
+                    }
+                )
+                self.page.click(selector)
+                self.page.wait_for_timeout(20)
+                self.assertEqual(
+                    self.page.locator(".atlas-connector-result").inner_text(),
+                    expected,
+                )
+                self.assertEqual(self.errors, [])
 
 
 if __name__ == "__main__":

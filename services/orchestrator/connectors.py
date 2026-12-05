@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import os
+import time
 from typing import Any
 from uuid import UUID
 
@@ -40,6 +41,7 @@ BROWSER_OPERATIONS = frozenset(
         "discover",
         "call",
         "approve",
+        "approval-status",
     }
 )
 
@@ -225,6 +227,8 @@ class Selection:
         self.base: list[dict[str, Any]] = []
         self.model: Any = None
         self.approvals: list[dict[str, Any]] = []
+        # The Work turn's monotonic deadline: an approval wait never outlives the turn.
+        self.turn_deadline: float | None = None
         for group in groups:
             key = "connector_" + group["id"].replace("-", "")
             self.labels[key] = dict(name=group["name"], tools={})
@@ -331,30 +335,57 @@ class Selection:
             return dict(error="connector_tool_not_selected")
         connector, tool = self.targets[call.name]
         try:
-            async with asyncio.timeout(timeout):
-                result = await self.client.call(
-                    "call",
-                    dict(
-                        connector_id=connector,
-                        tool=tool,
-                        arguments=json.loads(call.arguments),
-                        conversation_id=self.client.conversation,
-                    ),
-                )
-                if result.get("state") == "approval_required":
-                    self.approvals.append(result)
-                    from services.orchestrator.stream_client import sink_context
-
-                    sink = sink_context.get()
-                    if sink is not None:
-                        await sink(
-                            dict(
-                                phase="connector_approval",
-                                approval=result,
-                                org_id=self.client.org,
-                            )
-                        )
+            result = await self.client.call(
+                "call",
+                dict(
+                    connector_id=connector,
+                    tool=tool,
+                    arguments=json.loads(call.arguments),
+                    conversation_id=self.client.conversation,
+                ),
+            )
+            if result.get("state") != "approval_required":
                 return result
+            self.approvals.append(result)
+            from services.orchestrator.stream_client import sink_context
+
+            sink = sink_context.get()
+            if sink is not None:
+                await sink(
+                    dict(
+                        phase="connector_approval",
+                        approval=result,
+                        org_id=self.client.org,
+                    )
+                )
+                await sink(dict(work_step=dict(phase="waiting_for_approval")))
+            wait = min(
+                float(os.environ.get("ATLAS_CONNECTOR_APPROVAL_WAIT_S", "120")),
+                timeout,
+            )
+            turn_deadline = self.turn_deadline
+            if turn_deadline is not None:
+                wait = min(wait, max(0.0, turn_deadline - time.monotonic()))
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + wait
+            while True:
+                if loop.time() >= deadline:
+                    return dict(state="approval_timeout")
+                await asyncio.sleep(min(1, deadline - loop.time()))
+                try:
+                    status = await self.client.call(
+                        "approval-status",
+                        dict(
+                            approval_id=result["approval_id"],
+                            conversation_id=result.get("conversation_id"),
+                        ),
+                    )
+                except ProjectError as exc:
+                    if exc.body["error"] == "connector_approval_expired":
+                        return dict(state="approval_timeout")
+                    raise
+                if status.get("state") != "pending":
+                    return status
         except ProjectError as exc:
             return dict(error=exc.body["error"], message=exc.body["message"])
 

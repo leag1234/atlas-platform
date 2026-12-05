@@ -59,6 +59,7 @@ class Service:
         identifier: str,
         require_allow: bool = True,
         owner: str = "",
+        project: bool = True,
     ) -> Connector:
         UUID(identifier)
         value = self.store.get(self.org, "connector", owner or self.member, identifier)
@@ -70,17 +71,17 @@ class Service:
         connector = Connector.model_validate(value)
         if require_allow:
             rule = self.store.get(self.org, "rule", self.member, identifier)
-            project = None
-            if self.scope.project is not None:
+            project_grant = None
+            if project and self.scope.project is not None:
                 grant = self.store.get(
                     self.org, "project", self.scope.project_id, "connectors"
                 )
-                project = grant["connectors"] if grant else []
+                project_grant = grant["connectors"] if grant else []
             if not allowed(
                 self.scope.policy["connector_allowlist"],
                 identifier,
                 rule["rule"] if rule else None,
-                project=project,
+                project=project_grant,
                 personal=personal,
             ):
                 raise ProjectError(403, "connector_policy_denied")
@@ -162,7 +163,9 @@ class Service:
     async def call(
         self, action: Action, approved: dict[str, Any] | None = None
     ) -> dict[str, Any]:
-        shared = self.conversation(action.conversation_id)
+        shared = (
+            False if approved is not None else self.conversation(action.conversation_id)
+        )
         connector = self.connector(action.connector_id)
         tools = await self.discover(connector)
         tool = next((tool for tool in tools if tool["name"] == action.tool), None)
@@ -207,6 +210,7 @@ class Service:
                 dict(
                     action=action.model_dump(),
                     project=self.scope.identity.project,
+                    conversation_id=action.conversation_id,
                     digest=digest,
                     expires=time.time() + 300,
                 ),
@@ -215,6 +219,7 @@ class Service:
             return dict(
                 state="approval_required",
                 approval_id=identifier,
+                conversation_id=action.conversation_id,
                 connector=connector.name,
                 action=action.tool,
                 visibility_warning="The result will be visible to every member of this project."
@@ -273,7 +278,8 @@ class Service:
             "oauth-start": {"connector_id"},
             "oauth-finish": {"connector_id", "state", "code"},
             "call": set(Action.model_fields),
-            "approve": {"approval_id", "allow"},
+            "approve": {"approval_id", "conversation_id", "allow"},
+            "approval-status": {"approval_id", "conversation_id"},
         }
         if operation not in fields or set(data) - fields[operation]:
             raise ValueError("connector_operation_invalid")
@@ -384,18 +390,22 @@ class Service:
         if operation == "approve":
             if type(data.get("allow")) is not bool:
                 raise ValueError("connector_decision_required")
-            pending = self.store.get(
-                self.org, "approval", self.member, str(data["approval_id"]), take=True
-            )
+            identifier = str(data["approval_id"])
+            pending = self.store.get(self.org, "approval", self.member, identifier)
             if (
                 pending is None
                 or pending["expires"] < time.time()
-                or pending["project"] != self.scope.identity.project
+                or pending.get("decision") is not None
+                or pending.get("claimed") is True
+                or pending.get("conversation_id") != data.get("conversation_id")
             ):
                 raise ProjectError(409, "connector_approval_expired")
             action = Action.model_validate(pending["action"])
-            self.conversation(action.conversation_id)
-            self.connector(action.connector_id)
+            if data["allow"]:
+                self.connector(
+                    action.connector_id,
+                    project=pending.get("project") is None,
+                )
             self.record(
                 "approval_decided",
                 action,
@@ -403,11 +413,77 @@ class Service:
                 str(data["approval_id"]),
             )
             if not data["allow"]:
+                pending["decision"] = "denied"
+                self.store.put(
+                    self.org,
+                    "approval",
+                    self.member,
+                    identifier,
+                    pending,
+                )
                 return dict(
                     state="denied",
                     message="The connector was not run; no result is available.",
                 )
-            return await self.call(Action.model_validate(pending["action"]), pending)
+            pending["claimed"] = True
+            self.store.put(
+                self.org,
+                "approval",
+                self.member,
+                identifier,
+                pending,
+            )
+            try:
+                result = await self.call(action, pending)
+            except BaseException:
+                pending["decision"] = "approved"
+                pending["result"] = dict(error="connector_unavailable")
+                self.store.put(
+                    self.org,
+                    "approval",
+                    self.member,
+                    identifier,
+                    pending,
+                )
+                raise
+            pending["decision"] = "approved"
+            pending["result"] = result
+            self.store.put(
+                self.org,
+                "approval",
+                self.member,
+                identifier,
+                pending,
+            )
+            return dict(state="approved")
+        if operation == "approval-status":
+            pending = self.store.get(
+                self.org, "approval", self.member, str(data["approval_id"])
+            )
+            if (
+                pending is None
+                or pending["expires"] < time.time()
+                or pending.get("conversation_id") != data.get("conversation_id")
+            ):
+                raise ProjectError(409, "connector_approval_expired")
+            if pending.get("decision") is not None:
+                pending = self.store.get(
+                    self.org,
+                    "approval",
+                    self.member,
+                    str(data["approval_id"]),
+                    take=True,
+                )
+                if pending is None:
+                    raise ProjectError(409, "connector_approval_expired")
+                if pending["decision"] == "denied":
+                    return dict(
+                        state="denied",
+                        message="The connector was not run; no result is available.",
+                    )
+                delivered: dict[str, Any] = pending["result"]
+                return delivered
+            return dict(state="pending")
         if operation == "call":
             return await self.call(Action.model_validate(data))
         connector = self.connector(str(data["connector_id"]), operation != "disconnect")

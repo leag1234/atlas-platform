@@ -614,11 +614,11 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
 (() => {
   "use strict";
   const WORDS = {
-    en: { title: "Connector approval", approve: "Approve", deny: "Deny", sent: "Decision sent.", failed: "The decision could not be sent." },
-    fr: { title: "Approbation du connecteur", approve: "Approuver", deny: "Refuser", sent: "Décision envoyée.", failed: "La décision n’a pas pu être envoyée." },
-    de: { title: "Freigabe des Connectors", approve: "Freigeben", deny: "Ablehnen", sent: "Entscheidung gesendet.", failed: "Die Entscheidung konnte nicht gesendet werden." },
-    es: { title: "Aprobación del conector", approve: "Aprobar", deny: "Rechazar", sent: "Decisión enviada.", failed: "No se pudo enviar la decisión." },
-    it: { title: "Approvazione del connettore", approve: "Approva", deny: "Rifiuta", sent: "Decisione inviata.", failed: "Non è stato possibile inviare la decisione." }
+    en: { title: "Connector approval", approve: "Approve", deny: "Deny", approved: "Approved", denied: "Denied", failed: "The decision could not be sent." },
+    fr: { title: "Approbation du connecteur", approve: "Approuver", deny: "Refuser", approved: "Approuvé", denied: "Refusé", failed: "La décision n’a pas pu être envoyée." },
+    de: { title: "Freigabe des Connectors", approve: "Freigeben", deny: "Ablehnen", approved: "Freigegeben", denied: "Abgelehnt", failed: "Die Entscheidung konnte nicht gesendet werden." },
+    es: { title: "Aprobación del conector", approve: "Aprobar", deny: "Rechazar", approved: "Aprobado", denied: "Rechazado", failed: "No se pudo enviar la decisión." },
+    it: { title: "Approvazione del connettore", approve: "Approva", deny: "Rifiuta", approved: "Approvato", denied: "Rifiutato", failed: "Non è stato possibile inviare la decisione." }
   };
   const language = () => {
     let stored = "";
@@ -638,11 +638,12 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     card.dataset.decided = "true";
     fetch(card.dataset.approveUrl, {
       method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ approval_id: approval.approval_id, allow })
+      body: JSON.stringify({ approval_id: approval.approval_id, conversation_id: approval.conversation_id, allow })
     }).then(reply => {
       // A refused decision (expired, wrong scope) is not "sent": fetch resolves on any status.
       if (!reply.ok) throw new Error(String(reply.status));
-      card.dataset.state = "sent"; card.append(node("p", "atlas-connector-result", words.sent));
+      card.dataset.state = allow ? "approved" : "denied";
+      card.append(node("p", "atlas-connector-result", allow ? words.approved : words.denied));
     })
       .catch(() => { card.dataset.state = "failed"; card.append(node("p", "atlas-connector-result", words.failed)); });
   };
@@ -661,6 +662,8 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
       target.prepend(card);
     }
     card.replaceChildren();
+    // A new approval in the same answer gets live buttons again.
+    delete card.dataset.decided;
     const words = language();
     card.dataset.approveUrl = "/api/atlas/mcp/" + encodeURIComponent(atlas.org_id || payload.org_id || "") + "/approve";
     card.dataset.state = "pending";
