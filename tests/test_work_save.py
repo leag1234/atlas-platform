@@ -10,6 +10,8 @@ import unittest
 from typing import Any
 from unittest import mock
 
+from PIL import Image
+
 from services.orchestrator import terminal_client, work_save
 from services.orchestrator.code_tools import wait_for_approval
 from services.orchestrator.work_save import (
@@ -236,6 +238,13 @@ class ParsePatchTests(unittest.TestCase):
         self.assertIsNone(skip_reason("x/Makefile", b"all:"))
 
 
+def image_bytes(format: str, color: tuple[int, int, int]) -> bytes:
+    buffer = io.BytesIO()
+    with Image.new("RGB", (3, 2), color) as image:
+        image.save(buffer, format=format)
+    return buffer.getvalue()
+
+
 class SaveNewFilesTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         FakePublisher.instances = []
@@ -271,9 +280,65 @@ class SaveNewFilesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([s["path"] for s in report["saved"]], ["new.py", "Dockerfile"])
         skipped = {s["path"]: s["reason"] for s in report["skipped"]}
         self.assertEqual(skipped.get("folder-a/node_modules/x/index.js"), "cache")
-        self.assertEqual(skipped.get("folder-a/image.png"), "type")
+        self.assertEqual(skipped.get("folder-a/image.png"), "invalid_image")
         self.assertEqual(report["modified"], ["folder-a/old.py"])
         self.assertEqual(report["not_saved"], [])
+
+    async def test_publishes_computed_images_in_varied_formats(self) -> None:
+        cases = [
+            ("folder-a/temperature.png", image_bytes("PNG", (10, 40, 90))),
+            ("folder-a/ventilation.jpg", image_bytes("JPEG", (200, 120, 40))),
+            ("folder-a/flux.webp", image_bytes("WEBP", (30, 180, 120))),
+            ("folder-a/animation.gif", image_bytes("GIF", (90, 20, 160))),
+        ]
+        patch = "".join(
+            f"diff --git a/{path} b/{path}\nnew file mode 100644\n"
+            "--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+binary\n"
+            for path, _ in cases
+        )
+        workspace = FakeWorkspace(patch, dict(cases))
+        with mock.patch.object(terminal_client, "ProjectPublisher", FakePublisher):
+            report = await save_new_files(self.execution, workspace, self.tools, [])
+        publisher = FakePublisher.instances[0]
+        self.assertEqual(
+            [call["name"] for call in publisher.calls],
+            [path.rsplit("/", 1)[1] for path, _ in cases],
+        )
+        for call, (_, content) in zip(publisher.calls, cases, strict=True):
+            self.assertEqual(call["content"], content)
+        self.assertEqual(len(self.tools.deliverables), len(cases))
+        self.assertTrue(
+            all(
+                str(item.get("relative_path", "")).endswith(
+                    (".png", ".jpg", ".webp", ".gif")
+                )
+                for item in self.tools.deliverables
+            )
+        )
+        self.assertEqual(
+            [item["path"] for item in report["saved"]],
+            [path.rsplit("/", 1)[1] for path, _ in cases],
+        )
+
+    async def test_malformed_image_binaries_are_not_published(self) -> None:
+        cases = [
+            ("folder-a/temperature.png", b"not a picture"),
+            ("folder-a/ventilation.jpg", b"\xff\xd8\xff\xe0broken"),
+        ]
+        patch = "".join(
+            f"diff --git a/{path} b/{path}\nnew file mode 100644\n"
+            "--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+binary\n"
+            for path, _ in cases
+        )
+        workspace = FakeWorkspace(patch, dict(cases))
+        with mock.patch.object(terminal_client, "ProjectPublisher", FakePublisher):
+            report = await save_new_files(self.execution, workspace, self.tools, [])
+        self.assertEqual(report["saved"], [])
+        self.assertEqual(self.tools.deliverables, [])
+        self.assertEqual(
+            report["skipped"],
+            [{"path": path, "reason": "invalid_image"} for path, _ in cases],
+        )
 
     async def test_a_nested_repository_is_saved_as_its_files(self) -> None:
         # "Commit it in a local git repository": the workspace diff shows the

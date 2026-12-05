@@ -20,6 +20,7 @@ from uuid import uuid4
 
 import psycopg
 from psycopg.types.json import Jsonb
+from PIL import Image
 
 from packages.doc_render import render, verify
 from packages.doc_render.schema import Content, Section
@@ -995,6 +996,47 @@ class ProjectDeliverableTests(ProjectWorkTests):
                 ).json()["items"]
             ),
             4,
+        )
+
+    def test_computed_images_publish_with_verified_inline_previews(self) -> None:
+        self.publication_setup()
+        self.assertEqual(self.acquire().status_code, 200)
+        samples = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+        }
+        for revision, (suffix, mime) in enumerate(samples.items()):
+            with self.subTest(format=suffix):
+                buffer = io.BytesIO()
+                with Image.new("RGB", (3, 2), (20, 90, 160)) as image:
+                    image.save(buffer, format=mime.rsplit("/", 1)[1].upper())
+                raw = buffer.getvalue()
+                reply = self.publish(self.metadata(raw, suffix, revision), raw, raw)
+                self.assertEqual(reply.status_code, 201, reply.text)
+                value = reply.json()
+                self.validator.validate(
+                    value, self.contract["components"]["schemas"]["Deliverable"]
+                )
+                self.assertEqual(value["mime"], mime)
+                download = self.request("GET", value["download_route"], "viewer")
+                self.assertEqual(download.status_code, 200)
+                self.assertEqual(download.content, raw)
+                self.assertEqual(download.headers["content-type"], mime)
+                preview = self.request(
+                    "GET",
+                    value["download_route"].removesuffix("download") + "preview",
+                    "viewer",
+                )
+                self.assertEqual(preview.status_code, 200)
+                self.assertEqual(preview.content, raw)
+                self.assertEqual(preview.headers["content-type"], mime)
+        refused = b"not a picture"
+        self.error(
+            self.publish(self.metadata(refused, ".png", 4), refused, refused),
+            422,
+            "invalid_request",
         )
 
     def test_work_tools_publish_text_formats_with_source_coverage(self) -> None:
