@@ -101,12 +101,14 @@ class ProjectDocumentToolsTests(unittest.TestCase):
         outside = self.root.parent / "outside.bin"
         outside.write_bytes(b"secret")
         self.addCleanup(outside.unlink)
-        with self.assertRaisesRegex(ValueError, "path_leaves_workspace"):
+        with self.assertRaisesRegex(
+            ValueError, "path_must_be_relative_and_inside_workspace"
+        ):
             code_worker.perform(
                 self.root, "read_file_bytes", {"path": "../outside.bin"}
             )
 
-        linked = self.root.parent / "linked.xlsx"
+        linked = self.root / "linked.xlsx"
         linked.symlink_to(self.root / "made.xlsx")
         self.addCleanup(linked.unlink)
         with self.assertRaisesRegex(ValueError, "symlinks_are_not_supported"):

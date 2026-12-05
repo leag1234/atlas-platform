@@ -610,6 +610,7 @@ async def publish(
     from services.orchestrator.presentation_delivery import build_project_document
     from services.orchestrator.terminal_client import ProjectPublisher
     from services.orchestrator.file_results import project_deliverable_links
+    from services.retrieval.project_files import reopen_artifact
     from services.retrieval.project_identity import ProjectError
 
     began = time.monotonic()
@@ -640,10 +641,14 @@ async def publish(
             f"path ending in {wanted} (not {path.suffix})."
         )
 
-    structured = args.get("content") is not None
+    structured_content = args.get("content")
+    structured = isinstance(structured_content, dict)
+    parsed_content: Content | None = (
+        Content.model_validate(structured_content) if structured else None
+    )
     calculated = (
         # Against the request, before anything is fetched or rendered.
-        calculation_check(tools, Content.model_validate(args["content"]))
+        calculation_check(tools, Content.model_validate(structured_content))
         if structured and path.suffix == ".xlsx"
         else ""
     )
@@ -707,35 +712,17 @@ async def publish(
         raw = base64.b64decode(read["content"], validate=True)
         if not 0 < len(raw) <= 16 * 1024 * 1024:
             raise ValueError("file_size_limit")
-        preview = await tools.workspace.invoke(
-            "read_document",
-            {
-                "file_id": str(uuid4()),
-                "version": str(uuid4()),
-                "content": base64.b64encode(raw).decode(),
-                "extension": path.suffix,
-            },
-            remaining(),
-        )
-        await execution.check()
-        if preview.get("error"):
-            raise ValueError(str(preview["error"]))
-        if not preview["coverage"]["complete"]:
-            raise ValueError("Document preview is incomplete")
-        text = "\n".join(
-            segment["text"]
-            for segment in preview["segments"]
-            if segment["text"].strip()
-        ).encode()
+        text = reopen_artifact(raw, path.suffix)
         from services.orchestrator.terminal_client import VerifiedDocument
 
         document = VerifiedDocument(raw, text, hashlib.sha256(raw).hexdigest())
         content = None
     else:
+        assert parsed_content is not None
         content = asked_title_set(
             tools,
             path,
-            kept_title(tools, path, Content.model_validate(args["content"])),
+            kept_title(tools, path, parsed_content),
         )
         if append_sources:
             content = include_sources(

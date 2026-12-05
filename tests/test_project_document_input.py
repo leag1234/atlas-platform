@@ -2,6 +2,8 @@
 
 import json
 import unittest
+
+from packages.doc_render.schema import Content
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -19,6 +21,14 @@ STRICT = dict(
 MARKDOWN = "# Orion\n\n## Delivery\n59 sites\n\n- Due in December\n\n| Region | Sites |\n| --- | --- |\n| North | 42 |\n| South | 17 |"
 
 
+def content_of(args: object) -> Content:
+    """The parsed content of publish arguments that carry structured content."""
+    content = getattr(args, "content", None) if isinstance(args, Publish) else None
+    assert content is not None
+    assert isinstance(content, Content)
+    return content
+
+
 class DocumentInputTests(unittest.IsolatedAsyncioTestCase):
     def test_each_format_maps_to_strict_content(self) -> None:
         for suffix in ("docx", "pdf", "xlsx"):
@@ -26,11 +36,13 @@ class DocumentInputTests(unittest.IsolatedAsyncioTestCase):
                 args = Publish.model_validate(
                     normalize(dict(path="memo." + suffix, content=MARKDOWN, sources=[]))
                 )
-                self.assertEqual(args.content.title, "Orion")
-                self.assertEqual(args.content.sections[0].paragraphs, ("59 sites",))
-                self.assertEqual(args.content.sections[0].bullets, ("Due in December",))
+                self.assertEqual(content_of(args).title, "Orion")
+                self.assertEqual(content_of(args).sections[0].paragraphs, ("59 sites",))
                 self.assertEqual(
-                    args.content.sections[0].tables[0].rows[1], ("South", "17")
+                    content_of(args).sections[0].bullets, ("Due in December",)
+                )
+                self.assertEqual(
+                    content_of(args).sections[0].tables[0].rows[1], ("South", "17")
                 )
         args = Publish.model_validate(
             normalize(
@@ -42,8 +54,8 @@ class DocumentInputTests(unittest.IsolatedAsyncioTestCase):
                 )
             )
         )
-        self.assertEqual(args.content.sections[0].heading, "Delivery")
-        self.assertEqual(args.content.sections[0].bullets, ("59 sites",))
+        self.assertEqual(content_of(args).sections[0].heading, "Delivery")
+        self.assertEqual(content_of(args).sections[0].bullets, ("59 sites",))
 
     def test_all_formats_render_and_reopen_without_relaxing_source_validation(
         self,
@@ -56,9 +68,10 @@ class DocumentInputTests(unittest.IsolatedAsyncioTestCase):
                 fields = dict(
                     title="Orion", slides=[dict(title="Delivery", bullets=["59 sites"])]
                 )
-            content = Publish.model_validate(
+            args = Publish.model_validate(
                 normalize(dict(path="memo" + suffix, sources=[], **fields))
-            ).content
+            )
+            content = content_of(args)
             with self.subTest(suffix=suffix):
                 document = build_project_document(
                     content, suffix, ["59 sites"], max_bytes=16777216, timeout=30
@@ -85,7 +98,9 @@ class DocumentInputTests(unittest.IsolatedAsyncioTestCase):
                             dict(path="memo." + suffix, content=content, sources=[])
                         )
                     )
-                    self.assertEqual(args.content.sections[0].paragraphs, ("59 sites",))
+                    self.assertEqual(
+                        content_of(args).sections[0].paragraphs, ("59 sites",)
+                    )
 
     def test_rejects_empty_malformed_extra_fields_and_invalid_structures(self) -> None:
         for suffix in ("docx", "pdf", "xlsx", "pptx"):

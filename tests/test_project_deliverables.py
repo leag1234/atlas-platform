@@ -1159,6 +1159,7 @@ class ProjectDeliverableTests(ProjectWorkTests):
             book = Workbook()
             sheet = book.active
             assert sheet is not None
+            sheet.title = "Data"
             sheet["A1"] = "Month"
             sheet["B1"] = "Value"
             for row, value in enumerate((12, 18, 15), start=2):
@@ -1171,7 +1172,7 @@ class ProjectDeliverableTests(ProjectWorkTests):
                 Reference(sheet, min_col=2, min_row=1, max_row=4), titles_from_data=True
             )
             chart.set_categories(Reference(sheet, min_col=1, min_row=2, max_row=4))
-            sheet.add_chart(chart, "D2")
+            sheet.add_chart(chart, "D2")  # type: ignore[call-arg]
             output = io.BytesIO()
             book.save(output)
             return output.getvalue()
@@ -1190,6 +1191,9 @@ class ProjectDeliverableTests(ProjectWorkTests):
         def deck_bytes() -> bytes:
             deck = Presentation()
             slide = deck.slides.add_slide(deck.slide_layouts[6])
+            slide.shapes.add_textbox(
+                Inches(1), Inches(0.25), Inches(4), Inches(0.4)
+            ).text = "Field survey"
             picture = io.BytesIO()
             Image.new("RGB", (5, 4), "#532").save(picture, format="PNG")
             picture.seek(0)

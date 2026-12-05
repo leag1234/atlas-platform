@@ -36,7 +36,7 @@ def target(root: Path, name: str, *, archive_path: bool = False) -> Path:
     result = root / name
     if not result.resolve().is_relative_to(root.resolve()):
         raise ValueError("path_leaves_workspace")
-    if any(p.is_symlink() for p in [result, *result.parents] if p != root.parent):
+    if any(p.is_symlink() for p in [result, *result.parents] if p != root):
         raise ValueError("symlinks_are_not_supported")
     return result
 
