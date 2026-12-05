@@ -30,12 +30,23 @@ PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 
 
 def frame(approval: dict[str, Any]) -> str:
+    # The shape Open WebUI 0.13.3 sends (captured on staging 2026-12-05): the
+    # stream chunk itself, with the Atlas fields in its data.
     payload = {
+        "chat_id": "c1",
         "message_id": "m1",
-        "org_id": "org-1",
         "data": {
-            "type": "status",
-            "atlas": {"phase": "connector_approval", "approval": approval},
+            "type": "chat:completion",
+            "data": {
+                "object": "chat.completion.chunk",
+                "choices": [{"index": 0, "delta": {}, "finish_reason": None}],
+                "atlas": {
+                    "phase": "connector_approval",
+                    "approval": approval,
+                    "org_id": "org-1",
+                },
+                "event": {"type": "status", "data": {"description": "Working…"}},
+            },
         },
     }
     return "42" + json.dumps(["events", payload])

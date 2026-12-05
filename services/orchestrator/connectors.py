@@ -347,7 +347,13 @@ class Selection:
 
                     sink = sink_context.get()
                     if sink is not None:
-                        await sink(dict(phase="connector_approval", approval=result))
+                        await sink(
+                            dict(
+                                phase="connector_approval",
+                                approval=result,
+                                org_id=self.client.org,
+                            )
+                        )
                 return result
         except ProjectError as exc:
             return dict(error=exc.body["error"], message=exc.body["message"])
