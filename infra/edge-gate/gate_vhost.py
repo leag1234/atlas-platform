@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""gate_vhost.py SRC DST PORT PREFIX: rewrite an Atlas nginx vhost so its HTTP Basic door goes
+through edge_gate.py (auth_request) instead of auth_basic. PREFIX is the map name prefix
+("atlas_staging" or "atlas"). Prints the number of each substitution; refuses partial matches."""
+
+import re
+import sys
+
+src, dst, port, prefix = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+text = open(src).read()
+counts = {}
+
+
+def sub(name, pattern, repl, text, expected=None, flags=0):
+    new, n = re.subn(pattern, repl, text, flags=flags)
+    counts[name] = n
+    if expected is not None and n != expected:
+        raise SystemExit(f"{name}: {n} matches, expected {expected}")
+    return new
+
+
+gate = f"""    # Front door: edge_gate.py checks the HTTP Basic credentials against the htpasswd file or a
+    # signed cookie it issues, so a browser that omits Basic credentials on fetch() (Chrome)
+    # still reaches the interface (2026-12-05). The verified member is $atlas_gate_user.
+    auth_request /_atlas_gate;
+    auth_request_set $atlas_gate_user $upstream_http_x_atlas_gate_user;
+    auth_request_set $atlas_gate_cookie $upstream_http_x_atlas_gate_cookie;
+    add_header Set-Cookie $atlas_gate_cookie always;
+
+    location = /_atlas_gate {{
+        internal;
+        auth_request off;
+        proxy_pass http://127.0.0.1:{port}/check;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header Cookie $http_cookie;
+    }}
+
+    location = /_atlas_gate_api {{
+        internal;
+        auth_request off;
+        proxy_pass http://127.0.0.1:{port}/api-key;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header Cookie $http_cookie;
+    }}
+"""
+text = sub(
+    "server auth_basic",
+    r'    auth_basic "[^"]+";\n    auth_basic_user_file [^;]+;\n',
+    gate,
+    text,
+    1,
+)
+text = sub(
+    "auth_basic off", r"(\n(\s+)auth_basic off;)", r"\1\n\2auth_request off;", text
+)
+text = sub(
+    "key realm",
+    rf"auth_basic \${prefix}_key_realm;",
+    "auth_request /_atlas_gate_api;",
+    text,
+    1,
+)
+text = sub(
+    "member header",
+    r'"\$remote_user@atlas\.indidea\.org"',
+    '"$atlas_gate_user@atlas.indidea.org"',
+    text,
+)
+text = sub(
+    "role map",
+    rf"map \$remote_user \${prefix}(_staging)?_role",
+    lambda m: m.group(0).replace("$remote_user", "$atlas_gate_user"),
+    text,
+)
+text = sub(
+    "welcome map",
+    rf'map "\$request_uri:\$http_authorization" \${prefix}_welcome \{{\n    "/:" 1;',
+    f'map "$request_uri:$http_authorization:$cookie_atlas_gate" ${prefix}_welcome {{\n    "/::" 1;',
+    text,
+)
+if "$remote_user" in re.sub(r"log_format[^;]+;", "", text):
+    left = [line.strip() for line in text.splitlines() if "$remote_user" in line]
+    raise SystemExit(f"$remote_user still used: {left}")
+open(dst, "w").write(text)
+print(counts)

@@ -1,0 +1,20 @@
+# Front-door gate (nginx auth_request)
+
+Why: Chrome sends HTTP Basic credentials with page navigations but not with every fetch()
+the page makes; the interface's own calls got 401 and a Chrome member never got signed in
+(2026-12-05). Firefox sends them every time.
+
+- `edge_gate.py`: answers nginx `auth_request`. Allows a valid `atlas_gate` cookie (HMAC-SHA256,
+  14 days, revoked when the login leaves the htpasswd file) or HTTP Basic credentials checked
+  against the htpasswd file (passlib, bcrypt or apr1, cached 10 minutes); on Basic success it
+  returns the cookie for nginx to set. `/api-key` lets `Bearer` requests through (the key edge
+  behind nginx checks the key). Never logs a credential or a cookie.
+- `gate_vhost.py SRC DST PORT PREFIX`: rewrites an Atlas vhost from `auth_basic` to the gate
+  (server-level `auth_request`, `auth_request off` where `auth_basic off` was, the API-key
+  location on `/_atlas_gate_api`, member headers and role map on `$atlas_gate_user`, never the
+  unverified `$remote_user`, welcome map aware of the cookie).
+- `atlas-edge-gate.service.example`: one unit per instance (port, htpasswd, secret file, realm),
+  run as www-data.
+
+Deploy: secret file (`openssl rand -hex 32`, owner www-data, mode 600), unit, `gate_vhost.py`,
+`nginx -t`, reload (no restart, no interruption). Rollback: restore the vhost backup and reload.

@@ -1,0 +1,13 @@
+[Unit]
+Description=Atlas front-door gate for one instance (nginx auth_request, infra/edge-gate/edge_gate.py)
+After=network.target
+
+[Service]
+User=www-data
+Group=www-data
+ExecStart=/usr/bin/python3 /opt/atlas-src/tools/edge_gate.py --htpasswd /etc/nginx/atlas.htpasswd --secret-file /etc/nginx/atlas-gate-production.secret --port 8991 --realm "Atlas"
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
