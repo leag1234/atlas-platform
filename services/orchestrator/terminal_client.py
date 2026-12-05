@@ -533,8 +533,14 @@ class ProjectPublisher:
             filename="artifact",
             content_type="application/octet-stream",
         )
+        from services.orchestrator.work_save import IMAGE_MIMES
+
+        preview_mime = IMAGE_MIMES.get(PurePosixPath(name).suffix.lower(), "text/plain")
         form.add_field(
-            "preview", document.preview, filename="preview", content_type="text/plain"
+            "preview",
+            document.preview,
+            filename="preview",
+            content_type=preview_mime,
         )
         try:
             async with aiohttp.ClientSession(

@@ -25,6 +25,14 @@ from uuid import uuid4
 
 from packages.text_deliverables import CODE_BASENAMES, CODE_MIMES, TEXT_CHARACTER_LIMIT
 
+IMAGE_MIMES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
+
 MAX_SAVED_FILES = 50
 # The largest page of the project listing, and the pages read at most (a
 # bound far above any project the policy quotas allow).
@@ -120,6 +128,20 @@ def allowed_type(path: str) -> bool:
     return PurePosixPath(path).suffix.lower() in CODE_MIMES
 
 
+def valid_image(path: str, content: bytes) -> bool:
+    suffix = PurePosixPath(path).suffix.lower()
+    if suffix not in IMAGE_MIMES:
+        return False
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(content)) as image:
+            image.verify()
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def skip_reason(path: str, content: bytes) -> str | None:
     """Why a new file is not saved, or None when it is publishable."""
     parts = PurePosixPath(path).parts
@@ -128,6 +150,8 @@ def skip_reason(path: str, content: bytes) -> str | None:
     if PurePosixPath(path).suffix.lower() in SKIP_SUFFIXES:
         return "cache"
     if not allowed_type(path):
+        if valid_image(path, content):
+            return None
         return "type"
     try:
         text = content.decode("utf-8")
@@ -480,14 +504,14 @@ async def _export_and_save_new_files(
             # already a project file: saving it is an overwrite, with approval.
             report["modified"].append(path)
             continue
-        if path in binary:
-            report["skipped"].append({"path": path, "reason": "binary"})
-            continue
         content = contents.get(path)
         if content is None:
             report["skipped"].append({"path": path, "reason": "missing"})
             continue
         reason = skip_reason(relative, content)
+        if reason == "type" and PurePosixPath(relative).suffix.lower() in IMAGE_MIMES:
+            report["skipped"].append({"path": path, "reason": "invalid_image"})
+            continue
         if reason is not None:
             report["skipped"].append({"path": path, "reason": reason})
             continue
