@@ -639,12 +639,20 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     fetch(card.dataset.approveUrl, {
       method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ approval_id: approval.approval_id, allow })
-    }).then(() => { card.dataset.state = "sent"; card.append(node("p", "atlas-connector-result", words.sent)); })
+    }).then(reply => {
+      // A refused decision (expired, wrong scope) is not "sent": fetch resolves on any status.
+      if (!reply.ok) throw new Error(String(reply.status));
+      card.dataset.state = "sent"; card.append(node("p", "atlas-connector-result", words.sent));
+    })
       .catch(() => { card.dataset.state = "failed"; card.append(node("p", "atlas-connector-result", words.failed)); });
   };
+  // Open WebUI 0.13 forwards the stream chunk itself (type "chat:completion", the
+  // Atlas fields in its data); a status event carries them beside its type.
+  const atlasOf = payload => payload?.data?.type === "chat:completion" ? payload.data.data?.atlas : payload?.data?.type === "status" ? payload.data.atlas : undefined;
   const draw = payload => {
-    const approval = payload?.data?.atlas?.approval;
-    if (payload?.data?.type !== "status" || payload?.data?.atlas?.phase !== "connector_approval" || approval?.state !== "approval_required") return;
+    const atlas = atlasOf(payload);
+    const approval = atlas?.approval;
+    if (atlas?.phase !== "connector_approval" || approval?.state !== "approval_required") return;
     const target = host(payload);
     if (!target || !approval.approval_id) return;
     let card = target.querySelector(".atlas-connector-approval");
@@ -654,7 +662,7 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     }
     card.replaceChildren();
     const words = language();
-    card.dataset.approveUrl = "/api/atlas/mcp/" + encodeURIComponent(payload.org_id || "") + "/approve";
+    card.dataset.approveUrl = "/api/atlas/mcp/" + encodeURIComponent(atlas.org_id || payload.org_id || "") + "/approve";
     card.dataset.state = "pending";
     card.append(node("p", "atlas-connector-title", words.title));
     card.append(node("p", "atlas-connector-action", String(approval.action || "")));

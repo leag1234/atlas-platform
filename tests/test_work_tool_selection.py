@@ -295,3 +295,30 @@ class CodeSignalTests(unittest.TestCase):
         self.assertEqual(
             select_group("make a presentation about python", [], False), "presentations"
         )
+
+
+class RemoteGroupTests(unittest.TestCase):
+    """Staging 2026-12-05: with the relay on, the remote group lost the connector
+    tools, and with them it exceeded the gateway's 16 declarations."""
+
+    def test_relay_and_connectors_both_join_the_remote_group(self) -> None:
+        import os
+
+        with (
+            patch.dict(os.environ, {"ATLAS_MCP_CONNECTORS": "1"}),
+            patch(
+                "services.orchestrator.work_machine_tools.relay_enabled",
+                return_value=True,
+            ),
+        ):
+            selection = WorkToolSelection("remote")
+        self.assertIn("machine_connect", selection.groups["remote"])
+        self.assertIn("connector_add", selection.groups["connectors"])
+        switch = selection.catalog["switch_tool_group"]["function"]
+        assert isinstance(switch, dict)
+        self.assertIn("MCP servers", switch["description"])
+        self.assertIn("connectors", switch["parameters"]["properties"]["group"]["enum"])
+        # Every group still fits the gateway's 16 declarations.
+        for group in selection.groups:
+            selection.group = group
+            self.assertLessEqual(len(selection.names), 16, group)

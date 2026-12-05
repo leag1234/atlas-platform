@@ -759,6 +759,19 @@ class WorkTools(CodeTools):
             return result
         if self.connectors is not None and call.name in self.connectors.targets:
             return dict(await self.connectors.execute(call, timeout))
+        from services.orchestrator import connector_tools
+
+        if call.name in connector_tools.NAMES:
+            # The user's own MCP servers, set up from the Work turn (connectors group).
+            result = await connector_tools.execute(self, call.name, call.arguments)
+            await self.emit(
+                "tool",
+                tool=call.name,
+                label=call.name,
+                status="failed" if result.get("error") else "completed",
+                output=result,
+            )
+            return result
         if self.skills is not None:
             if not await self.skills.authorized():
                 return {"error": "skill_authority_revoked"}

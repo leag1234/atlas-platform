@@ -123,7 +123,11 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, pending)
         self.assertEqual(request._connector_approvals, [pending])
         sink.assert_awaited_once_with(
-            dict(phase="connector_approval", approval=pending)
+            dict(
+                phase="connector_approval",
+                approval=pending,
+                org_id=selection.client.org,
+            )
         )
 
     async def test_invalid_group_arguments_are_safe_tool_errors(self) -> None:
