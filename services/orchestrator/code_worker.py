@@ -265,6 +265,11 @@ def perform(root: Path, action: str, args: dict[str, Any]) -> dict[str, Any]:
             "truncated": len(output) > OUTPUT_CAP,
             "total_lines": len(lines),
         }
+    if action == "read_file_bytes":
+        path = target(root, args["path"])
+        if path.stat().st_size > 16 * 1024 * 1024:
+            raise ValueError("file_size_limit")
+        return {"content": base64.b64encode(path.read_bytes()).decode()}
     if action == "search":
         needle = args["pattern"]
         results: list[str] = []

@@ -533,6 +533,8 @@ def normalize(value: dict[str, Any], outer: Collection[str] = ()) -> dict[str, A
         raise ValueError("Document arguments must be an object")
     result = dict(value)
     content = result.get("content")
+    if content is None and result.get("slides") is None:
+        return result
     if isinstance(content, str) and len(content) > 220000:
         raise ValueError("Document content exceeds 220000 characters")
     suffix = PurePosixPath(str(result.get("path", ""))).suffix.lower()
