@@ -454,3 +454,12 @@ class ProjectDocumentContainerTests(unittest.TestCase):
                     capture_output=True,
                     check=False,
                 )
+
+
+class PublishKnowHowTests(unittest.TestCase):
+    def test_the_tool_says_how_to_publish_a_file_a_command_built(self) -> None:
+        from services.orchestrator.project_document_tools import DESCRIPTIONS
+
+        text = DESCRIPTIONS["publish_document"]
+        self.assertIn("already built in the workspace", text)
+        self.assertIn("give its path and sources and no content", text)

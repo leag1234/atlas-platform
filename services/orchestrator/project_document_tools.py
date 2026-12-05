@@ -145,6 +145,15 @@ def declarations() -> list[dict[str, object]]:
 # A named SVG file is published as its markup, like HTML (staging -184: the
 # format was missing, every attempt was refused as "Use Markdown content",
 # and the person got no file over four turns).
+# A file a command built (a script with openpyxl, python-docx, reportlab...) holds what
+# the Markdown model cannot carry (charts, images, styles); rebuilt from content it lost
+# them (staging 2026-12-05, a requested Excel chart). The path-only form keeps the bytes.
+DESCRIPTIONS["publish_document"] += (
+    " A DOCX, XLSX, PPTX or PDF file already built in the workspace (by a script or a "
+    "command) is published as it is: give its path and sources and no content; it is "
+    "delivered byte for byte, with its charts, images, styles and formulas. Send content "
+    "only to have the file written from that content."
+)
 DESCRIPTIONS["publish_document"] += (
     " An SVG picture (.svg) is a text file too: send its complete markup as "
     "content, one well-formed <svg> element with no DOCTYPE; the words it "
