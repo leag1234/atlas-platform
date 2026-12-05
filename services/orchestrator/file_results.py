@@ -158,14 +158,23 @@ def append_deliverable_links(
         shown[preview_route] = f"![{name}]({preview_route})"
         # Whatever words the link carries (the answer's language, the model's own),
         # a link to the image's preview becomes the picture.
-        answer = re.sub(
-            r"(?<!!)\[[^\]\n]*\]\(" + re.escape(preview_route) + r"\)",
-            # The route is made of UUIDs and fixed words: safe as a replacement.
-            lambda _: shown[preview_route],
-            answer,
-        )
+        answer = _picture_links(answer, preview_route, shown[preview_route])
     missing = [shown[route] for route, _ in links if f"]({route})" not in answer]
     return answer + "\n\n" + " · ".join(missing) if missing else answer
+
+
+def _picture_links(answer: str, route: str, picture: str) -> str:
+    """Every markdown link to `route`, whatever its words, becomes `picture`."""
+    target = "](" + route + ")"
+    out, rest = [], answer
+    while (end := rest.find(target)) != -1:
+        start = rest.rfind("[", 0, end)
+        if start == -1 or "\n" in rest[start:end] or rest[start - 1 : start] == "!":
+            out.append(rest[: end + len(target)])
+        else:
+            out.append(rest[:start] + picture)
+        rest = rest[end + len(target) :]
+    return "".join(out) + rest
 
 
 def _deliverable_links(
