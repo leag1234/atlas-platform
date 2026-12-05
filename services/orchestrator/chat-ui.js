@@ -639,7 +639,11 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     fetch(card.dataset.approveUrl, {
       method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ approval_id: approval.approval_id, allow })
-    }).then(() => { card.dataset.state = "sent"; card.append(node("p", "atlas-connector-result", words.sent)); })
+    }).then(reply => {
+      // A refused decision (expired, wrong scope) is not "sent": fetch resolves on any status.
+      if (!reply.ok) throw new Error(String(reply.status));
+      card.dataset.state = "sent"; card.append(node("p", "atlas-connector-result", words.sent));
+    })
       .catch(() => { card.dataset.state = "failed"; card.append(node("p", "atlas-connector-result", words.failed)); });
   };
   // Open WebUI 0.13 forwards the stream chunk itself (type "chat:completion", the
