@@ -1,0 +1,151 @@
+"""Connector approval cards in the chat overlay."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import unittest
+from typing import Any
+
+from browser_lifecycle import SharedPlaywright
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = (ROOT / "services/orchestrator/chat-ui.js").read_text()
+STYLE = (ROOT / "services/orchestrator/chat-ui.css").read_text()
+ORIGIN = "http://atlas.test"
+
+FAKE_SOCKET = """
+window.WebSocket = class extends EventTarget {
+  constructor(url) { super(); this.url = url; window.atlasTestSocket = this; }
+  send() {} close() {}
+};
+"""
+
+PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<link rel="stylesheet" href="/chat-ui.css"><script src="/fake-socket.js"></script>
+<script src="/chat-ui.js"></script></head><body>
+<div id="message-m1"><div class="chat-assistant w-full">
+<div class="w-full flex flex-col relative" id="response-content-container"></div>
+</div></div></body></html>"""
+
+
+def frame(approval: dict[str, Any]) -> str:
+    payload = {
+        "message_id": "m1",
+        "org_id": "org-1",
+        "data": {
+            "type": "status",
+            "atlas": {"phase": "connector_approval", "approval": approval},
+        },
+    }
+    return "42" + json.dumps(["events", payload])
+
+
+class ConnectorApprovalCardTest(unittest.TestCase):
+    playwright: Any
+    browser: Any
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        try:
+            cls.browser, cls.playwright = SharedPlaywright.start()
+        except Exception as error:  # noqa: BLE001
+            raise unittest.SkipTest(f"no browser: {type(error).__name__}")
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        SharedPlaywright.stop()
+
+    def setUp(self) -> None:
+        self.page = self.browser.new_page(locale="en-US")
+        self.errors: list[str] = []
+        self.requests: list[dict[str, Any]] = []
+        self.page.on("pageerror", lambda error: self.errors.append(str(error)))
+        files = {
+            "/": ("text/html", PAGE),
+            "/chat-ui.css": ("text/css", STYLE),
+            "/chat-ui.js": ("text/javascript", SCRIPT),
+            "/fake-socket.js": ("text/javascript", FAKE_SOCKET),
+        }
+
+        def serve(route: Any) -> None:
+            path = route.request.url.removeprefix(ORIGIN).split("?")[0]
+            if path == "/api/atlas/mcp/org-1/approve":
+                self.requests.append(
+                    dict(
+                        method=route.request.method,
+                        body=route.request.post_data_json,
+                    )
+                )
+                route.fulfill(status=200, content_type="application/json", body="{}")
+                return
+            kind, body = files.get(path, ("text/plain", ""))
+            route.fulfill(
+                status=200 if path in files else 404,
+                content_type=kind + "; charset=utf-8",
+                body=body,
+            )
+
+        self.page.route("**/*", serve)
+        self.page.goto(ORIGIN + "/")
+        self.page.evaluate("() => new WebSocket('ws://atlas.test/ws/socket.io/')")
+
+    def tearDown(self) -> None:
+        self.page.close()
+
+    def send(self, approval: dict[str, Any]) -> None:
+        self.page.evaluate(
+            "frame => window.atlasTestSocket.dispatchEvent(new MessageEvent('message', { data: frame }))",
+            frame(approval),
+        )
+        self.page.wait_for_timeout(20)
+
+    def card(self) -> dict[str, Any]:
+        card = self.page.evaluate(
+            """() => {
+                const card = document.querySelector('.atlas-connector-approval');
+                return {
+                    title: card.querySelector('.atlas-connector-title').textContent,
+                    action: card.querySelector('.atlas-connector-action').textContent,
+                    connector: card.querySelector('.atlas-connector-name').textContent,
+                    warning: card.querySelector('.atlas-connector-warning').textContent,
+                    approve: card.querySelector('.atlas-connector-approve').textContent,
+                    deny: card.querySelector('.atlas-connector-deny').textContent,
+                };
+            }"""
+        )
+        return dict(card)
+
+    def test_the_card_shows_fields_and_sends_the_decision(self) -> None:
+        self.send(
+            {
+                "approval_id": "approval-1",
+                "state": "approval_required",
+                "action": "Publish an update",
+                "connector": "Handbook",
+                "visibility_warning": "Every member can see the result.",
+            }
+        )
+        card = self.card()
+        self.assertEqual(card["title"], "Connector approval")
+        self.assertEqual(card["action"], "Publish an update")
+        self.assertEqual(card["connector"], "Handbook")
+        self.assertEqual(card["warning"], "Every member can see the result.")
+        self.assertEqual(card["approve"], "Approve")
+        self.assertEqual(card["deny"], "Deny")
+        self.page.click(".atlas-connector-approve")
+        self.page.wait_for_timeout(20)
+        self.assertEqual(
+            self.requests,
+            [
+                dict(
+                    method="POST",
+                    body={"approval_id": "approval-1", "allow": True},
+                )
+            ],
+        )
+        self.assertEqual(self.errors, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

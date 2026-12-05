@@ -607,6 +607,82 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
   document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", observeMessages, { once: true }) : observeMessages();
 })();
 
+// Connector approval card: a tool call that may change external data, or a
+// personal connector used in a shared project, waits for the member's decision.
+// The status event carries the action, connector and visibility warning; the
+// buttons use the existing browser approve operation with the same session.
+(() => {
+  "use strict";
+  const WORDS = {
+    en: { title: "Connector approval", approve: "Approve", deny: "Deny", sent: "Decision sent.", failed: "The decision could not be sent." },
+    fr: { title: "Approbation du connecteur", approve: "Approuver", deny: "Refuser", sent: "Décision envoyée.", failed: "La décision n’a pas pu être envoyée." },
+    de: { title: "Freigabe des Connectors", approve: "Freigeben", deny: "Ablehnen", sent: "Entscheidung gesendet.", failed: "Die Entscheidung konnte nicht gesendet werden." },
+    es: { title: "Aprobación del conector", approve: "Aprobar", deny: "Rechazar", sent: "Decisión enviada.", failed: "No se pudo enviar la decisión." },
+    it: { title: "Approvazione del connettore", approve: "Approva", deny: "Rifiuta", sent: "Decisione inviata.", failed: "Non è stato possibile inviare la decisione." }
+  };
+  const language = () => {
+    let stored = "";
+    try { stored = localStorage.getItem("locale") || ""; } catch { stored = ""; }
+    const code = (stored || document.documentElement.lang || navigator.language || "en").toLowerCase().split("-")[0];
+    return WORDS[code] || WORDS.en;
+  };
+  const node = (tag, className, text) => {
+    const element = document.createElement(tag);
+    if (className) element.className = className;
+    if (text !== undefined) element.textContent = text;
+    return element;
+  };
+  const message = payload => document.querySelector("#message-" + CSS.escape(payload.message_id));
+  const host = payload => message(payload)?.querySelector('[id="response-content-container"]');
+  const decide = (card, approval, allow, words) => {
+    card.dataset.decided = "true";
+    fetch(card.dataset.approveUrl, {
+      method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ approval_id: approval.approval_id, allow })
+    }).then(() => { card.dataset.state = "sent"; card.append(node("p", "atlas-connector-result", words.sent)); })
+      .catch(() => { card.dataset.state = "failed"; card.append(node("p", "atlas-connector-result", words.failed)); });
+  };
+  const draw = payload => {
+    const approval = payload?.data?.atlas?.approval;
+    if (payload?.data?.type !== "status" || payload?.data?.atlas?.phase !== "connector_approval" || approval?.state !== "approval_required") return;
+    const target = host(payload);
+    if (!target || !approval.approval_id) return;
+    let card = target.querySelector(".atlas-connector-approval");
+    if (!card) {
+      card = node("div", "atlas-connector-approval");
+      target.prepend(card);
+    }
+    card.replaceChildren();
+    const words = language();
+    card.dataset.approveUrl = "/api/atlas/mcp/" + encodeURIComponent(payload.org_id || "") + "/approve";
+    card.dataset.state = "pending";
+    card.append(node("p", "atlas-connector-title", words.title));
+    card.append(node("p", "atlas-connector-action", String(approval.action || "")));
+    card.append(node("p", "atlas-connector-name", String(approval.connector || "")));
+    card.append(node("p", "atlas-connector-warning", String(approval.visibility_warning || "")));
+    const buttons = node("div", "atlas-connector-buttons");
+    const approve = node("button", "atlas-connector-approve", words.approve);
+    const deny = node("button", "atlas-connector-deny", words.deny);
+    approve.addEventListener("click", () => decide(card, approval, true, words));
+    deny.addEventListener("click", () => decide(card, approval, false, words));
+    buttons.append(approve, deny);
+    card.append(buttons);
+  };
+  const Socket = window.WebSocket;
+  window.WebSocket = class extends Socket {
+    constructor(...args) {
+      super(...args);
+      let socketIo = false;
+      try { socketIo = new URL(args[0], location.href).pathname.includes("/ws/socket.io"); } catch { /* not a URL this overlay reads */ }
+      if (!socketIo) return;
+      this.addEventListener("message", event => {
+        if (typeof event.data !== "string" || !event.data.startsWith("42")) return;
+        try { draw(JSON.parse(event.data.slice(event.data.indexOf("[")))[1]); } catch { /* other Engine.IO frames belong to the native client */ }
+      });
+    }
+  };
+})();
+
 // Owned sibling pane: no Svelte stores or upstream artifact lifecycle hooks.
 (() => {
   "use strict";

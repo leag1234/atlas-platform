@@ -155,6 +155,21 @@ class BrokerStore:
                 (org, member),
             )
 
+    def delete(self, org: str, member: str, connector: str) -> bool:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT 1 FROM entries WHERE org=? AND category='connector' "
+                "AND owner=? AND id=?",
+                (org, member, connector),
+            ).fetchone()
+            if row is None:
+                return False
+            db.execute(
+                "DELETE FROM entries WHERE org=? AND owner=? AND id=?",
+                (org, member, connector),
+            )
+            return True
+
 
 def configured_store() -> BrokerStore:
     path = os.environ.get("ATLAS_MCP_BROKER_DB", "")
@@ -170,9 +185,12 @@ def allowed(
     member_rule: str | None,
     group_rules: tuple[str, ...] = (),
     project: list[str] | None = None,
+    personal: bool = False,
 ) -> bool:
     """Deny wins; absent member/group grant denies. Groups can be added unchanged."""
     rules = (member_rule, *group_rules)
+    if personal:
+        return "deny" not in rules
     return (
         connector in org
         and "deny" not in rules
