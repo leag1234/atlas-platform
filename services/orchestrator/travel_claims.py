@@ -720,8 +720,9 @@ _MONTH_DAY = re.compile(
 def named_dates(text: str, today: str) -> set[str]:
     """ISO dates the text writes as a day and a month (any order, five languages).
 
-    A numeric date that reads both ways ("05/11/2026") gives both; a date
-    without a year is the one nearest ``today``.
+    A numeric date with slashes or dashes that reads both ways ("05/11/2026")
+    gives both; a dotted one is day first; a date without a year is the one
+    nearest ``today``.
     """
     from datetime import date
 
@@ -755,7 +756,9 @@ def named_dates(text: str, today: str) -> set[str]:
         first, second, year = int(match[1]), int(match[3]), full(match[4])
         if 1 <= second <= 12:
             add(year, second, first)  # day first
-        if 1 <= first <= 12 and first != second:
+        # A dotted date is day first wherever it is written ("11.12.26" in a
+        # timetable is 11 December): only slashes and dashes read both ways.
+        if 1 <= first <= 12 and first != second and match[2] != ".":
             add(year, first, second)  # month first
     for match in _DAY_MONTH.finditer(folded):
         add(full(match[3]), _MONTH_NUMBER[match[2]], int(match[1]))
