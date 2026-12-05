@@ -572,7 +572,13 @@ def _xlsx(raw: bytes) -> Readback:
                     values.pop()
                 rows.append(values)
             result.sections.append(
-                _sheet(rows, number, result, len(getattr(sheet, "_images", ())))
+                _sheet(
+                    rows,
+                    number,
+                    result,
+                    len(getattr(sheet, "_images", ())),
+                    len(getattr(sheet, "_charts", ())),
+                )
             )
         return result
     finally:
@@ -580,7 +586,11 @@ def _xlsx(raw: bytes) -> Readback:
 
 
 def _sheet(
-    rows: list[list[str]], number: int, result: Readback, pictures: int
+    rows: list[list[str]],
+    number: int,
+    result: Readback,
+    pictures: int,
+    charts: int = 0,
 ) -> Section:
     """renderer.build_workbook: the first table at A1 and an empty row, then the
     texts one per row in column A (the title first on the first sheet), then
@@ -619,6 +629,8 @@ def _sheet(
         section.add("table", _rectangle(rest))
     for _ in range(pictures):
         section.add("picture", None)
+    for _ in range(charts):
+        section.add("chart", None)
     if not section.heading:
         section.heading = str(number)
     return section

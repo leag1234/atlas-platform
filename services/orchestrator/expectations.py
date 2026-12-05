@@ -1683,6 +1683,7 @@ def document_result(
     content: Any,
     text: str,
     measures: Mapping[str, int | list[int] | None] | None = None,
+    view: Any = None,
 ) -> Result:
     """One code requirement of a document or deck, checked on its content."""
     check = item.check
@@ -1804,6 +1805,15 @@ def document_result(
             + " is in the file",
         )
     if part == "chart":
+        if view is not None:
+            placed = sum(block.kind == "chart" for block in getattr(view, "blocks", ()))
+            return Result(
+                item.id,
+                placed >= max(1, count),
+                ""
+                if placed >= max(1, count)
+                else f"the file has {placed} charts, at least {max(1, count)} were asked",
+            )
         ok = any(
             getattr(section, "chart", None) is not None
             and (has(str(section.heading)) or has(str(section.chart.title or "")))
@@ -2175,7 +2185,7 @@ class TurnLedger:
                 else:
                     results[item.id] = layout
             elif item.method == "code" and "part" in item.check:
-                result = document_result(item, content, text, measures)
+                result = document_result(item, content, text, measures, view)
                 # A failed reading of where something is (a title, a table, a
                 # slide) is a lead for the reviewer; a measured length (pages,
                 # words, slides) is a fact and stays (the compact relayout and

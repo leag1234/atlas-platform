@@ -16,6 +16,8 @@ from docx.shared import Pt as DocPt
 from docx.enum.text import WD_BREAK
 from docx.text.paragraph import Paragraph
 from openpyxl import Workbook
+from openpyxl.chart import BarChart, Reference
+from openpyxl.chart.title import title_maker
 from openpyxl.drawing.image import Image as SheetImage
 from openpyxl.styles import Alignment, Font
 from openpyxl.utils import get_column_letter
@@ -456,6 +458,12 @@ def build_workbook(content: Content, path: Path, root: Path) -> None:
             *((section.heading,) if section.drawn() else ()),
             *section.paragraphs,
             *section.bullets,
+            *section.notes,
+            *(
+                text
+                for metric in section.metrics
+                for text in (metric.value, metric.label)
+            ),
         ]
         if index == 0 and not content.repeats_title():
             texts.insert(0, content.title)
@@ -528,14 +536,45 @@ def build_workbook(content: Content, path: Path, root: Path) -> None:
 
             for coordinate, display in total_formats(typed, computed).items():
                 sheet[coordinate].number_format = display
-        image_row = len(rows) + 2
-        for value in section.images:
-            image = SheetImage(str(image_path(root, value)))
+        image_row: int = len(rows) + 2
+        for image_reference in section.images:
+            image = SheetImage(str(image_path(root, image_reference)))
             scale = min(400 / image.width, 180 / image.height)
             image.width = int(image.width * scale)
             image.height = int(image.height * scale)
             sheet.add_image(image, f"A{image_row}")
             image_row += 15
+        if section.chart is not None:
+            chart = section.chart
+            chart_row = image_row
+            sheet.cell(chart_row, 1, chart.title or section.heading)
+            sheet.cell(chart_row, 1).font = Font(
+                name="Bitstream Vera Sans", size=11, bold=True
+            )
+            pairs: list[tuple[str, float]] = list(
+                zip(chart.labels, chart.values, strict=True)
+            )
+            for offset, pair in enumerate(pairs, 1):
+                label, value = pair
+                sheet.cell(chart_row + offset, 1, label)
+                sheet.cell(chart_row + offset, 2, value)
+            native = BarChart()
+            native.title = title_maker(str(chart.title or section.heading))
+            data = Reference(
+                sheet,
+                min_col=2,
+                min_row=chart_row,
+                max_row=chart_row + len(chart.values),
+            )
+            categories = Reference(
+                sheet,
+                min_col=1,
+                min_row=chart_row + 1,
+                max_row=chart_row + len(chart.labels),
+            )
+            native.add_data(data, titles_from_data=True)
+            native.set_categories(categories)
+            sheet.add_chart(native, f"D{chart_row}")
     workbook.save(path)
     workbook.close()
     if any(
@@ -563,7 +602,7 @@ def render(
     (build_document) and a PDF report its smaller pictures (report_geometry).
     """
     content = Content.model_validate(content.model_dump())
-    if path.suffix != ".pptx":
+    if path.suffix not in {".pptx", ".xlsx"}:
         # Speaker notes, key numbers and charts are text and tables on pages.
         content = content.flattened()
     if path.suffix == ".xlsx":

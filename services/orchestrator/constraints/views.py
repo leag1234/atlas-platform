@@ -46,7 +46,9 @@ class View:
 
     def add(self, kind: str, text: str, page: int = 0, region: str = "body") -> None:
         text = " ".join(text.split())
-        if (text or kind in {"file", "picture"}) and len(self.blocks) < MAX_BLOCKS:
+        if (text or kind in {"file", "picture", "chart"}) and len(
+            self.blocks
+        ) < MAX_BLOCKS:
             self.blocks.append(Block(kind, text, page, region))
 
     def select(self, page: int = 0, region: str = "") -> list[Block]:
@@ -467,6 +469,8 @@ def _workbook(path: Path) -> View:
             break
         view.pages = number
         view.add("heading", sheet.title, number, "title")
+        for _ in getattr(sheet, "_charts", ()):
+            view.add("chart", "", number)
         for row in sheet.iter_rows(max_row=500, max_col=40, values_only=True):
             for value in row:
                 if value is not None:

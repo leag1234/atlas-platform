@@ -1291,6 +1291,31 @@ class CodeReadingReview(DocumentBase):
         missing = _content("Costs", [{"heading": "Costs", "paragraphs": ["No table"]}])
         self.assertFalse(expectations.document_result(item, missing, "Costs").passed)
 
+    def test_a_chart_requirement_is_read_from_the_built_workbook(self) -> None:
+        item = expectations.Requirement(
+            "R1",
+            "Un graphique des livraisons",
+            1,
+            method="code",
+            check={"part": "chart", "words": ["livraisons"]},
+        )
+        content = _content(
+            "Livraisons",
+            [{"heading": "Livraisons", "paragraphs": ["Seulement des cellules"]}],
+        )
+        with_chart = SimpleNamespace(blocks=[SimpleNamespace(kind="chart")])
+        without_chart = SimpleNamespace(blocks=[])
+        self.assertTrue(
+            expectations.document_result(
+                item, content, "Livraisons", view=with_chart
+            ).passed
+        )
+        self.assertFalse(
+            expectations.document_result(
+                item, content, "Livraisons", view=without_chart
+            ).passed
+        )
+
     def test_the_expectations_log_carries_the_review_counters(self) -> None:
         turn = self.ledger_turn(None)
         turn.code_failed_confirmed = 2
