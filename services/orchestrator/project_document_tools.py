@@ -89,7 +89,7 @@ class Organize(Arguments):
 
 class Publish(Arguments):
     path: str = Field(min_length=1, max_length=1024)
-    content: Content
+    content: Content | None = None
     sources: list[Input] = Field(max_length=100)
     strategy: Literal["created", "regenerated", "edited_in_place"] = "created"
 
@@ -610,6 +610,7 @@ async def publish(
     from services.orchestrator.presentation_delivery import build_project_document
     from services.orchestrator.terminal_client import ProjectPublisher
     from services.orchestrator.file_results import project_deliverable_links
+    from services.retrieval.project_files import reopen_artifact
     from services.retrieval.project_identity import ProjectError
 
     began = time.monotonic()
@@ -640,10 +641,15 @@ async def publish(
             f"path ending in {wanted} (not {path.suffix})."
         )
 
+    structured_content = args.get("content")
+    structured = isinstance(structured_content, dict)
+    parsed_content: Content | None = (
+        Content.model_validate(structured_content) if structured else None
+    )
     calculated = (
         # Against the request, before anything is fetched or rendered.
-        calculation_check(tools, Content.model_validate(args["content"]))
-        if path.suffix == ".xlsx"
+        calculation_check(tools, Content.model_validate(structured_content))
+        if structured and path.suffix == ".xlsx"
         else ""
     )
 
@@ -696,11 +702,27 @@ async def publish(
     if path.suffix in TEXT_MIMES:
         document = text_document(args["content"], path.suffix)
         content = None
+    elif not structured:
+        read = await tools.workspace.invoke(
+            "read_file_bytes", {"path": args["path"]}, remaining()
+        )
+        await execution.check()
+        if read.get("error"):
+            raise ValueError(str(read["error"]))
+        raw = base64.b64decode(read["content"], validate=True)
+        if not 0 < len(raw) <= 16 * 1024 * 1024:
+            raise ValueError("file_size_limit")
+        text = reopen_artifact(raw, path.suffix)
+        from services.orchestrator.terminal_client import VerifiedDocument
+
+        document = VerifiedDocument(raw, text, hashlib.sha256(raw).hexdigest())
+        content = None
     else:
+        assert parsed_content is not None
         content = asked_title_set(
             tools,
             path,
-            kept_title(tools, path, Content.model_validate(args["content"])),
+            kept_title(tools, path, parsed_content),
         )
         if append_sources:
             content = include_sources(

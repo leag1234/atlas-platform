@@ -5,11 +5,21 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from packages.doc_render.schema import Content
+
 from openpyxl import load_workbook
 from packages.doc_render import render
 from services.orchestrator.project_document_tools import Publish
 from services.orchestrator.project_document_input import normalize
 from services.orchestrator.work_tool_selection import WorkToolSelection
+
+
+def content_of(args: object) -> Content:
+    """The parsed content of publish arguments that carry structured content."""
+    content = getattr(args, "content", None) if isinstance(args, Publish) else None
+    assert content is not None
+    assert isinstance(content, Content)
+    return content
 
 
 class ReleaseDeliveryTests(unittest.TestCase):
@@ -43,7 +53,7 @@ class ReleaseDeliveryTests(unittest.TestCase):
                 )
                 with tempfile.TemporaryDirectory() as directory:
                     path = Path(directory) / "totals.xlsx"
-                    render(args.content, path, image_root=path.parent)
+                    render(content_of(args), path, image_root=path.parent)
                     formulas = load_workbook(path, data_only=False)
                     cached = load_workbook(path, data_only=True)
                     try:
@@ -64,7 +74,7 @@ class ReleaseDeliveryTests(unittest.TestCase):
                 )
             )
         )
-        self.assertTrue(args.content.sections[0].tables[0].formulas)
+        self.assertTrue(content_of(args).sections[0].tables[0].formulas)
 
     def test_verified_code_keeps_publication_discoverable_with_optional_tools(
         self,

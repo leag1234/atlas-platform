@@ -36,7 +36,7 @@ def target(root: Path, name: str, *, archive_path: bool = False) -> Path:
     result = root / name
     if not result.resolve().is_relative_to(root.resolve()):
         raise ValueError("path_leaves_workspace")
-    if any(p.is_symlink() for p in [result, *result.parents] if p != root.parent):
+    if any(p.is_symlink() for p in [result, *result.parents] if p != root):
         raise ValueError("symlinks_are_not_supported")
     return result
 
@@ -265,6 +265,11 @@ def perform(root: Path, action: str, args: dict[str, Any]) -> dict[str, Any]:
             "truncated": len(output) > OUTPUT_CAP,
             "total_lines": len(lines),
         }
+    if action == "read_file_bytes":
+        path = target(root, args["path"])
+        if path.stat().st_size > 16 * 1024 * 1024:
+            raise ValueError("file_size_limit")
+        return {"content": base64.b64encode(path.read_bytes()).decode()}
     if action == "search":
         needle = args["pattern"]
         results: list[str] = []
