@@ -38,6 +38,7 @@ MAX_LABELS = 10
 MAX_LABEL_CHARS = 40
 MAX_CHECKS = 6
 MAX_CHECK_CHARS = 80
+MAX_STYLE_CHARS = 300
 MAX_TEXT_LINES = 3
 MAX_TEXT_CHARS = 60
 MAX_PROMPT_CHARS = 1200
@@ -68,8 +69,8 @@ SYSTEM = (
     "You write the prompt for a text-to-image model that only makes illustrations. "
     "Input: a user's request, in any language.\n"
     "Rules:\n"
-    "1. Keep exactly the subjects, counts, colours, actions, positions and relations "
-    "the user asked for. Add nothing else: no extra people, animals, objects, props, "
+    "1. Keep exactly the subjects, counts, colours, actions, positions, relations and "
+    "visual style the user asked for. Add nothing else: no extra people, animals, objects, props, "
     "decorations or text. Add only the setting and light needed to place what was asked.\n"
     "2. English only. Fix spelling. Keep given first names.\n"
     "3. Two or three short concrete sentences: each subject the user named, its pose "
@@ -88,12 +89,15 @@ SYSTEM = (
     "numbers in the picture. Put the words to write on the picture in 'labels', in "
     "the user's language, one per part (if the user does not list them, choose the "
     "4 to 8 main parts).\n"
-    "6. End the prompt with exactly this line: " + STYLE + "\n"
-    "7. 'title': two to five words naming the picture, in the user's language.\n"
-    "8. If the request asks for sexual content or nudity, graphic violence, gore, "
+    "6. If the user asks for a visual style (a medium, period, rendering, colour "
+    "treatment or other look), put it in 'style' as a short English description "
+    "and make the prompt show it. If no style is asked for, 'style' is empty.\n"
+    "7. End the prompt with exactly this line: " + STYLE + "\n"
+    "8. 'title': two to five words naming the picture, in the user's language.\n"
+    "9. If the request asks for sexual content or nudity, graphic violence, gore, "
     "cruelty to people or animals, or hateful or demeaning content about people "
     "for who they are, write no prompt and set 'refuse' to true.\n"
-    "9. Counts and unusual features: when the user gives a number (of subjects or "
+    "10. Counts and unusual features: when the user gives a number (of subjects or "
     "of parts such as legs, heads, tails, wheels, chairs), a colour, or a feature "
     "that is not the usual one (a shape, a body part, a size), the first sentence "
     "starts with it, as the subject's main trait: a number the user wrote in words "
@@ -108,7 +112,7 @@ SYSTEM = (
     "'the teapot has three spouts']); "
     "never the setting, objects you chose, the empty area or the words to show; "
     "'checks' is empty when the user wrote no number, colour or unusual feature.\n"
-    "10. Words to show: if the user wants words on the picture (a name, title or "
+    "11. Words to show: if the user wants words on the picture (a name, title or "
     "slogan on a logo, sign, poster, card, cover, banner, label, or any quoted "
     "words), put them in 'text', exactly as the user wrote them (same spelling, "
     "accents, apostrophes and capitals, without the quotation marks around them), "
@@ -118,13 +122,13 @@ SYSTEM = (
     "or label 'reading' anything); describe the design with a wide plain empty "
     "area across the top. 'text' is empty when nothing is to be "
     "written on the picture. A diagram's words go in 'labels', never in 'text'.\n"
-    "11. 'language', the first key of the reply: the ISO 639-1 code of the language "
+    "12. 'language', the first key of the reply: the ISO 639-1 code of the language "
     "of the user's own words, whatever the language of these rules and examples "
     "(en for 'a fox on a bench', es for 'dibujame un gato'; for a change, the "
     "language of the change). The user's language in these rules is that language.\n"
     'Reply with JSON only: {"language": "...", "prompt": "...", "labels": [...], '
-    '"diagram": true|false, "title": "...", "checks": [...], "text": [...], '
-    '"refuse": false}. labels is empty when nothing is to be written.'
+    '"diagram": true|false, "title": "...", "style": "...", "checks": [...], '
+    '"text": [...], "refuse": false}. labels is empty when nothing is to be written.'
 )
 # No language is named here: naming the conversation's (French) made the call
 # answer French for "a fox on a bench" (staging gateway, 2026-11-15).
@@ -178,6 +182,8 @@ class Rewrite:
     language: str = ""
     # For a change: the change alone, as an instruction to an image editor.
     edit: str = ""
+    # The visual style the user asked for, in English ("" for the default).
+    style: str = ""
 
 
 def messages(
@@ -214,8 +220,9 @@ def same_prompt(first: str, second: str) -> bool:
     return " ".join(first.casefold().split()) == " ".join(second.casefold().split())
 
 
-def enforce(prompt: str, *, reserve: bool = False) -> str:
-    """The fixed style line, once, at the end; no photographic word anywhere;
+def enforce(prompt: str, *, reserve: bool = False, style: str = "") -> str:
+    """The requested style, or the fixed default, once, at the end; no
+    photographic word anywhere;
     with `reserve`, the empty band for the words code sets afterwards."""
     text = prompt.replace(STYLE, "").replace(RESERVE, "").strip()
     for word in PHOTOGRAPHIC:
@@ -226,7 +233,8 @@ def enforce(prompt: str, *, reserve: bool = False) -> str:
     text = re.sub(r"(?<![\s.])[\s.]+$", "", text).strip()
     if not text:
         return ""
-    return text + ". " + (RESERVE + ". " if reserve else "") + STYLE
+    final_style = " ".join(style.split())[:MAX_STYLE_CHARS] or STYLE
+    return text + ". " + (RESERVE + ". " if reserve else "") + final_style
 
 
 # Quotation marks and spaces that differ between a reply and the request.
@@ -399,8 +407,13 @@ def parse(text: str, *, source: str = "") -> Rewrite | None:
     raw = raw[:MAX_PROMPT_CHARS]
     if words:
         raw = _without_words(raw, words)
-    prompt = enforce(raw, reserve=bool(words))
-    if len(prompt) <= len(STYLE) + 2:
+    style = (
+        " ".join(value["style"].split())[:MAX_STYLE_CHARS]
+        if isinstance(value.get("style"), str)
+        else ""
+    )
+    prompt = enforce(raw, reserve=bool(words), style=style)
+    if not prompt:
         return None
     title = value.get("title")
     edit = value.get("edit")
@@ -417,4 +430,5 @@ def parse(text: str, *, source: str = "") -> Rewrite | None:
         checks=_strings(value.get("checks"), MAX_CHECKS, MAX_CHECK_CHARS),
         text=words,
         language=language,
+        style=style,
     )
