@@ -260,5 +260,16 @@ class HTTP:
                     raise ValueError("mcp_discovery_limit")
                 return dict(tools=tools)
             if result.get("isError"):
-                raise ValueError("mcp_tool_error")
+                # A tool error is the server's answer (bad argument, missing item):
+                # its text goes back to the model so it can correct or explain,
+                # instead of being reported as an unavailable connector.
+                content = result.get("content")
+                if not isinstance(content, list) or not all(
+                    isinstance(c, dict)
+                    and c.get("type") == "text"
+                    and isinstance(c.get("text"), str)
+                    for c in content
+                ):
+                    raise ValueError("mcp_tool_error")
+                return dict(isError=True, content=content)
             return result

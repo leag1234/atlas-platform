@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping
 LABELS: dict[str, dict[str, str]] = {
     "fr": {
         "preparing_workspace": "Préparation de l’espace de travail…",
+        "waiting_for_approval": "En attente de votre approbation…",
         "planning": "Planification des étapes…",
         "reading_files": "Lecture des fichiers…",
         "writing_file": "Écriture du fichier…",
@@ -33,6 +34,7 @@ LABELS: dict[str, dict[str, str]] = {
     },
     "en": {
         "preparing_workspace": "Preparing the workspace…",
+        "waiting_for_approval": "Waiting for your approval…",
         "planning": "Planning the steps…",
         "reading_files": "Reading the files…",
         "writing_file": "Writing the file…",
@@ -46,6 +48,7 @@ LABELS: dict[str, dict[str, str]] = {
     },
     "de": {
         "preparing_workspace": "Arbeitsbereich vorbereiten…",
+        "waiting_for_approval": "Warten auf Ihre Freigabe…",
         "planning": "Schritte planen…",
         "reading_files": "Dateien lesen…",
         "writing_file": "Datei schreiben…",
@@ -59,6 +62,7 @@ LABELS: dict[str, dict[str, str]] = {
     },
     "es": {
         "preparing_workspace": "Preparando el espacio de trabajo…",
+        "waiting_for_approval": "Esperando su aprobación…",
         "planning": "Planificando los pasos…",
         "reading_files": "Leyendo los archivos…",
         "writing_file": "Escribiendo el archivo…",
@@ -72,6 +76,7 @@ LABELS: dict[str, dict[str, str]] = {
     },
     "it": {
         "preparing_workspace": "Preparazione dell’area di lavoro…",
+        "waiting_for_approval": "In attesa della tua approvazione…",
         "planning": "Pianificazione dei passaggi…",
         "reading_files": "Lettura dei file…",
         "writing_file": "Scrittura del file…",
@@ -378,6 +383,8 @@ class WorkProgress:
         if name == "declined":
             self.preparing = False
             return "thinking", ""
+        if name == "waiting_for_approval":
+            return "work_step", label(self.language, "waiting_for_approval")
         return None
 
     def _waiting(self) -> tuple[str, str]:

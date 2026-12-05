@@ -499,6 +499,10 @@ def response(
             if event.get("phase") == "connector_approval":
                 await queue.put({"atlas": event})
                 return
+            if event.get("work_step") == {"phase": "waiting_for_approval"}:
+                if relay_work:
+                    await show_work(work_progress.phase("waiting_for_approval"))
+                return
             written = event.get("answer_progress")
             if isinstance(written, dict):
                 # An answer held for its check (chat_pipeline._HeldAnswer): the

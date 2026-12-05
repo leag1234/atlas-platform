@@ -758,6 +758,7 @@ class WorkTools(CodeTools):
             )
             return result
         if self.connectors is not None and call.name in self.connectors.targets:
+            self.connectors.turn_deadline = getattr(self, "turn_deadline", None)
             return dict(await self.connectors.execute(call, timeout))
         from services.orchestrator import connector_tools
 

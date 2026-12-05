@@ -4,11 +4,12 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, call, patch
 from uuid import uuid4
 from typing import Any
 
@@ -97,6 +98,7 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
         pending = dict(
             state="approval_required",
             approval_id=str(uuid4()),
+            conversation_id=None,
             connector="Account",
             action="search",
             visibility_warning="Visible to every member.",
@@ -105,7 +107,16 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
         token = sink_context.set(sink)
         self.addCleanup(sink_context.reset, token)
         with patch.object(
-            Client, "call", AsyncMock(side_effect=[dict(connectors=groups), pending])
+            Client,
+            "call",
+            AsyncMock(
+                side_effect=[
+                    dict(connectors=groups),
+                    pending,
+                    dict(state="pending"),
+                    dict(state="approval_timeout"),
+                ]
+            ),
         ):
             selection = await prepare(request)
             assert selection is not None
@@ -119,16 +130,81 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
                 1,
             )
             name = next(iter(selection.targets))
-            result = await selection.execute(Call("read", name, "{}"), 1)
-        self.assertEqual(result, pending)
+            with patch.dict(os.environ, {"ATLAS_CONNECTOR_APPROVAL_WAIT_S": "0.01"}):
+                result = await selection.execute(Call("read", name, "{}"), 1)
+        self.assertEqual(result, dict(state="approval_timeout"))
         self.assertEqual(request._connector_approvals, [pending])
-        sink.assert_awaited_once_with(
-            dict(
-                phase="connector_approval",
-                approval=pending,
-                org_id=selection.client.org,
-            )
+        self.assertEqual(
+            sink.await_args_list,
+            [
+                call(
+                    dict(
+                        phase="connector_approval",
+                        approval=pending,
+                        org_id=selection.client.org,
+                    )
+                ),
+                call(dict(work_step=dict(phase="waiting_for_approval"))),
+            ],
         )
+
+    async def test_approval_wait_returns_decision_and_respects_turn_deadline(
+        self,
+    ) -> None:
+        from services.orchestrator.stream_client import sink_context
+
+        identifier = str(uuid4())
+        client = Client("member", str(uuid4()))
+        pending = dict(
+            state="approval_required",
+            approval_id=identifier,
+            conversation_id=str(uuid4()),
+        )
+        call_mock = AsyncMock(
+            side_effect=[
+                pending,
+                dict(state="pending"),
+                dict(data="document"),
+            ]
+        )
+        mocked = patch.object(client, "call", call_mock)
+        mocked.start()
+        self.addCleanup(mocked.stop)
+        selection = Selection(client, [])
+        selection.targets = {"read": ("connector", "search")}
+        selection.model = SimpleNamespace(tools=[{"function": {"name": "read"}}])
+        selection.turn_deadline = time.monotonic() + 2
+        sink = AsyncMock()
+        token = sink_context.set(sink)
+        self.addCleanup(sink_context.reset, token)
+        with patch.dict(os.environ, {"ATLAS_CONNECTOR_APPROVAL_WAIT_S": "120"}):
+            result = await selection.execute(Call("read", "read", "{}"), 120)
+        self.assertEqual(result, dict(data="document"))
+        self.assertEqual(call_mock.await_count, 3)
+        self.assertEqual(
+            sink.await_args_list[-1],
+            call(dict(work_step=dict(phase="waiting_for_approval"))),
+        )
+
+    async def test_approval_wait_times_out_and_keeps_pending(self) -> None:
+        identifier = str(uuid4())
+        client = Client("member", str(uuid4()))
+        pending = dict(
+            state="approval_required",
+            approval_id=identifier,
+            conversation_id=str(uuid4()),
+        )
+        call_mock = AsyncMock(side_effect=[pending, dict(state="pending")])
+        mocked = patch.object(client, "call", call_mock)
+        mocked.start()
+        self.addCleanup(mocked.stop)
+        selection = Selection(client, [])
+        selection.targets = {"read": ("connector", "search")}
+        selection.model = SimpleNamespace(tools=[{"function": {"name": "read"}}])
+        with patch.dict(os.environ, {"ATLAS_CONNECTOR_APPROVAL_WAIT_S": "0.01"}):
+            result = await selection.execute(Call("read", "read", "{}"), 120)
+        self.assertEqual(result, dict(state="approval_timeout"))
+        self.assertEqual(call_mock.await_count, 2)
 
     async def test_invalid_group_arguments_are_safe_tool_errors(self) -> None:
         selection = Selection(Client("member", str(uuid4())), [])
