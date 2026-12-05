@@ -54,7 +54,7 @@ def enabled() -> bool:
 
 
 def parse_patch(patch: str) -> tuple[list[str], list[str], set[str]]:
-    """Split a git patch into (new paths, modified paths, binary new paths)."""
+    """Split a git patch into (new paths, modified paths, binary paths)."""
     new: list[str] = []
     modified: list[str] = []
     binary: set[str] = set()
@@ -66,9 +66,7 @@ def parse_patch(patch: str) -> tuple[list[str], list[str], set[str]]:
         if not match:
             continue
         target = match.group(2)
-        if "GIT binary patch" in chunk:
-            binary.add(target)
-            continue
+        is_binary = "GIT binary patch" in chunk
         if "new file mode 160000" in chunk:
             # A git repository created inside the workspace ("make a local git
             # repo") shows as one gitlink entry, not as its files: its files
@@ -77,8 +75,12 @@ def parse_patch(patch: str) -> tuple[list[str], list[str], set[str]]:
             new.append(target + "/")
         elif "new file mode" in chunk:
             new.append(target)
+            if is_binary:
+                binary.add(target)
         elif target != "/dev/null":
             modified.append(target)
+            if is_binary:
+                binary.add(target)
     return new, modified, binary
 
 
@@ -452,11 +454,11 @@ async def _export_and_save_new_files(
     if exported.get("error"):
         report["error"] = str(exported["error"])
         return report, {}
+    bases = base_workspace_paths(base)
     new_paths, modified, binary = parse_patch(str(exported.get("patch") or ""))
     report["modified"] = modified
     contents = archive_files(base64.b64decode(exported["archive"], validate=True))
     new_paths = nested_repository_files(new_paths, contents)
-    bases = base_workspace_paths(base)
     status, folders = await execution.broker.public("GET", "folders")
     if status != 200:
         report["error"] = "folders_unavailable"
