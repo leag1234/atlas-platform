@@ -521,8 +521,13 @@ async def execute(
             if not isinstance(profile, str) or strict:
                 break
             shows = f"The picture shows {item.label}: {item.description}"
+            style_check = f"The picture is in the style of {style}" if style else ""
             unmet = await cpu_checks.unmet(
-                [shows, writing_check],
+                [
+                    statement
+                    for statement in (shows, style_check, writing_check)
+                    if statement
+                ],
                 candidate.image,
                 profile,
                 spend,
@@ -532,10 +537,14 @@ async def execute(
             if unmet is None:
                 break
             garbled = spoiled(item, writing_check, unmet)
-            verdict = "does_not_match" if shows in unmet else "matches"
+            verdict = (
+                "does_not_match"
+                if shows in unmet or style_check in unmet
+                else "matches"
+            )
             # Drawn again for what the check found wrong; "no writing shown"
             # (unmet by design for a picture without writing) is no defect.
-            wrong = shows in unmet or garbled
+            wrong = shows in unmet or style_check in unmet or garbled
             if not wrong or end - time.monotonic() < per_picture:
                 break
         if garbled:

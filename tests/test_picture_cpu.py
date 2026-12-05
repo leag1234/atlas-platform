@@ -58,6 +58,7 @@ def rewrite_reply(**extra: Any) -> str:
         "diagram": False,
         "title": "Le renard au banc",
         "refuse": False,
+        "style": "",
     }
     value.update(extra)
     return json.dumps(value)
@@ -162,6 +163,52 @@ class RewriteTests(unittest.TestCase):
             self.assertNotRegex(parsed.prompt.casefold(), r"\b" + word + r"\b")
         self.assertEqual(parsed.title, "Le pêcheur")
         self.assertFalse(parsed.refused)
+
+    def test_a_requested_style_replaces_the_default_style_and_is_checked(self) -> None:
+        requested = "a 1920s travel poster with warm ochre tones"
+        parsed = rewrite.parse(
+            rewrite_reply(
+                prompt=(
+                    "A lighthouse on a cliff, drawn as a 1920s travel poster "
+                    "with warm ochre tones."
+                ),
+                style=requested,
+                checks=["the picture uses the 1920s travel-poster style"],
+            )
+        )
+        assert parsed is not None
+        self.assertIn(requested, parsed.prompt)
+        self.assertNotIn(rewrite.STYLE, parsed.prompt)
+        self.assertIn("the picture uses the 1920s travel-poster style", parsed.checks)
+
+    def test_requested_styles_are_open_ended_and_multilingual(self) -> None:
+        cases = [
+            (
+                "a woodblock print with strong black outlines",
+                "the picture uses the woodblock-print style",
+            ),
+            (
+                "a sepia-toned nineteenth-century engraving",
+                "the picture uses the sepia engraving style",
+            ),
+            (
+                "a soft pastel colour treatment",
+                "the picture uses the soft pastel colour treatment",
+            ),
+        ]
+        for style, check in cases:
+            with self.subTest(style=style):
+                parsed = rewrite.parse(
+                    rewrite_reply(
+                        prompt=f"A quiet canal, drawn as {style}.",
+                        style=style,
+                        checks=[check],
+                    )
+                )
+                assert parsed is not None
+                self.assertIn(style, parsed.prompt)
+                self.assertNotIn(rewrite.STYLE, parsed.prompt)
+                self.assertIn(check, parsed.checks)
 
     def test_diagram_needs_labels_and_labels_are_clean(self) -> None:
         parsed = rewrite.parse(

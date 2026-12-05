@@ -105,35 +105,89 @@ class WorkPictureTests(unittest.IsolatedAsyncioTestCase):
         clock.start()
         self.addCleanup(clock.stop)
 
-    def checker(self, *verdicts: Any) -> AsyncMock:
-        # Each check reads two statements: the item, and the writing found in
-        # it (met when writing is shown: False here means a clean picture).
-        replies = [
-            {
-                "text": json.dumps(
-                    {"met": [value, False] if isinstance(value, bool) else value}
-                ),
+    def checker(self, *missed_per_picture: tuple[str, ...]) -> AsyncMock:
+        picture = 0
+
+        async def reply(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            nonlocal picture
+            picture += 1
+            payload = args[0] if args else kwargs["payload"]
+            text = payload["messages"][1]["content"][0]["text"]
+            statements = json.loads(text.removeprefix("Statements: "))
+            missed = (
+                missed_per_picture[picture - 1]
+                if picture <= len(missed_per_picture)
+                else ()
+            )
+            met = [statement not in missed for statement in statements]
+            if work_pictures.WRITING_SHOWN in statements:
+                met[statements.index(work_pictures.WRITING_SHOWN)] = (
+                    work_pictures.WRITING_SHOWN in missed
+                )
+            return {
+                "text": json.dumps({"met": met, "seen": ["" for _ in statements]}),
                 "cost_eur": "0.0004",
             }
-            for value in verdicts
-        ]
-        return AsyncMock(side_effect=replies)
+
+        return AsyncMock(side_effect=reply)
 
     async def test_every_picture_is_drawn_checked_and_kept(self) -> None:
         tools = tools_for("subject|chat-a", deadline=self.clock[0] + 600)
         server = FakeServer(self.clock)
-        check = self.checker(True, True, True)
+        check = self.checker((), (), ())
         result = await work_pictures.execute(
             tools, items(3), 900, server=server, call=check
         )
         self.assertEqual([p["checked"] for p in result["pictures"]], ["matches"] * 3)
         self.assertNotIn("not_drawn", result)
         self.assertEqual(tools.pictures_pending, [])
-        self.assertTrue(all("flat illustration" in p for p in server.prompts))
+        self.assertTrue(all(" flat illustration." in p for p in server.prompts))
         self.assertEqual(tools.check_model.spent, Decimal("0.0012"))
         for picture in result["pictures"]:
             jpeg = work_pictures.resolve(tools, picture["reference"])
             self.assertTrue(jpeg.startswith(b"\xff\xd8"))
+
+    async def test_the_shared_style_is_checked_and_a_lost_style_redraws(self) -> None:
+        server = FakeServer(self.clock)
+        per_picture = server.per + work_pictures.CHECK_SECONDS
+        tools = tools_for(
+            "subject|chat-style",
+            deadline=self.clock[0]
+            + work_pictures.CLOSING_RESERVE_SECONDS
+            + 2 * per_picture
+            + 87 * work_pictures.CHECK_SECONDS,
+        )
+        style = "a cool-toned 1960s screen-print travel poster"
+        check = self.checker(
+            (f"The picture is in the style of {style}",),
+            (f"The picture is in the style of {style}",),
+        )
+        result = await work_pictures.execute(
+            tools,
+            json.dumps(
+                {
+                    "items": [
+                        {
+                            "label": "harbor",
+                            "description": "a small harbor with fishing boats",
+                        }
+                    ],
+                    "style": style,
+                }
+            ),
+            900,
+            server=server,
+            call=check,
+        )
+        self.assertIn(
+            "a cool-toned 1960s screen-print travel poster", server.prompts[0]
+        )
+        statements = check.await_args_list[0].args[0]["messages"][1]["content"][0][
+            "text"
+        ]
+        self.assertIn(f"The picture is in the style of {style}", statements)
+        self.assertEqual(len(server.prompts), 2)
+        self.assertEqual(result["pictures"][0]["checked"], "does_not_match")
 
     async def test_what_does_not_fit_in_the_turn_is_named_with_its_time(self) -> None:
         # 75 s are kept for the document and the answer: 140 s leave room for
@@ -145,7 +199,7 @@ class WorkPictureTests(unittest.IsolatedAsyncioTestCase):
             items(5),
             900,
             server=FakeServer(self.clock),
-            call=self.checker(*[True] * 5),
+            call=self.checker((), ()),
         )
         self.assertEqual(len(result["pictures"]), 2)
         self.assertEqual(result["not_drawn"], ["item 2", "item 3", "item 4"])
@@ -163,7 +217,11 @@ class WorkPictureTests(unittest.IsolatedAsyncioTestCase):
         later = tools_for("subject|chat-b", deadline=self.clock[0] + 600)
         server = FakeServer(self.clock)
         again = await work_pictures.execute(
-            later, items(5), 900, server=server, call=self.checker(*[True] * 3)
+            later,
+            items(5),
+            900,
+            server=server,
+            call=self.checker((), (), ()),
         )
         self.assertEqual(len(again["pictures"]), 5)
         self.assertEqual(sum(p["reused"] for p in again["pictures"]), 2)
@@ -173,7 +231,14 @@ class WorkPictureTests(unittest.IsolatedAsyncioTestCase):
         tools = tools_for("subject|chat-c", deadline=self.clock[0] + 600)
         server = FakeServer(self.clock)
         result = await work_pictures.execute(
-            tools, items(1), 900, server=server, call=self.checker(False, False)
+            tools,
+            items(1),
+            900,
+            server=server,
+            call=self.checker(
+                ("The picture shows item 0: a plain object number 0",),
+                ("The picture shows item 0: a plain object number 0",),
+            ),
         )
         self.assertEqual(len(server.prompts), 2)
         self.assertEqual(result["pictures"][0]["checked"], "does_not_match")
@@ -188,7 +253,11 @@ class WorkPictureTests(unittest.IsolatedAsyncioTestCase):
             items(1),
             900,
             server=server,
-            call=self.checker([True, True], [True, True], [True, True]),
+            call=self.checker(
+                (work_pictures.WRITING_SHOWN,),
+                (work_pictures.WRITING_SHOWN,),
+                (work_pictures.WRITING_SHOWN,),
+            ),
         )
         # Writing found: drawn twice more, with blank surfaces asked.
         self.assertEqual(len(server.prompts), 3)
@@ -212,7 +281,11 @@ class WorkPictureTests(unittest.IsolatedAsyncioTestCase):
             items(2),
             900,
             server=server,
-            call=self.checker(True, [True, True], [True, True], True),
+            call=self.checker(
+                (work_pictures.WRITING_SHOWN,),
+                (work_pictures.WRITING_SHOWN,),
+                (),
+            ),
         )
         self.assertEqual(len(server.prompts), 4)
         self.assertEqual(len(result["pictures"]), 2)
@@ -228,7 +301,9 @@ class WorkPictureTests(unittest.IsolatedAsyncioTestCase):
             items(1),
             900,
             server=server,
-            call=self.checker([True, True], [True, True], True),
+            call=self.checker(
+                (work_pictures.WRITING_SHOWN,), (work_pictures.WRITING_SHOWN,)
+            ),
         )
         self.assertEqual(len(server.prompts), 2)
         self.assertEqual(result["left_out"], ["item 0"])
@@ -240,7 +315,7 @@ class WorkPictureTests(unittest.IsolatedAsyncioTestCase):
         # writing is shown, a doubtful close-up stays; asked whether none is
         # shown, it was left out (two pictures asked, one kept).
         tools = tools_for("subject|chat-l", deadline=self.clock[0] + 600)
-        check = self.checker(True, True)
+        check = self.checker((), ())
         result = await work_pictures.execute(
             tools, items(2), 900, server=FakeServer(self.clock), call=check
         )
@@ -255,7 +330,7 @@ class WorkPictureTests(unittest.IsolatedAsyncioTestCase):
     async def test_words_asked_inside_a_picture_are_drawn_and_checked(self) -> None:
         tools = tools_for("subject|chat-i", deadline=self.clock[0] + 600)
         server = FakeServer(self.clock)
-        check = self.checker([True, True])
+        check = self.checker(())
         arguments = json.dumps(
             {"items": [{"label": "sign", "description": "a shop sign", "text": "OPEN"}]}
         )
@@ -280,7 +355,7 @@ class WorkPictureTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_reference_resolves_only_in_its_conversation(self) -> None:
         tools = tools_for("subject|chat-e", deadline=self.clock[0] + 600)
         result = await work_pictures.execute(
-            tools, items(1), 900, server=FakeServer(self.clock), call=self.checker(True)
+            tools, items(1), 900, server=FakeServer(self.clock), call=self.checker(())
         )
         reference = result["pictures"][0]["reference"]
         other = tools_for("other|chat-e", deadline=0)
@@ -299,7 +374,7 @@ class WorkPictureTests(unittest.IsolatedAsyncioTestCase):
             items(2),
             900,
             server=FakeServer(self.clock),
-            call=self.checker(True, True),
+            call=self.checker((), ()),
         )
         first, second = (p["reference"] for p in result["pictures"])
         text = f"# Things\n\n## One\n\n![item 0]({first})\n\nthe first\n\n## Two\n\n![item 1]({second})\n\nthe second\n"
