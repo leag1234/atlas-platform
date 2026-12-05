@@ -53,6 +53,12 @@ class HarmlessRedirectionTests(unittest.TestCase):
         for hint in REMOTE_FIX_HINTS.values():
             self.assertNotRegex(hint.lower(), r"no access|cannot access")
 
+    def test_shell_shape_hint_names_the_rewrites_that_work(self) -> None:
+        hint = REMOTE_FIX_HINTS["unsupported_shell_syntax"]
+        self.assertIn("literal path or value", hint)
+        self.assertIn("several lines", hint)
+        self.assertIn("project script", hint)
+
 
 if __name__ == "__main__":
     unittest.main()

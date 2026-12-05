@@ -227,7 +227,7 @@ kind is one of:
 - "app": something interactive to USE in the browser: game, quiz, flashcards, tool, calculator, converter, timer, simulator, music or drum toy, interactive chart, small web page.
 - "file": a real document, data, slides, code or archive to download: Word, Excel, PowerPoint, PDF, CSV or Markdown file, spreadsheet, slide deck, a CV, a text asked as a document or a file.
 - "run": code or tests to execute, data to compute by running a program, or a program to build that is not a single web page (Python script, bot, server, API, scraper). A script or function only to write and show is "answer". A request to run code that appears earlier in the conversation (the user's or yours), as it is or with a value changed, is "run" with follow_up true.
-- "remote": an action on a computer the user owns and reaches over SSH or connected to this assistant (their server, VPS, NAS, laptop, a named machine), including connecting, renaming, forgetting, removing or disconnecting one of those machines. Bookings, payments, phone calls, messages to people and smart-home devices are not "remote": they are "other".
+- "remote": an action on a computer the user owns and reaches over SSH or connected to this assistant (their server, VPS, NAS, laptop, a named machine), including connecting one, asking for setup instructions or a command to let this assistant run commands on it, and renaming, forgetting, removing or disconnecting one of those machines. Bookings, payments, phone calls, messages to people and smart-home devices are not "remote": they are "other".
 - "other": none of these.
 
 file_format, only when kind is "file" or "drawing", else null: "docx", "xlsx", "pptx", "pdf", "csv", "md", "svg", "png", "jpg", "jpeg", "webp" or "gif"; null when no format is named or clearly implied. A spreadsheet, budget or tracking table is "xlsx"; a slide deck "pptx"; a Word document "docx". A picture asked as an image file, or as a file whose name has an image extension, is "drawing" with that image format. "file" is not for pictures.
@@ -278,6 +278,7 @@ After an assistant turn that delivered a picture: "the image file does not show 
 "écris un script python qui trie mes photos par date et lance-le" {"kind": "run", "file_format": null, "follow_up": false, "needs_research": false, "needs_location": false, "origin": null}
 "vérifie l'espace disque de mon VPS" {"kind": "remote", "file_format": null, "follow_up": false, "needs_research": false, "needs_location": false, "origin": null}
 "oublie mon ordi portable" {"kind": "remote", "file_format": null, "follow_up": false, "needs_research": false, "needs_location": false, "origin": null}
+"how do I let you run things on my home lab box? send me whatever I need to paste" {"kind": "remote", "file_format": null, "follow_up": false, "needs_research": false, "needs_location": false, "origin": null}
 After an assistant turn that delivered an app: "rends les boutons plus gros" {"kind": "app", "file_format": null, "follow_up": true, "needs_research": false, "needs_location": false, "origin": null, "changes_delivered": true}
 After an assistant turn that delivered an app: "l'écran reste vide" {"kind": "app", "file_format": null, "follow_up": true, "needs_research": false, "needs_location": false, "origin": null, "changes_delivered": true}
 After an assistant turn that delivered a file: "the button does nothing" {"kind": "file", "file_format": null, "follow_up": true, "needs_research": false, "needs_location": false, "origin": null, "changes_delivered": true}
@@ -1093,6 +1094,12 @@ def capability_statement() -> str:
             "delivered by this assistant's Work mode. If one reaches this answer, "
             "give the requested content itself; never say the capability does not "
             "exist."
+        )
+        parts.append(
+            "The member's own machines are reached by this assistant's machine "
+            "tools: it can declare, connect, verify, use, rename or remove them. "
+            "If one reaches this answer, give the setup or connection command "
+            "itself; never say that connecting a member machine is unavailable."
         )
     elif os.environ.get("ATLAS_TERMINAL_ENABLED") == "1":
         # The service renders a requested file from the answer (stable included).

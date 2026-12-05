@@ -31,8 +31,10 @@ REMOTE_FIX_HINTS = {
     "unsupported_shell_syntax": (
         "The command was refused before running, the machine is still available. Allowed: simple "
         "commands joined by |, &&, || or ;, and redirections to /dev/null or 2>&1. Not allowed: $, "
-        "backquotes, subshells, other redirections, variable assignments. Rewrite the command "
-        "within these rules and run it again."
+        "backquotes, subshells, other redirections, variable assignments. Do not use shell variables "
+        "or command substitution: write the literal path or value. Do not send several lines or "
+        "variable assignments: put them in a project script and run that script with its interpreter. "
+        "Rewrite the command within these rules and run it again."
     ),
     "unsupported_shell_indirection": (
         "The command was refused before running, the machine is still available. Do not wrap "
