@@ -131,6 +131,55 @@ class Readback:
         ]
 
 
+def xlsx_chart_counts(raw: bytes) -> list[int]:
+    """Charts per worksheet, in workbook order, read from the package relationships.
+
+    openpyxl does not load the charts of a workbook opened read-only (and drops them
+    from existing files in some versions): a produced file with a chart counted 0 and
+    its "with a chart" requirement failed (staging 2026-12-05).
+    """
+    from posixpath import dirname, join, normpath
+    from xml.etree import ElementTree
+
+    rel_ns = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+    sheet_ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    office_rel = (
+        "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+    )
+
+    def rels(package: zipfile.ZipFile, part: str) -> dict[str, tuple[str, str]]:
+        name = join(dirname(part), "_rels", part.rsplit("/", 1)[-1] + ".rels")
+        if name not in package.namelist():
+            return {}
+        root = ElementTree.fromstring(package.read(name))
+        return {
+            r.get("Id", ""): (
+                r.get("Type", ""),
+                # Targets are relative to the part, or absolute from the package root.
+                target[1:]
+                if (target := r.get("Target", "")).startswith("/")
+                else normpath(join(dirname(part), target)),
+            )
+            for r in root.iter(rel_ns + "Relationship")
+        }
+
+    counts: list[int] = []
+    with zipfile.ZipFile(io.BytesIO(raw)) as package:
+        book = "xl/workbook.xml"
+        targets = rels(package, book)
+        root = ElementTree.fromstring(package.read(book))
+        for sheet in root.iter(sheet_ns + "sheet"):
+            _, part = targets.get(sheet.get(office_rel, ""), ("", ""))
+            charts = 0
+            for kind, drawing in rels(package, part).values():
+                if kind.endswith("/drawing"):
+                    charts += sum(
+                        t.endswith("/chart") for t, _ in rels(package, drawing).values()
+                    )
+            counts.append(charts)
+    return counts
+
+
 def _one_line(text: str) -> str:
     return " ".join(text.split())
 

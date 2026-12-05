@@ -462,14 +462,17 @@ def _pdf(path: Path) -> View:
 def _workbook(path: Path) -> View:
     import openpyxl
 
+    from packages.doc_render.readback import xlsx_chart_counts
+
     view = View("workbook")
+    charts = xlsx_chart_counts(path.read_bytes())
     book = openpyxl.load_workbook(str(path), read_only=True, data_only=False)
     for number, sheet in enumerate(book.worksheets, start=1):
         if number > MAX_PAGES:
             break
         view.pages = number
         view.add("heading", sheet.title, number, "title")
-        for _ in getattr(sheet, "_charts", ()):
+        for _ in range(charts[number - 1] if number <= len(charts) else 0):
             view.add("chart", "", number)
         for row in sheet.iter_rows(max_row=500, max_col=40, values_only=True):
             for value in row:
