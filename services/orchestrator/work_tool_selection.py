@@ -208,16 +208,17 @@ class WorkToolSelection:
 
         from services.orchestrator import connector_tools
 
-        if connector_tools.enabled():
-            # Connector setup joins the machine setup group when enabled.
-            self.groups["remote"] = (*self.groups["remote"], *connector_tools.NAMES)
         if relay_enabled():
             # The user's own computer, connected through the Atlas relay.
             self.groups["remote"] = (
-                *GROUPS["remote"],
+                *self.groups["remote"],
                 "machine_connect",
                 "remote_write_file",
             )
+        if connector_tools.enabled():
+            # Connector setup joins the machine setup group when enabled (after
+            # the relay tools: each addition extends the group, none resets it).
+            self.groups["remote"] = (*self.groups["remote"], *connector_tools.NAMES)
         from services.orchestrator.work_pictures import enabled as pictures_enabled
 
         if pictures_enabled():
@@ -312,6 +313,14 @@ class WorkToolSelection:
             "files (list/read/search/write/organize).",
             "files (list/read/search/write/organize), remote (the user's own machines over SSH: add/verify/list/change/forget; list targets/run/status/fetch on a verified or granted machine).",
         )
+        from services.orchestrator import connector_tools
+
+        if connector_tools.enabled() and "MCP" not in switch["description"]:
+            switch["description"] = switch["description"].replace(
+                "on a verified or granted machine).",
+                "on a verified or granted machine; the user's own MCP servers: add/list/forget a connector).",
+                1,
+            )
 
     def add_connectors(self, selection: Any) -> None:
         self.groups.update(selection.groups)
