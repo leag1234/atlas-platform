@@ -201,12 +201,26 @@ class ListingTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ParsePatchTests(unittest.TestCase):
+    def test_binary_patch_paths_keep_new_or_modified_classification(self) -> None:
+        patch = (
+            "diff --git a/folder-a/chart.png b/folder-a/chart.png\n"
+            "new file mode 100644\nindex 0000000..1111111\nGIT binary patch\n"
+            "diff --git a/folder-a/data.csv b/folder-a/data.csv\n"
+            "index 1111111..2222222 100644\n--- a/folder-a/data.csv\n"
+            "+++ b/folder-a/data.csv\nGIT binary patch\n"
+        )
+        new, modified, binary = parse_patch(patch)
+        self.assertEqual(new, ["folder-a/chart.png"])
+        self.assertEqual(modified, ["folder-a/data.csv"])
+        self.assertEqual(binary, {"folder-a/chart.png", "folder-a/data.csv"})
+
     def test_new_modified_and_binary(self) -> None:
         new, modified, binary = parse_patch(PATCH)
         self.assertEqual(
             new,
             [
                 "folder-a/new.py",
+                "folder-a/bin.dat",
                 "folder-a/node_modules/x/index.js",
                 "folder-a/image.png",
                 "folder-a/Dockerfile",
@@ -318,6 +332,57 @@ class SaveNewFilesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [item["path"] for item in report["saved"]],
             [path.rsplit("/", 1)[1] for path, _ in cases],
+        )
+
+    async def test_publishes_command_created_files_in_subfolders(self) -> None:
+        cases = [
+            ("folder-a/results/survey.csv", b"city,visits\nParis,12\n"),
+            ("folder-a/reports/notes.md", b"# Field notes\n\nThree sites visited.\n"),
+            ("folder-a/results/plain.txt", b"Measurements complete.\n"),
+        ]
+        patch = "".join(
+            f"diff --git a/{path} b/{path}\nnew file mode 100644\n"
+            f"--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+created\n"
+            for path, _ in cases
+        )
+        workspace = FakeWorkspace(patch, dict(cases))
+        execution = FakeExecution()
+        tools = FakeTools()
+        with mock.patch.object(terminal_client, "ProjectPublisher", FakePublisher):
+            report = await save_new_files(execution, workspace, tools, [])
+        publisher = FakePublisher.instances[0]
+        self.assertEqual(
+            [call["name"] for call in publisher.calls],
+            ["results/survey.csv", "reports/notes.md", "results/plain.txt"],
+        )
+        self.assertEqual(
+            [item["path"] for item in report["saved"]],
+            ["results/survey.csv", "reports/notes.md", "results/plain.txt"],
+        )
+
+    async def test_command_created_cache_and_binary_files_stay_out(self) -> None:
+        cases = [
+            ("folder-a/.pytest_cache/cache.txt", b"cache\n"),
+            ("folder-a/build/output.bin", b"\x00\x01"),
+        ]
+        patch = "".join(
+            f"diff --git a/{path} b/{path}\nnew file mode 100644\n"
+            f"--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+created\n"
+            for path, _ in cases
+        )
+        workspace = FakeWorkspace(patch, dict(cases))
+        execution = FakeExecution()
+        tools = FakeTools()
+        with mock.patch.object(terminal_client, "ProjectPublisher", FakePublisher):
+            report = await save_new_files(execution, workspace, tools, [])
+        self.assertEqual(report["saved"], [])
+        self.assertEqual(FakePublisher.instances[0].calls, [])
+        self.assertEqual(
+            report["skipped"],
+            [
+                {"path": "folder-a/.pytest_cache/cache.txt", "reason": "cache"},
+                {"path": "folder-a/build/output.bin", "reason": "type"},
+            ],
         )
 
     async def test_malformed_image_binaries_are_not_published(self) -> None:
