@@ -164,11 +164,26 @@ async def authenticate(request: Request, payload: ChatRequest) -> None:
         return
     if os.environ.get("ATLAS_MCP_CONNECTORS") != "1":
         return
-    browser_origin(request)
+    # Browser calls keep the strict origin check; the chat interface backend
+    # calls server to server, without fetch metadata, like the chat endpoint.
+    browser = (
+        request.headers.get("origin") is not None
+        or request.headers.get("sec-fetch-site") is not None
+    )
+    if browser:
+        browser_origin(request)
     async with aiohttp.ClientSession(
         trust_env=False, timeout=aiohttp.ClientTimeout(total=10)
     ) as client:
-        subject = payload._project_subject or await verified_subject(request, client)
+        if payload._project_subject:
+            subject = payload._project_subject
+        elif browser:
+            subject = await verified_subject(request, client)
+        else:
+            # The verified email the interface forwards, as for chat Work.
+            subject = request.headers.get("x-openwebui-user-email", "").strip()
+            if "@" not in subject:
+                return
         if (
             payload.org_id
             and payload.connector_org_id
@@ -179,9 +194,14 @@ async def authenticate(request: Request, payload: ChatRequest) -> None:
         if org is not None:
             org = str(UUID(org))
         if org is None:
-            memberships = (await broker_identity(client, subject, None, None))[
-                "memberships"
-            ]
+            try:
+                memberships = (await broker_identity(client, subject, None, None))[
+                    "memberships"
+                ]
+            except ProjectError:
+                # Not a member (a service identity, a health check): the turn
+                # goes on without connectors instead of failing.
+                return
             if len(memberships) != 1:
                 # Ordinary chat cannot guess an organization for multi-org members.
                 return
