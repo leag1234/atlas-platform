@@ -137,15 +137,34 @@ def append_deliverable_links(
             f"]({route})",
             answer,
         )
+    shown = dict(links)
     if deliverable_image(deliverable):
+        # The preview link, in the answer's language, becomes the picture itself.
         preview_route = links[1][0]
-        preview_link = f"[Preview]({preview_route})"
-        if preview_link in answer:
-            answer = answer.replace(
-                preview_link,
-                f"![{deliverable.get('name', 'Preview')}]({preview_route})",
+        name = (
+            (
+                PurePosixPath(
+                    str(
+                        deliverable.get("relative_path")
+                        or deliverable.get("name")
+                        or ""
+                    )
+                ).name
+                or "image"
             )
-    missing = [link for route, link in links if f"]({route})" not in answer]
+            .replace("[", "(")
+            .replace("]", ")")
+        )
+        shown[preview_route] = f"![{name}]({preview_route})"
+        # Whatever words the link carries (the answer's language, the model's own),
+        # a link to the image's preview becomes the picture.
+        answer = re.sub(
+            r"(?<!!)\[[^\]\n]*\]\(" + re.escape(preview_route) + r"\)",
+            # The route is made of UUIDs and fixed words: safe as a replacement.
+            lambda _: shown[preview_route],
+            answer,
+        )
+    missing = [shown[route] for route, _ in links if f"]({route})" not in answer]
     return answer + "\n\n" + " · ".join(missing) if missing else answer
 
 

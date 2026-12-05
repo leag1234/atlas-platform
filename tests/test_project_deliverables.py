@@ -2432,11 +2432,19 @@ class LocalizedDeliverableLinkTests(unittest.TestCase):
             },
             "relative_path": "chart.png",
         }
-        answer = f"Here is the chart. [Preview]({prefix}/preview)"
-        expected = f"Here is the chart. ![Preview]({prefix}/preview)"
+        for label in ("Preview", "Aperçu", "voir le graphique"):
+            with self.subTest(label=label):
+                answer = f"Here is the chart. [{label}]({prefix}/preview)"
+                expected = f"Here is the chart. ![chart.png]({prefix}/preview)"
+                self.assertEqual(
+                    append_deliverable_links(answer, receipt, org, project),
+                    expected + f"\n\n[Download chart.png]({prefix}/download)",
+                )
+        # A French answer: the appended links are French, the picture is still shown.
         self.assertEqual(
-            append_deliverable_links(answer, receipt, org, project),
-            expected + f"\n\n[Download chart.png]({prefix}/download)",
+            append_deliverable_links("Voici.", receipt, org, project, lang="fr"),
+            "Voici.\n\n"
+            f"[Télécharger chart.png]({prefix}/download) · ![chart.png]({prefix}/preview)",
         )
 
 
