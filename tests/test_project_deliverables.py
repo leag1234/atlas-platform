@@ -2356,5 +2356,96 @@ class LocalizedDeliverableLinkTests(unittest.TestCase):
         other = f"[Other]({prefix[:-36]}{uuid4()}/download)"
         self.assertEqual(add(other), other + "\n\n" + english)
 
+    def test_image_deliverables_render_inline_and_non_images_stay_links(self) -> None:
+        from uuid import uuid4
+
+        from services.orchestrator.file_results import (
+            append_deliverable_links,
+            project_deliverable_links,
+        )
+
+        org, project, identifier = str(uuid4()), str(uuid4()), str(uuid4())
+        prefix = f"/api/atlas/orgs/{org}/projects/{project}/deliverables/{identifier}"
+
+        def receipt(name: str, mime: str) -> dict[str, object]:
+            return {
+                "id": identifier,
+                "org_id": org,
+                "project_id": project,
+                "download_route": prefix + "/download",
+                "mime": mime,
+                "sha256": "a" * 64,
+                "validation": {
+                    "status": "passed",
+                    "verifier_exit": 0,
+                    "artifact_sha256": "a" * 64,
+                },
+                "relative_path": name,
+            }
+
+        for name, mime in (
+            ("chart.png", "image/png"),
+            ("photo.jpg", "image/jpeg"),
+            ("drawing.webp", "image/webp"),
+            ("animation.gif", "image/gif"),
+        ):
+            with self.subTest(name=name):
+                image = receipt(name, mime)
+                self.assertEqual(
+                    project_deliverable_links(image, org, project),
+                    f"[Download {name}]({prefix}/download) · "
+                    f"![{name}]({prefix}/preview)",
+                )
+                self.assertEqual(
+                    append_deliverable_links("Done.", image, org, project),
+                    "Done.\n\n"
+                    f"[Download {name}]({prefix}/download) · "
+                    f"![{name}]({prefix}/preview)",
+                )
+
+        text = receipt("notes.md", "text/markdown")
+        self.assertEqual(
+            project_deliverable_links(text, org, project),
+            f"[Download notes.md]({prefix}/download) · [Preview]({prefix}/preview)",
+        )
+
+    def test_an_existing_image_preview_link_becomes_inline_without_duplicates(
+        self,
+    ) -> None:
+        from uuid import uuid4
+
+        from services.orchestrator.file_results import append_deliverable_links
+
+        org, project, identifier = str(uuid4()), str(uuid4()), str(uuid4())
+        prefix = f"/api/atlas/orgs/{org}/projects/{project}/deliverables/{identifier}"
+        receipt: dict[str, object] = {
+            "id": identifier,
+            "org_id": org,
+            "project_id": project,
+            "download_route": prefix + "/download",
+            "mime": "image/png",
+            "sha256": "a" * 64,
+            "validation": {
+                "status": "passed",
+                "verifier_exit": 0,
+                "artifact_sha256": "a" * 64,
+            },
+            "relative_path": "chart.png",
+        }
+        for label in ("Preview", "Aperçu", "voir le graphique"):
+            with self.subTest(label=label):
+                answer = f"Here is the chart. [{label}]({prefix}/preview)"
+                expected = f"Here is the chart. ![chart.png]({prefix}/preview)"
+                self.assertEqual(
+                    append_deliverable_links(answer, receipt, org, project),
+                    expected + f"\n\n[Download chart.png]({prefix}/download)",
+                )
+        # A French answer: the appended links are French, the picture is still shown.
+        self.assertEqual(
+            append_deliverable_links("Voici.", receipt, org, project, lang="fr"),
+            "Voici.\n\n"
+            f"[Télécharger chart.png]({prefix}/download) · ![chart.png]({prefix}/preview)",
+        )
+
 
 load_tests = own_tests.only_own(__name__)

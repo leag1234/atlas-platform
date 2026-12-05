@@ -627,11 +627,12 @@
     link.addEventListener('click', event => { if (!window.atlasSideView) return; event.preventDefault(); window.atlasSideView.open(app.descriptor).catch(() => {}); });
     return link;
   }
-  // Generated images (raster or drawing) are served by this instance under /images/; the chat shows them inline.
+  // Generated images and verified Work previews are served by this instance; the chat shows them inline.
   const generatedImage = /^\/images\/(?:svg\/)?[a-f0-9]{32}$/;
+  const deliverablePreview = /^\/api\/atlas\/orgs\/[0-9a-f-]{36}\/projects\/[0-9a-f-]{36}\/deliverables\/[0-9a-f-]{36}\/preview$/;
   function answerImage(source, alt) {
     let url; try { url = new URL(source, location.origin); } catch { return null; }
-    if (url.username || url.password || !generatedImage.test(url.pathname)) return null;
+    if (url.username || url.password || url.origin !== location.origin || !(generatedImage.test(url.pathname) || deliverablePreview.test(url.pathname))) return null;
     const image = node('img'); image.src = url.pathname; image.alt = alt || ''; image.loading = 'lazy'; image.decoding = 'async';
     return image;
   }

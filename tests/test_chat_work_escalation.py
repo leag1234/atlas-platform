@@ -963,7 +963,11 @@ class DroppedConnectionTests(unittest.IsolatedAsyncioTestCase):
                 pass
 
             async def public(
-                self, method: str, path: str
+                self,
+                method: str,
+                path: str,
+                body: bytes = b"",
+                headers: dict[str, str] | None = None,
             ) -> tuple[int, dict[str, object]]:
                 return 200, {
                     "conversation_id": "123e4567-e89b-12d3-a456-426614174003",
@@ -972,7 +976,11 @@ class DroppedConnectionTests(unittest.IsolatedAsyncioTestCase):
                 }
 
             async def call(
-                self, operation: str, data: dict[str, object]
+                self,
+                operation: str,
+                data: dict[str, object],
+                key: str | None = None,
+                **_: object,
             ) -> dict[str, object]:
                 acquired.append(str(data["request_id"]))
                 raise RuntimeError("stop after acquire")
@@ -985,6 +993,7 @@ class DroppedConnectionTests(unittest.IsolatedAsyncioTestCase):
         fresh = "123e4567-e89b-12d3-a456-426614174099"
         with (
             patch("services.orchestrator.code_api.ExecutionBroker", Broker),
+            patch("services.orchestrator.project_transcript.TranscriptBroker", Broker),
             patch("services.orchestrator.code_mode.settings", return_value=None),
         ):
             for run_id in (None, fresh):

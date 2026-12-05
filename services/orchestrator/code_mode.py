@@ -1289,12 +1289,24 @@ async def process_work(
                     execution.session["base_file_versions"],
                     engine_result.state,
                 )
-                from services.orchestrator.file_results import append_deliverable_links
+                from services.orchestrator.file_results import (
+                    append_deliverable_links,
+                    deliverable_image,
+                )
 
                 for receipt in saved.get("receipts", []):
                     item.reponse = append_deliverable_links(
                         item.reponse, receipt, broker.org, broker.project, request.lang
                     )
+                    if deliverable_image(receipt):
+                        item.images.append(
+                            {
+                                "reference": receipt["download_route"].replace(
+                                    "/download", "/preview"
+                                ),
+                                "kind": "published",
+                            }
+                        )
                 item.reponse += project_file_lines(
                     saved, broker.org, broker.project, request.lang
                 )
@@ -1567,6 +1579,7 @@ async def process_work(
                 )
             from services.orchestrator.file_results import (
                 append_deliverable_links,
+                deliverable_image,
                 project_deliverable_links,
             )
 
@@ -1580,6 +1593,15 @@ async def process_work(
                 item.reponse = append_deliverable_links(
                     item.reponse, receipt, broker.org, broker.project, request.lang
                 )
+                if deliverable_image(receipt):
+                    item.images.append(
+                        {
+                            "reference": receipt["download_route"].replace(
+                                "/download", "/preview"
+                            ),
+                            "kind": "published",
+                        }
+                    )
             item.cout_eur = float(model.spent)
             item.tokens = {"in": model.input_tokens, "out": model.output_tokens}
             still_open = open_failures(tools.validation_failures, tools.deliverables)
@@ -1645,10 +1667,21 @@ async def process_work(
                 execution.session["base_file_versions"],
                 result.state,
             )
+            from services.orchestrator.file_results import deliverable_image
+
             for receipt in saved.get("receipts", []):
                 item.reponse = append_deliverable_links(
                     item.reponse, receipt, broker.org, broker.project, request.lang
                 )
+                if deliverable_image(receipt):
+                    item.images.append(
+                        {
+                            "reference": receipt["download_route"].replace(
+                                "/download", "/preview"
+                            ),
+                            "kind": "published",
+                        }
+                    )
             item.reponse += project_file_lines(
                 saved, broker.org, broker.project, request.lang
             )

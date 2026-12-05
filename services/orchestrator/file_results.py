@@ -94,6 +94,11 @@ LINK_WORDS = {
 }
 
 
+def deliverable_image(deliverable: dict[str, object]) -> bool:
+    """Whether the server-validated deliverable is an image."""
+    return str(deliverable.get("mime", "")).lower().startswith("image/")
+
+
 def project_deliverable_links(
     deliverable: dict[str, object], org: str, project: str, lang: str = "en"
 ) -> str:
@@ -132,8 +137,44 @@ def append_deliverable_links(
             f"]({route})",
             answer,
         )
-    missing = [link for route, link in links if f"]({route})" not in answer]
+    shown = dict(links)
+    if deliverable_image(deliverable):
+        # The preview link, in the answer's language, becomes the picture itself.
+        preview_route = links[1][0]
+        name = (
+            (
+                PurePosixPath(
+                    str(
+                        deliverable.get("relative_path")
+                        or deliverable.get("name")
+                        or ""
+                    )
+                ).name
+                or "image"
+            )
+            .replace("[", "(")
+            .replace("]", ")")
+        )
+        shown[preview_route] = f"![{name}]({preview_route})"
+        # Whatever words the link carries (the answer's language, the model's own),
+        # a link to the image's preview becomes the picture.
+        answer = _picture_links(answer, preview_route, shown[preview_route])
+    missing = [shown[route] for route, _ in links if f"]({route})" not in answer]
     return answer + "\n\n" + " · ".join(missing) if missing else answer
+
+
+def _picture_links(answer: str, route: str, picture: str) -> str:
+    """Every markdown link to `route`, whatever its words, becomes `picture`."""
+    target = "](" + route + ")"
+    out, rest = [], answer
+    while (end := rest.find(target)) != -1:
+        start = rest.rfind("[", 0, end)
+        if start == -1 or "\n" in rest[start:end] or rest[start - 1 : start] == "!":
+            out.append(rest[: end + len(target)])
+        else:
+            out.append(rest[:start] + picture)
+        rest = rest[end + len(target) :]
+    return "".join(out) + rest
 
 
 def _deliverable_links(
@@ -166,5 +207,10 @@ def _deliverable_links(
     label = label.replace("[", "(").replace("]", ")")
     return (
         (f"{prefix}/download", f"[{label}]({prefix}/download)"),
-        (f"{prefix}/preview", f"[{preview}]({prefix}/preview)"),
+        (
+            f"{prefix}/preview",
+            f"![{name or preview}]({prefix}/preview)"
+            if deliverable_image(deliverable)
+            else f"[{preview}]({prefix}/preview)",
+        ),
     )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import base64
 from pathlib import Path
 import unittest
 from typing import Any
@@ -15,6 +16,7 @@ PROJECT = "20000000-0000-4000-8000-000000000001"
 CONVERSATION = "30000000-0000-4000-8000-000000000001"
 SESSION = "40000000-0000-4000-8000-000000000001"
 VERSION = "50000000-0000-4000-8000-000000000001"
+DELIVERABLE = "60000000-0000-4000-8000-000000000001"
 BASE = f"/api/atlas/orgs/{ORG}/projects/{PROJECT}"
 
 
@@ -27,6 +29,7 @@ class ProjectComposerTests(unittest.TestCase):
         self.calls: list[tuple[str, str, Any]] = []
         self.projects: list[dict[str, str]] = [{"id": PROJECT, "name": "Example"}]
         self.turns: list[dict[str, Any]] = []
+        self.deliverables: list[dict[str, Any]] = []
         self.events: list[dict[str, Any]] = []
         self.approvals: list[dict[str, Any]] = []
         self.errors: list[str] = []
@@ -71,6 +74,14 @@ class ProjectComposerTests(unittest.TestCase):
                 + (ROOT / "services/orchestrator" / filename).read_text(),
             )
             return
+        if path == "/static/atlas/vendor/marked/marked.esm.js":
+            route.fulfill(
+                content_type="text/javascript; charset=utf-8",
+                body=(
+                    ROOT / "services/orchestrator/static/vendor/marked/marked.esm.js"
+                ).read_text(),
+            )
+            return
         value: Any = {"items": [], "next_cursor": None}
         if path == "/api/atlas/me":
             value = {
@@ -98,6 +109,13 @@ class ProjectComposerTests(unittest.TestCase):
             value["items"] = [{"id": CONVERSATION, "title": "Document discussion"}]
         elif path.endswith("/turns"):
             value["items"] = self.turns
+        elif path == BASE + f"/deliverables/{DELIVERABLE}/preview":
+            route.fulfill(
+                content_type="image/png",
+                headers={"Set-Cookie": "atlas_session=synthetic"},
+                body=self.png,
+            )
+            return
         elif path == BASE + "/files":
             value["items"] = [
                 {
@@ -110,6 +128,8 @@ class ProjectComposerTests(unittest.TestCase):
                     "availability": "retained",
                 }
             ]
+        elif path == BASE + "/deliverables":
+            value["items"] = self.deliverables
         elif path == BASE + "/instructions":
             value = {"version": 1, "text": "Keep originals"}
         elif path.endswith("/ledger/summary"):
@@ -275,6 +295,16 @@ class ProjectComposerTests(unittest.TestCase):
                 state="completed",
                 content_refs=[dict(kind="answer", text=text)],
             )
+        ]
+        self.deliverables = [
+            {
+                "id": DELIVERABLE,
+                "turn_id": "request",
+                "request_id": "request",
+                "file_version_id": "70000000-0000-4000-8000-000000000001",
+                "filename": "chart.png",
+                "download_route": BASE + f"/deliverables/{DELIVERABLE}/download",
+            }
         ]
         self.mount()
         with self.assertRaisesRegex(AssertionError, "https://rag.example.com"):
@@ -545,6 +575,41 @@ class ProjectComposerTests(unittest.TestCase):
         decisions = [body for path, _, body in self.calls if path.endswith("/decision")]
         self.assertEqual(
             decisions, [{"allow": False, "action_digest": "synthetic-digest"}]
+        )
+
+    def test_verified_image_deliverable_renders_inline_with_download_link(self) -> None:
+        from playwright.sync_api import expect
+
+        self.png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8AA"
+            "AwAA/AL+4m1AAAAASUVORK5CYII="
+        )
+        preview = BASE + f"/deliverables/{DELIVERABLE}/preview"
+        download = BASE + f"/deliverables/{DELIVERABLE}/download"
+        self.turns = [
+            dict(
+                id="image-turn",
+                request_id="request",
+                action="work",
+                state="completed",
+                content_refs=[
+                    dict(
+                        kind="answer",
+                        text=f"Here is the chart. [Download chart.png]({download}) · ![chart.png]({preview})",
+                    )
+                ],
+            )
+        ]
+        self.mount()
+        image = self.page.locator(".atlas-project-turn .answer img")
+        expect(image).to_be_visible()
+        self.assertGreater(image.evaluate("element => element.naturalWidth"), 0)
+        self.assertGreater(image.evaluate("element => element.naturalHeight"), 0)
+        self.assertEqual(image.get_attribute("src"), preview)
+        download_link = self.page.get_by_role("link", name="Download chart.png")
+        self.assertEqual(
+            download_link.get_attribute("href"),
+            self.page.url.split("/project-mode")[0] + download,
         )
 
     def test_file_preview_stays_scoped_and_local_inventory_unknown(self) -> None:
