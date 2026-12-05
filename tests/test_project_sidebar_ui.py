@@ -116,7 +116,11 @@ class ImportedDrawingTests(unittest.TestCase):
     def test_images_outside_the_instance_routes_are_not_loaded(self) -> None:
         js = read("project_mode.js")
         body = js[js.index("function answerImage") :][:400]
-        self.assertIn("!generatedImage.test(url.pathname)", body)
+        self.assertIn(
+            "!(generatedImage.test(url.pathname) || deliverablePreview.test(url.pathname))",
+            body,
+        )
+        self.assertIn("url.origin !== location.origin", body)
         self.assertIn("image.src = url.pathname", body)
 
 

@@ -94,6 +94,11 @@ LINK_WORDS = {
 }
 
 
+def deliverable_image(deliverable: dict[str, object]) -> bool:
+    """Whether the server-validated deliverable is an image."""
+    return str(deliverable.get("mime", "")).lower().startswith("image/")
+
+
 def project_deliverable_links(
     deliverable: dict[str, object], org: str, project: str, lang: str = "en"
 ) -> str:
@@ -132,6 +137,14 @@ def append_deliverable_links(
             f"]({route})",
             answer,
         )
+    if deliverable_image(deliverable):
+        preview_route = links[1][0]
+        preview_link = f"[Preview]({preview_route})"
+        if preview_link in answer:
+            answer = answer.replace(
+                preview_link,
+                f"![{deliverable.get('name', 'Preview')}]({preview_route})",
+            )
     missing = [link for route, link in links if f"]({route})" not in answer]
     return answer + "\n\n" + " · ".join(missing) if missing else answer
 
@@ -166,5 +179,10 @@ def _deliverable_links(
     label = label.replace("[", "(").replace("]", ")")
     return (
         (f"{prefix}/download", f"[{label}]({prefix}/download)"),
-        (f"{prefix}/preview", f"[{preview}]({prefix}/preview)"),
+        (
+            f"{prefix}/preview",
+            f"![{name or preview}]({prefix}/preview)"
+            if deliverable_image(deliverable)
+            else f"[{preview}]({prefix}/preview)",
+        ),
     )
