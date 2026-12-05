@@ -14,6 +14,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+import zipfile
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -21,6 +22,9 @@ from uuid import uuid4
 import psycopg
 from psycopg.types.json import Jsonb
 from PIL import Image
+from docx import Document
+from openpyxl import Workbook
+from reportlab.pdfgen import canvas
 
 from packages.doc_render import render, verify
 from packages.doc_render.schema import Content, Section
@@ -1129,6 +1133,140 @@ class ProjectDeliverableTests(ProjectWorkTests):
         for receipt in tools.deliverables:
             self.assertEqual(
                 receipt["source_version_ids"], [s["version"] for s in sources]
+            )
+
+    def test_work_tools_publish_existing_office_files_without_rebuilding(self) -> None:
+        from openpyxl.chart import LineChart, Reference
+        from pptx import Presentation
+        from pptx.util import Inches
+
+        from services.orchestrator.code_api import ExecutionBroker
+        from services.orchestrator.code_mode import WorkExecution
+        from services.orchestrator.code_tools import WorkTools
+        from services.orchestrator.code_worker import perform
+        from services.orchestrator.loop import Call
+
+        self.publication_setup()
+        acquired = self.acquire()
+        self.assertEqual(acquired.status_code, 200)
+        execution = WorkExecution(
+            ExecutionBroker("editor", self.org, self.project),
+            acquired.json()["session"],
+            self.turn_id,
+        )
+
+        def workbook_bytes() -> bytes:
+            book = Workbook()
+            sheet = book.active
+            assert sheet is not None
+            sheet["A1"] = "Month"
+            sheet["B1"] = "Value"
+            for row, value in enumerate((12, 18, 15), start=2):
+                sheet[f"A{row}"] = f"M{row - 1}"
+                sheet[f"B{row}"] = value
+            sheet["C2"] = "=B2+B3"
+            chart = LineChart()
+            chart.title = "Trend"
+            chart.add_data(
+                Reference(sheet, min_col=2, min_row=1, max_row=4), titles_from_data=True
+            )
+            chart.set_categories(Reference(sheet, min_col=1, min_row=2, max_row=4))
+            sheet.add_chart(chart, "D2")
+            output = io.BytesIO()
+            book.save(output)
+            return output.getvalue()
+
+        def document_bytes() -> bytes:
+            document = Document()
+            document.add_paragraph("Prepared in the workspace")
+            picture = io.BytesIO()
+            Image.new("RGB", (4, 3), "#245").save(picture, format="PNG")
+            picture.seek(0)
+            document.add_picture(picture, width=Inches(1))
+            output = io.BytesIO()
+            document.save(output)
+            return output.getvalue()
+
+        def deck_bytes() -> bytes:
+            deck = Presentation()
+            slide = deck.slides.add_slide(deck.slide_layouts[6])
+            picture = io.BytesIO()
+            Image.new("RGB", (5, 4), "#532").save(picture, format="PNG")
+            picture.seek(0)
+            slide.shapes.add_picture(picture, Inches(1), Inches(1), width=Inches(2))
+            output = io.BytesIO()
+            deck.save(output)
+            return output.getvalue()
+
+        def report_bytes() -> bytes:
+            output = io.BytesIO()
+            pdf = canvas.Canvas(output, invariant=1)
+            pdf.drawString(50, 750, "Workspace report")
+            pdf.showPage()
+            pdf.save()
+            return output.getvalue()
+
+        files = {
+            "chart.xlsx": workbook_bytes(),
+            "image.docx": document_bytes(),
+            "picture.pptx": deck_bytes(),
+            "report.pdf": report_bytes(),
+        }
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(
+                os.environ,
+                {
+                    "ATLAS_RETRIEVAL_URL": self.retrieval_url,
+                    "ATLAS_PROJECT_IDENTITY_SECRET": os.urandom(32).hex(),
+                },
+            ),
+        ):
+            workspace = MagicMock()
+            workspace.invoke = AsyncMock(
+                side_effect=lambda name, data, timeout: perform(
+                    Path(directory), name, data
+                )
+            )
+            tools = WorkTools(workspace, execution)
+            for name, raw in files.items():
+                (Path(directory) / name).write_bytes(raw)
+
+            async def run() -> None:
+                for name in files:
+                    reply = await tools.execute(
+                        Call(
+                            str(uuid4()),
+                            "publish_document",
+                            json.dumps(dict(path=name, sources=[])),
+                        ),
+                        60,
+                    )
+                    self.assertNotIn("error", reply, reply)
+
+            asyncio.run(run())
+
+        self.assertEqual(len(tools.deliverables), len(files))
+        downloaded = {
+            receipt["relative_path"]: self.request(
+                "GET", receipt["download_route"], "viewer"
+            ).content
+            for receipt in tools.deliverables
+        }
+        self.assertEqual(downloaded, files)
+        with (
+            zipfile.ZipFile(io.BytesIO(files["chart.xlsx"])) as workbook,
+            zipfile.ZipFile(io.BytesIO(files["image.docx"])) as document,
+            zipfile.ZipFile(io.BytesIO(files["picture.pptx"])) as deck,
+        ):
+            self.assertTrue(
+                any(name.startswith("xl/charts/") for name in workbook.namelist())
+            )
+            self.assertTrue(
+                any(name.startswith("word/media/") for name in document.namelist())
+            )
+            self.assertTrue(
+                any(name.startswith("ppt/media/") for name in deck.namelist())
             )
 
     def test_chat_files_take_numbered_copies_and_project_names_stay(self) -> None:

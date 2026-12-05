@@ -89,7 +89,7 @@ class Organize(Arguments):
 
 class Publish(Arguments):
     path: str = Field(min_length=1, max_length=1024)
-    content: Content
+    content: Content | None = None
     sources: list[Input] = Field(max_length=100)
     strategy: Literal["created", "regenerated", "edited_in_place"] = "created"
 
@@ -640,10 +640,11 @@ async def publish(
             f"path ending in {wanted} (not {path.suffix})."
         )
 
+    structured = args.get("content") is not None
     calculated = (
         # Against the request, before anything is fetched or rendered.
         calculation_check(tools, Content.model_validate(args["content"]))
-        if path.suffix == ".xlsx"
+        if structured and path.suffix == ".xlsx"
         else ""
     )
 
@@ -695,6 +696,40 @@ async def publish(
     pictures: dict[str, bytes] = {}
     if path.suffix in TEXT_MIMES:
         document = text_document(args["content"], path.suffix)
+        content = None
+    elif not structured:
+        read = await tools.workspace.invoke(
+            "read_file_bytes", {"path": args["path"]}, remaining()
+        )
+        await execution.check()
+        if read.get("error"):
+            raise ValueError(str(read["error"]))
+        raw = base64.b64decode(read["content"], validate=True)
+        if not 0 < len(raw) <= 16 * 1024 * 1024:
+            raise ValueError("file_size_limit")
+        preview = await tools.workspace.invoke(
+            "read_document",
+            {
+                "file_id": str(uuid4()),
+                "version": str(uuid4()),
+                "content": base64.b64encode(raw).decode(),
+                "extension": path.suffix,
+            },
+            remaining(),
+        )
+        await execution.check()
+        if preview.get("error"):
+            raise ValueError(str(preview["error"]))
+        if not preview["coverage"]["complete"]:
+            raise ValueError("Document preview is incomplete")
+        text = "\n".join(
+            segment["text"]
+            for segment in preview["segments"]
+            if segment["text"].strip()
+        ).encode()
+        from services.orchestrator.terminal_client import VerifiedDocument
+
+        document = VerifiedDocument(raw, text, hashlib.sha256(raw).hexdigest())
         content = None
     else:
         content = asked_title_set(

@@ -92,6 +92,31 @@ class ProjectDocumentToolsTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
+    def test_workspace_file_bytes_are_read_with_path_and_size_guards(self) -> None:
+        raw = b"binary\x00bytes"
+        (self.root / "made.xlsx").write_bytes(raw)
+        reply = code_worker.perform(self.root, "read_file_bytes", {"path": "made.xlsx"})
+        self.assertEqual(reply, {"content": base64.b64encode(raw).decode()})
+
+        outside = self.root.parent / "outside.bin"
+        outside.write_bytes(b"secret")
+        self.addCleanup(outside.unlink)
+        with self.assertRaisesRegex(ValueError, "path_leaves_workspace"):
+            code_worker.perform(
+                self.root, "read_file_bytes", {"path": "../outside.bin"}
+            )
+
+        linked = self.root.parent / "linked.xlsx"
+        linked.symlink_to(self.root / "made.xlsx")
+        self.addCleanup(linked.unlink)
+        with self.assertRaisesRegex(ValueError, "symlinks_are_not_supported"):
+            code_worker.perform(self.root, "read_file_bytes", {"path": "linked.xlsx"})
+
+        large = self.root / "large.pdf"
+        large.write_bytes(b"x" * (16 * 1024 * 1024 + 1))
+        with self.assertRaisesRegex(ValueError, "file_size_limit"):
+            code_worker.perform(self.root, "read_file_bytes", {"path": "large.pdf"})
+
     def test_pdf_docx_xlsx_precise_locators_and_no_network(self) -> None:
         with patch.object(
             socket, "create_connection", side_effect=AssertionError("network forbidden")
