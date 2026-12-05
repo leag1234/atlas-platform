@@ -53,7 +53,9 @@ def file_footer(files: list[str], strategies: list[str], language: str) -> str:
     text = ""
     for url, strategy in zip(files, strategies, strict=True):
         filename = unquote(PurePosixPath(url).name)
-        text += f"\n\n[{filename}]({url}) — {localized[strategy]}."
+        image = filename.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp"))
+        link = f"![{filename}]({url})" if image else f"[{filename}]({url})"
+        text += f"\n\n{link} — {localized[strategy]}."
     return text
 
 

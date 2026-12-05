@@ -16,6 +16,8 @@ import re
 import time
 from decimal import Decimal
 from pathlib import Path
+from pathlib import PurePosixPath
+from urllib.parse import urlparse
 
 import aiohttp
 from pydantic import BaseModel, Field
@@ -31,6 +33,7 @@ from services.orchestrator.loop import Call, Limits, Message, Query, run
 from services.orchestrator.model import GatewayError, GatewayModel
 from services.orchestrator.tools import Rag, Runtime, search_providers
 from services.orchestrator.stream_client import Sink, sink_context
+from services.orchestrator.terminal_client import TerminalClient
 from services.orchestrator import (
     artifact_links,
     document_quotes,
@@ -349,10 +352,8 @@ class ChatTools(Runtime):
         self.planner_reminded = False
         # The pasted texts the count tool reads (document_stats).
         self.statistics_texts: tuple[document_stats.Text, ...] = ()
-        self.terminal = None
+        self.terminal: TerminalClient | None = None
         if os.environ.get("ATLAS_TERMINAL_ENABLED") == "1":
-            from services.orchestrator.terminal_client import TerminalClient
-
             self.terminal = TerminalClient(item.request_id)
 
     def planner_first(self, call: Call) -> Message | None:
@@ -474,6 +475,19 @@ class ChatTools(Runtime):
                     )
                     self.item.files = list(self.terminal.files)
                     self.item.file_strategies = list(self.terminal.strategies)
+                    for url in self.item.files:
+                        if PurePosixPath(urlparse(url).path).suffix.lower() in {
+                            ".png",
+                            ".jpg",
+                            ".jpeg",
+                            ".gif",
+                            ".webp",
+                        } and not any(
+                            image.get("reference") == url for image in self.item.images
+                        ):
+                            self.item.images.append(
+                                {"reference": url, "kind": "published"}
+                            )
                 if call.name == "terminal_command" and (
                     output.get("error") or output.get("exit_code", 0) != 0
                 ):

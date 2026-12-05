@@ -12,6 +12,15 @@ from services.orchestrator.interactions import Interaction
 from services.orchestrator.loop import Call
 
 
+class PublishedTerminal:
+    def __init__(self) -> None:
+        self.files = ["/files/serve/home/user/requests/a/figure.png"]
+        self.strategies = ["regenerated"]
+
+    async def publish(self, path: str, strategy: str, timeout: float) -> dict[str, str]:
+        return {"url": "/files/serve/home/user/requests/a/figure.png"}
+
+
 class ChatToolTests(unittest.IsolatedAsyncioTestCase):
     async def test_search_results_are_verified_before_a_later_failure(self) -> None:
         with (
@@ -50,6 +59,28 @@ class ChatToolTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("upstream_blocked", notice)
                 self.assertNotIn("_", notice)
                 self.assertNotIn("no verified results were obtained", notice.lower())
+
+    async def test_published_images_are_trusted_inline_references(self) -> None:
+        item = Interaction()
+        tools = ChatTools(item)
+        tools.terminal = PublishedTerminal()  # type: ignore[assignment]
+        await tools.execute(
+            Call(
+                "1",
+                "publish_document",
+                '{"path":"/home/user/requests/a/figure.png","strategy":"regenerated"}',
+            ),
+            1,
+        )
+        self.assertEqual(
+            item.images,
+            [
+                {
+                    "reference": "/files/serve/home/user/requests/a/figure.png",
+                    "kind": "published",
+                }
+            ],
+        )
 
     async def test_delegation_and_retrieval_failures(self) -> None:
         with (

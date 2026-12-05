@@ -377,23 +377,31 @@ class Content(ContentModel):
                 *data["bullets"],
                 *(f"{m.label}: {m.value}" for m in section.metrics),
             ][:50]
-            tables = list(data["tables"])
-            if section.chart is not None:
-                chart = section.chart
-                tables.append(
-                    dict(
-                        headers=[chart.title or section.heading, chart.unit],
-                        rows=[
-                            [label, number_text(number)]
-                            for label, number in zip(
-                                chart.labels, chart.values, strict=True
-                            )
-                        ],
-                    )
-                )
             data.pop("metrics")
+        for section, data in zip(self.sections, value["sections"], strict=True):
+            if section.chart is None:
+                continue
+            chart = section.chart
+            data["tables"] = [
+                *data["tables"],
+                dict(
+                    headers=[chart.title or section.heading, chart.unit],
+                    rows=[
+                        [label, number_text(number)]
+                        for label, number in zip(
+                            chart.labels, chart.values, strict=True
+                        )
+                    ],
+                ),
+            ][:10]
+            data["bullets"] = [
+                *data["bullets"],
+                *(
+                    f"{label}: {number_text(number)}"
+                    for label, number in zip(chart.labels, chart.values, strict=True)
+                ),
+            ][:50]
             data.pop("chart")
-            data["tables"] = tables[:10]
         return Content.model_validate(value)
 
     def repeats_title(self) -> bool:

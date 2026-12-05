@@ -52,6 +52,12 @@ class TerminalClientTests(unittest.TestCase):
         self.assertIn("mise en forme", answer)
         self.assertIn(url, answer)
 
+    def test_published_images_render_inline(self) -> None:
+        url = "/api/v1/terminals/atlas-files/files/serve/home/user/requests/a/plot.png"
+        answer = render_files("Here is the result.", [url], ["regenerated"], "en")
+        self.assertIn(f"![plot.png]({url})", answer)
+        self.assertIn(url, answer)
+
     def test_removes_terminal_key_before_model_history(self) -> None:
         with patch.dict(os.environ, {"OPEN_TERMINAL_API_KEY": "private-test-key"}):
             result = safe_result({"output": [{"data": "key=private-test-key"}]})

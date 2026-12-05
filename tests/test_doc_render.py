@@ -22,6 +22,7 @@ from packages.doc_render import (
     Content,
     Section,
     Table,
+    Chart,
     VerificationError,
     render,
     verify,
@@ -99,6 +100,33 @@ class DocumentRenderTests(unittest.TestCase):
         self.assertTrue(
             all(cell.data_type == "s" for row in workbook.worksheets[0] for cell in row)
         )
+
+    def test_workbooks_keep_requested_native_charts(self) -> None:
+        cases = (
+            ("Ventas por ciudad", "Ventas", ("Norte", "Sur"), (12, 27)),
+            ("Städtevergleich", "Einwohner", ("Alt", "Neu"), (3.5, 7.25)),
+        )
+        for title, heading, labels, values in cases:
+            with self.subTest(title=title):
+                content = Content(
+                    title=title,
+                    sections=(
+                        Section(
+                            heading=heading,
+                            chart=Chart(title=heading, labels=labels, values=values),
+                        ),
+                    ),
+                )
+                path = self.root / "charts.xlsx"
+                render(content, path, image_root=self.root)
+                workbook = load_workbook(path, data_only=False)
+                self.addCleanup(workbook.close)
+                sheet = workbook.worksheets[0]
+                self.assertEqual(len(getattr(sheet, "_charts", ())), 1)
+                self.assertEqual(workbook.worksheets[0]["A1"].value, title)
+                self.assertEqual(workbook.worksheets[0]["B5"].value, values[0])
+                self.assertEqual(workbook.worksheets[0]["B6"].value, values[1])
+                verify(path, expected=content)
 
     def test_inline_html_is_read_by_every_non_html_format(self) -> None:
         content = Content(
