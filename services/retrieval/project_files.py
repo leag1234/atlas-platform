@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import json
 import os
 import re
@@ -75,6 +76,11 @@ PUBLICATION_MIMES = {
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
     **TEXT_MIMES,
     **CODE_MIMES,
 }
@@ -126,6 +132,17 @@ def reopen_artifact(content: bytes, suffix: str) -> bytes:
         except TextDeliverableError as error:
             raise ProjectError(
                 422, "invalid_request", "Artifact verification failed: " + error.code
+            ) from None
+        return content
+    if suffix in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+        try:
+            from PIL import Image
+
+            with Image.open(io.BytesIO(content)) as image:
+                image.verify()
+        except (OSError, ValueError):
+            raise ProjectError(
+                422, "invalid_request", "Artifact verification failed: invalid_image"
             ) from None
         return content
     try:
@@ -694,6 +711,15 @@ class ProjectFiles:
                     raise ProjectError(
                         422, "invalid_request", "Preview does not match artifact"
                     )
+            elif (
+                preview_mime in PUBLICATION_MIMES.values()
+                and preview_mime is not None
+                and preview_mime.startswith("image/")
+            ):
+                if preview != verified_preview:
+                    raise ProjectError(
+                        422, "invalid_request", "Preview does not match artifact"
+                    )
             elif preview_mime == "application/pdf":
                 if b"".join(reopen_artifact(preview, ".pdf").split()) != b"".join(
                     verified_preview.split()
@@ -917,6 +943,36 @@ class ProjectFiles:
         from services.retrieval.deliverable_render import gallery_headers
 
         value = self.deliverable(identifier)
+        artifact_suffix = Path(
+            self.get("file", self.get("version", value["file_version_id"])["file_id"])[
+                "relative_path"
+            ]
+        ).suffix.lower()
+        if artifact_suffix in PUBLICATION_MIMES and PUBLICATION_MIMES[
+            artifact_suffix
+        ].startswith("image/"):
+            version = self.get("version", value["file_version_id"])
+            file = self.get("file", version["file_id"])
+            content = self.blob_path(file["id"], version["id"]).read_bytes()
+            if (
+                len(content) != version["size_bytes"]
+                or hashlib.sha256(content).hexdigest() != version["sha256"]
+            ):
+                raise ProjectError(
+                    503,
+                    "dependency_unavailable",
+                    "Canonical bytes failed integrity verification",
+                )
+            return (
+                200,
+                content,
+                {
+                    "Content-Type": file["mime"],
+                    "Content-Disposition": "inline",
+                    "Cache-Control": "private, no-store",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
         # The server's own rendering of the verified bytes comes first; the
         # text read back at publication remains the fallback.
         rendered = self.rendered_preview(value)
