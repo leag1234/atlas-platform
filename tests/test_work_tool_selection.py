@@ -298,8 +298,8 @@ class CodeSignalTests(unittest.TestCase):
 
 
 class RemoteGroupTests(unittest.TestCase):
-    """Staging 2026-12-05: with the relay on, the remote group was rebuilt from
-    the base list and lost the connector tools added before it."""
+    """Staging 2026-12-05: with the relay on, the remote group lost the connector
+    tools, and with them it exceeded the gateway's 16 declarations."""
 
     def test_relay_and_connectors_both_join_the_remote_group(self) -> None:
         import os
@@ -312,8 +312,12 @@ class RemoteGroupTests(unittest.TestCase):
             ),
         ):
             selection = WorkToolSelection("remote")
-        remote = selection.groups["remote"]
-        for name in ("machine_connect", "connector_add", "connector_list"):
-            self.assertIn(name, remote)
+        self.assertIn("machine_connect", selection.groups["remote"])
+        self.assertIn("connector_add", selection.groups["connectors"])
         switch = selection.catalog["switch_tool_group"]["function"]
         self.assertIn("MCP servers", switch["description"])
+        self.assertIn("connectors", switch["parameters"]["properties"]["group"]["enum"])
+        # Every group still fits the gateway's 16 declarations.
+        for group in selection.groups:
+            selection.group = group
+            self.assertLessEqual(len(selection.names), 16, group)

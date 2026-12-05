@@ -216,9 +216,9 @@ class WorkToolSelection:
                 "remote_write_file",
             )
         if connector_tools.enabled():
-            # Connector setup joins the machine setup group when enabled (after
-            # the relay tools: each addition extends the group, none resets it).
-            self.groups["remote"] = (*self.groups["remote"], *connector_tools.NAMES)
+            # The user's own MCP servers have their own group: the remote group
+            # with a connected computer already fills the gateway's 16 tools.
+            self.groups["connectors"] = connector_tools.NAMES
         from services.orchestrator.work_pictures import enabled as pictures_enabled
 
         if pictures_enabled():
@@ -276,6 +276,14 @@ class WorkToolSelection:
                 parameters=switch_schema,
             ),
         )
+        if "connectors" in self.groups:
+            switch = self.catalog["switch_tool_group"]["function"]
+            if isinstance(switch, dict):
+                switch["description"] = switch["description"].replace(
+                    "files (list/read/search/write/organize).",
+                    "files (list/read/search/write/organize), connectors (the user's own MCP servers: add, list or forget one).",
+                    1,
+                )
 
         if self.remote_enabled:
             self.enable_remote()
@@ -313,14 +321,6 @@ class WorkToolSelection:
             "files (list/read/search/write/organize).",
             "files (list/read/search/write/organize), remote (the user's own machines over SSH: add/verify/list/change/forget; list targets/run/status/fetch on a verified or granted machine).",
         )
-        from services.orchestrator import connector_tools
-
-        if connector_tools.enabled() and "MCP" not in switch["description"]:
-            switch["description"] = switch["description"].replace(
-                "on a verified or granted machine).",
-                "on a verified or granted machine; the user's own MCP servers: add/list/forget a connector).",
-                1,
-            )
 
     def add_connectors(self, selection: Any) -> None:
         self.groups.update(selection.groups)

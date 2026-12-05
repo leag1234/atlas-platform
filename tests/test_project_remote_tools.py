@@ -477,10 +477,10 @@ class RemoteToolTests(unittest.TestCase):
         self.assertEqual(
             set(selection.names)
             - {"update_plan", "request_approval", "switch_tool_group"},
-            set(SCHEMAS)
-            | (set(MACHINE_TOOLS) - {"machine_connect"})
-            | set(CONNECTOR_TOOLS),
+            set(SCHEMAS) | (set(MACHINE_TOOLS) - {"machine_connect"}),
         )
+        # The user's own MCP servers have their own group, so this one stays bounded.
+        self.assertEqual(set(selection.groups["connectors"]), set(CONNECTOR_TOOLS))
         selection.reopen_enabled = True
         selection.memory_enabled = True
         self.assertLessEqual(len(selection.declarations()), 16)
