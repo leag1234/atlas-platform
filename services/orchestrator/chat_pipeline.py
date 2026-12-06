@@ -3457,8 +3457,9 @@ async def _process(
                 else:
                     result.text = result.text.strip()
         if deliver_files and tools.terminal is not None:
-            from services.orchestrator.file_content import render_command
             from services.orchestrator.file_results import inline_fallback
+            from packages.text_deliverables import TEXT_MIMES
+            from services.orchestrator.file_delivery import deliver_answer_files
 
             terminal_already_failed = "terminal_operation_failed" in item.erreurs
             missing = tuple(
@@ -3471,7 +3472,16 @@ async def _process(
                 and not file_recovery_failed
                 and "terminal_operation_failed" not in item.erreurs
             ):
-                ready = not file_recovery_failed and presentable(result.text, missing)
+                text_formats = {
+                    extension[1:]
+                    for extension in TEXT_MIMES
+                    if extension[1:] in missing
+                }
+                ready = not file_recovery_failed and presentable(
+                    result.text,
+                    missing,
+                    preserve_code=bool(text_formats),
+                )
                 if not ready and result.tool_calls + 1 + len(missing) <= 10:
                     from services.orchestrator.content_recovery import recover_content
 
@@ -3481,57 +3491,48 @@ async def _process(
                     if ready:
                         # Recovered content replaces a stop diagnostic.
                         result.state = "done"
-                command, paths = (
-                    render_command(result.text, missing) if ready else ("", [])
+                deliverable = (
+                    deliver_answer_files(
+                        result.text, missing, min(30, request.timeout_seconds)
+                    )
+                    if ready
+                    else {}
                 )
                 remaining = request.timeout_seconds - (time.monotonic() - started)
                 if (
-                    command
-                    and result.tool_calls + 1 + len(paths) <= 10
+                    deliverable
+                    and result.tool_calls + 1 + len(deliverable) <= 10
                     and remaining > 0
                     and result.cost < Decimal("0.30")
                 ):
                     # Deterministic rendering uses no inference; all I/O stays in
                     # the original deadline and remaining tool allowance.
                     result.tool_calls += 1
-                    render_execute = (
-                        tools.execute_trusted_render
-                        if os.environ.get("ATLAS_STABLE") == "1"
-                        else tools.execute
-                    )
                     try:
                         async with asyncio.timeout(remaining):
-                            created = await render_execute(
-                                Call(
-                                    "content-render",
-                                    "terminal_command",
-                                    json.dumps({"command": command}),
-                                ),
-                                min(30, remaining),
-                            )
-                            data = created.get("data")
-                            if (
-                                isinstance(data, dict)
-                                and data.get("exit_code") == 0
-                                and not created.get("error")
-                            ):
-                                for path in paths:
-                                    remaining = request.timeout_seconds - (
-                                        time.monotonic() - started
-                                    )
-                                    if remaining <= 0:
-                                        break
-                                    result.tool_calls += 1
-                                    await render_execute(
-                                        Call(
-                                            "content-publish-" + path,
-                                            "publish_document",
-                                            json.dumps(
-                                                {"path": path, "strategy": "created"}
-                                            ),
-                                        ),
-                                        min(30, remaining),
-                                    )
+                            for suffix, content in deliverable.items():
+                                remaining = request.timeout_seconds - (
+                                    time.monotonic() - started
+                                )
+                                if remaining <= 0:
+                                    break
+                                filename = "answer." + suffix
+                                path = await tools.terminal.upload_generated(
+                                    filename,
+                                    content,
+                                    min(30, remaining),
+                                )
+                                remaining = request.timeout_seconds - (
+                                    time.monotonic() - started
+                                )
+                                if remaining <= 0:
+                                    break
+                                result.tool_calls += 1
+                                await tools.terminal.publish(
+                                    path,
+                                    "created",
+                                    min(30, remaining),
+                                )
                     except TimeoutError:
                         item.erreurs.append("file_render_timeout")
             missing = tuple(

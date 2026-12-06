@@ -90,12 +90,12 @@ def requested_formats(question: str) -> tuple[str, ...]:
     return formats
 
 
-def sections(text: str) -> list[tuple[str, list[str]]]:
+def sections(text: str, *, preserve_code: bool = False) -> list[tuple[str, list[str]]]:
     """Split at the answer's headings, then wrap its own paragraphs and bullets."""
     groups: list[tuple[str, list[str]]] = []
     title = ""
     body: list[str] = []
-    for line in answer_content(text).splitlines():
+    for line in answer_content(text, preserve_code=preserve_code).splitlines():
         line = line.strip()
         if failure_notice(line):
             continue
@@ -158,7 +158,11 @@ assert Path("answer.pdf").stat().st_size > 0
 
 
 def presentable(
-    text: str, formats: tuple[str, ...], *, structured: bool = False
+    text: str,
+    formats: tuple[str, ...],
+    *,
+    structured: bool = False,
+    preserve_code: bool = False,
 ) -> bool:
     """A content turn needs three substantive titled sections for slides, one otherwise.
 
@@ -166,7 +170,7 @@ def presentable(
     titles; page wrapping cannot turn a single paragraph into accepted sections.
     Plans, apologies and promised generation never count as deliverable content.
     """
-    value = folded(answer_content(text))
+    value = folded(answer_content(text, preserve_code=preserve_code))
     if re.search(
         r"plan (?:de la|de|for the) (?:presentation|document)|"
         r"(?:je vais|i will|i'll|ich werde|voy a|procedero a).{0,100}"
@@ -176,7 +180,7 @@ def presentable(
         value,
     ):
         return False
-    groups = sections(text)
+    groups = sections(text, preserve_code=preserve_code)
     minimum = 3 if "pptx" in formats else 1
     if structured:
         titles = {

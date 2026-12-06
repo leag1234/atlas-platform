@@ -56,6 +56,7 @@ from .spacing import bound
 from .verify import Verification, verify
 
 EPOCH = datetime(2000, 1, 1, tzinfo=timezone.utc)
+RENDERED_SUFFIXES = (".docx", ".xlsx", ".pptx", ".pdf")
 
 
 def normalized_package(raw: bytes) -> bytes:
