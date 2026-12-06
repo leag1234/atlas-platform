@@ -2363,6 +2363,18 @@ async def _process(
 ) -> None:
     from services.orchestrator.person_lookup import person_name, lookup
 
+    strict_instruction = (
+        "Strict privacy capability: this turn has no web search, web reading, "
+        "or other external source. This is the design of the privacy level, "
+        "not a time limit, quota, outage, or tool failure. If current or "
+        "external information is missing, say that plainly and answer from "
+        "the conversation and your own knowledge, with their limits. Use "
+        "only the tools offered in this turn; where the instructions above say "
+        "to search, fetch or verify online, that does not apply to this turn."
+        if privacy.is_strict()
+        else ""
+    )
+
     artifact_history: list[dict[str, object]] = [
         {"role": message.role, "content": message.text} for message in request.messages
     ]
@@ -3178,11 +3190,19 @@ async def _process(
             model,
             tools,
             Path("prompts/chat.txt").read_text()
-            + Path("prompts/chat-agent.txt").read_text()
-            + Path("prompts/web-chat.txt").read_text()
+            # Strict has no web: the research-tool and web instructions (and the
+            # search provider's) told the model to search, so it blamed time or tools
+            # for what the privacy level rules out (staging battery 2026-12-06); the
+            # core chat instructions stay, the real reason replaces the web ones.
+            + (
+                Path("prompts/chat-agent.txt").read_text()
+                + Path("prompts/web-chat.txt").read_text()
+                if not strict_instruction
+                else strict_instruction
+            )
             + (
                 Path("prompts/tavily.txt").read_text()
-                if "tavily" in search_providers()
+                if "tavily" in search_providers() and not strict_instruction
                 else ""
             )
             + (Path("prompts/followup.txt").read_text() if followup else "")

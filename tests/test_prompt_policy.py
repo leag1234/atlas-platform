@@ -70,6 +70,114 @@ class ArtifactPromptIsolationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(artifact_prompt, prompts[0])
 
 
+class StrictCapabilityPromptTests(unittest.IsolatedAsyncioTestCase):
+    async def test_strict_prompt_states_the_real_capability_limit(self) -> None:
+        from packages import privacy
+
+        questions = (
+            "What new bridge designs were proposed this year?",
+            "Quelles découvertes en biologie ont été annoncées cette année ?",
+            "Which fictional lunar missions launched this year?",
+            "Welche neuen Meeresforschungsexpeditionen gab es in diesem Jahr?",
+        )
+        for question in questions:
+            with self.subTest(question=question):
+                prompts = []
+
+                async def runner(
+                    query: object,
+                    model: object,
+                    tools: object,
+                    prompt: str,
+                    limits: object,
+                    **kwargs: object,
+                ) -> Result:
+                    prompts.append(prompt)
+                    return Result(text="Answer with the stated limit.", state="done")
+
+                model = GatewayModel(
+                    "http://127.0.0.1",
+                    Configuration(
+                        input_eur_per_mtok=Decimal("0"),
+                        output_eur_per_mtok=Decimal("0"),
+                        max_tokens=128,
+                    ),
+                )
+                token = privacy.elevate(privacy.STRICT)
+                try:
+                    with (
+                        patch.object(
+                            GatewayModel, "connect", AsyncMock(return_value=model)
+                        ),
+                        patch("services.orchestrator.chat_pipeline.run", runner),
+                    ):
+                        await _process(
+                            ChatRequest.model_validate(
+                                {"messages": [{"role": "user", "content": question}]}
+                            ),
+                            Interaction(),
+                        )
+                finally:
+                    privacy.reset(token)
+
+                self.assertEqual(len(prompts), 1)
+                self.assertIn(
+                    "no web search, web reading, or other external source", prompts[0]
+                )
+                self.assertIn("design of the privacy level", prompts[0])
+                self.assertIn(
+                    "not a time limit, quota, outage, or tool failure", prompts[0]
+                )
+                self.assertNotIn("All four tools below ARE available", prompts[0])
+                self.assertIn("that does not apply to this turn", prompts[0])
+                self.assertNotIn("Current public facts MUST NOT", prompts[0])
+                # The core chat instructions stay in Strict.
+                self.assertIn(Path("prompts/chat.txt").read_text()[:200], prompts[0])
+
+    async def test_standard_prompt_keeps_the_general_capability_text(self) -> None:
+        prompts = []
+
+        async def runner(
+            query: object,
+            model: object,
+            tools: object,
+            prompt: str,
+            limits: object,
+            **kwargs: object,
+        ) -> Result:
+            prompts.append(prompt)
+            return Result(text="Useful answer.", state="done")
+
+        model = GatewayModel(
+            "http://127.0.0.1",
+            Configuration(
+                input_eur_per_mtok=Decimal("0"),
+                output_eur_per_mtok=Decimal("0"),
+                max_tokens=128,
+            ),
+        )
+        with (
+            patch.object(GatewayModel, "connect", AsyncMock(return_value=model)),
+            patch("services.orchestrator.chat_pipeline.run", runner),
+        ):
+            await _process(
+                ChatRequest.model_validate(
+                    {
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": "What changed in astronomy this year?",
+                            }
+                        ]
+                    }
+                ),
+                Interaction(),
+            )
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("All four tools below ARE available", prompts[0])
+        self.assertIn("Search first before asserting time-dependent facts", prompts[0])
+
+
 class M25FingerprintCoverageTests(unittest.TestCase):
     def test_gate_fails_when_any_non_exempt_prompt_changes(self) -> None:
         from m25_gate import M25_FINGERPRINT_EXEMPT_PROMPTS
