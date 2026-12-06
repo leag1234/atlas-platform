@@ -16,7 +16,7 @@ from test_quality_gateway import request, result
 from services.orchestrator.chat_pipeline import process
 from services.orchestrator.chat_schema import ChatRequest
 from services.orchestrator.interactions import Interaction
-from services.orchestrator.loop import Result
+from services.orchestrator.loop import Query, Result
 from services.orchestrator.model import Configuration, GatewayModel
 from services.orchestrator.terminal_client import TerminalClient
 
@@ -113,6 +113,113 @@ class TerminalContentTests(unittest.IsolatedAsyncioTestCase):
 
 
 class FileGuaranteeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_project_mode_off_publishes_engine_and_text_formats(
+        self,
+    ) -> None:
+        model = GatewayModel(
+            "http://127.0.0.1",
+            Configuration(
+                input_eur_per_mtok=Decimal("1"),
+                output_eur_per_mtok=Decimal("1"),
+                max_tokens=2048,
+            ),
+        )
+        answers = {
+            "docx": (
+                "# Lantern Harbor Guide\n\n"
+                "The fictional harbor keeps three lamp positions in service.\n\n"
+                "| Position | Keeper |\n|---|---|\n"
+                "| North pier | Camille Roux |\n| Cliff path | Jonas Meyer |"
+            ),
+            "xlsx": (
+                "# Meadow Inventory\n\n"
+                "The fictional meadow has two monitored flower beds.\n\n"
+                "| Bed | Flowers |\n|---|---|\n"
+                "| Blue slope | 42 |\n| Green hollow | 58 |"
+            ),
+            "csv": (
+                "## Expedition Supplies\n\n"
+                "The fictional delivery contains the complete table.\n\n"
+                "```csv\nitem,quantity,weight\ncompass,3,120\nmap,2,80\n```"
+            ),
+            "md": (
+                "The fictional guide contains the complete page.\n\n"
+                "```markdown\n# River Walk\n\n"
+                "Follow the painted markers from the stone bridge.\n```"
+            ),
+        }
+
+        async def runner(query: Query, *args: object, **kwargs: object) -> Result:
+            requested = next(
+                (suffix for suffix in answers if suffix in query.question.lower()),
+                "",
+            )
+            return Result(text=answers[requested], state="done")
+
+        async def publish(
+            client: TerminalClient, path: str, strategy: str, timeout: float
+        ) -> dict[str, object]:
+            url = "/api/v1/terminals/atlas-files/files/serve/" + path
+            client.files.append(url)
+            client.strategies.append(str(strategy))
+            return {"download_url": url}
+
+        upload_calls: list[tuple[str, bytes]] = []
+
+        async def upload(
+            client: TerminalClient,
+            filename: str,
+            content: bytes,
+            timeout: float,
+        ) -> str:
+            upload_calls.append((filename, content))
+            return "requests/atlas-files/" + filename
+
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.dict(
+                os.environ,
+                {
+                    "ATLAS_PROJECT_MODE": "0",
+                    "ATLAS_PROJECT_DSN": "",
+                    "ATLAS_STABLE_PROJECT_WORK": "0",
+                    "ATLAS_CHAT_WORK": "0",
+                    "ATLAS_MODEL_ROUTER": "0",
+                    "ATLAS_TERMINAL_ENABLED": "1",
+                    "ATLAS_WEB_CACHE": root + "/cache",
+                },
+            ),
+            patch.object(GatewayModel, "connect", AsyncMock(return_value=model)),
+            patch.object(TerminalClient, "initialize", AsyncMock()),
+            patch.object(
+                TerminalClient,
+                "upload_generated",
+                upload,
+            ),
+            patch.object(TerminalClient, "publish", publish),
+            patch("services.orchestrator.chat_pipeline.run", runner),
+        ):
+            for question in (
+                "Please prepare a DOCX about the fictional Lantern Harbor.",
+                "Prépare un fichier XLSX pour l'inventaire fictif du pré.",
+                "Create a CSV with the fictional expedition supplies.",
+                "Rédige un fichier MD pour la balade fictive de la rivière.",
+            ):
+                item = Interaction()
+                await process(
+                    ChatRequest.model_validate(
+                        {"messages": [{"role": "user", "content": question}]}
+                    ),
+                    item,
+                )
+                suffix = next(
+                    part.lower() for part in question.split() if part.lower() in answers
+                )
+                self.assertEqual(len(item.files), 1, question)
+                self.assertTrue(item.files[0].endswith("." + suffix), item.files)
+                self.assertNotIn("file_not_produced", item.erreurs)
+        self.assertEqual(len(upload_calls), 4)
+
     async def test_validated_presentation_outline_publishes_all_requested_files(
         self,
     ) -> None:

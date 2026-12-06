@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from packages.doc_render.calculated import COLUMN, MISSING, ROW, Finding, finding
+from packages.doc_render.renderer import RENDERED_SUFFIXES
 from packages.doc_render.schema import Content
 from services.orchestrator.project_document_input import (
     DocumentInput,
@@ -159,7 +160,7 @@ DESCRIPTIONS["publish_document"] += (
     "content, one well-formed <svg> element with no DOCTYPE; the words it "
     "must show are <text> elements inside it. It is delivered as a download."
 )
-PUBLISHED_SUFFIXES = (".docx", ".xlsx", ".pptx", ".pdf", *TEXT_MIMES)
+PUBLISHED_SUFFIXES = (*RENDERED_SUFFIXES, *TEXT_MIMES)
 UNSUPPORTED_FORMAT = (
     "unsupported_format: publish_document cannot write {suffix} files. It "
     "writes {formats}: publish the file in one of them, or say plainly that "
@@ -639,7 +640,7 @@ async def publish(
         path.is_absolute()
         or any(part in {"", ".", ".."} for part in args["path"].split("/"))
         or "\\" in args["path"]
-        or path.suffix not in {".docx", ".xlsx", ".pptx", ".pdf", *TEXT_MIMES}
+        or path.suffix not in PUBLISHED_SUFFIXES
     ):
         raise ValueError("Invalid deliverable path or format")
     wanted = getattr(tools, "requested_suffix", None)
