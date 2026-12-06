@@ -38,7 +38,7 @@ def engine_selected() -> bool:
 
 
 def server_url(base: str) -> str:
-    return base.rstrip("/") + "/api/atlas/v1"
+    return base.rstrip("/")
 
 
 def basic_auth_header(password: str) -> str:
