@@ -2,6 +2,7 @@
 
 from packages.doc_render.renderer import RENDERED_SUFFIXES
 from packages.text_deliverables import TEXT_MIMES, validate_text
+from services.orchestrator.file_content import answer_content
 from services.orchestrator.presentation_delivery import build_project_document
 from services.orchestrator.project_document_input import markdown
 
@@ -21,10 +22,12 @@ def _code_blocks(text: str) -> list[str]:
 
 
 def _text_content(text: str, suffix: str) -> bytes:
+    # The file is the last fenced block when the answer has one (a CSV table after
+    # an introduction); otherwise the answer itself is the text of the file (a
+    # Markdown checklist written directly). validate_text decides if it is valid.
     blocks = _code_blocks(text)
-    if not blocks:
-        raise ValueError("text_deliverable_code_block_required")
-    return validate_text(blocks[-1].encode("utf-8"), "." + suffix).encode("utf-8")
+    body = blocks[-1] if blocks else answer_content(text, preserve_code=True)
+    return validate_text(body.encode("utf-8"), "." + suffix).encode("utf-8")
 
 
 def _office_document(text: str) -> tuple[str, str]:

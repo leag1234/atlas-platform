@@ -3491,13 +3491,22 @@ async def _process(
                     if ready:
                         # Recovered content replaces a stop diagnostic.
                         result.state = "done"
-                deliverable = (
-                    deliver_answer_files(
-                        result.text, missing, min(30, request.timeout_seconds)
-                    )
-                    if ready
-                    else {}
-                )
+                deliverable: dict[str, bytes] = {}
+                if ready:
+                    # Rendering (LibreOffice for PDF) runs off the event loop; a file
+                    # that cannot be built leaves the answer as text (inline fallback).
+                    try:
+                        deliverable = await asyncio.to_thread(
+                            deliver_answer_files,
+                            result.text,
+                            missing,
+                            min(30, request.timeout_seconds),
+                        )
+                    except Exception as exc:  # noqa: BLE001 (any render failure)
+                        logging.getLogger(__name__).warning(
+                            "chat_file_delivery_failed %s", type(exc).__name__
+                        )
+                        deliverable = {}
                 remaining = request.timeout_seconds - (time.monotonic() - started)
                 if (
                     deliverable
