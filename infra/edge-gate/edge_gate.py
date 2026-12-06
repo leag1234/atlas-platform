@@ -149,6 +149,14 @@ def handler(gate: Gate) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
+class Server(ThreadingHTTPServer):
+    # nginx asks the gate for every protected request: a page load sends about 200
+    # at once. The default backlog of 5 overflowed (13,526 drops on 2026-12-06) and the
+    # kernel retried connections after 1, 3, 7... s, so first sign-ins hung or never came.
+    request_queue_size = 1024
+    daemon_threads = True
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--htpasswd", required=True)
@@ -158,7 +166,7 @@ def main() -> None:
     args = parser.parse_args()
     gate = Gate(args.htpasswd, args.secret_file, args.realm)
     gate.table()
-    ThreadingHTTPServer(("127.0.0.1", args.port), handler(gate)).serve_forever()
+    Server(("127.0.0.1", args.port), handler(gate)).serve_forever()
 
 
 if __name__ == "__main__":
