@@ -117,3 +117,11 @@ class GateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BacklogTests(unittest.TestCase):
+    def test_the_server_queues_a_page_load_burst(self) -> None:
+        # A page load asks the gate about 200 times at once; the default backlog
+        # of 5 overflowed and first sign-ins hung (2026-12-06).
+        self.assertGreaterEqual(edge_gate.Server.request_queue_size, 512)
+        self.assertTrue(edge_gate.Server.daemon_threads)
