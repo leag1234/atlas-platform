@@ -12,6 +12,7 @@ from services.orchestrator.work_opencode import (
     OpencodeDriver,
     map_event,
     permission_response,
+    server_url,
     step_usage,
 )
 
@@ -70,6 +71,14 @@ class MapEventTests(unittest.TestCase):
         errored_event = map_event(errored)
         assert errored_event is not None
         self.assertEqual(errored_event["status"], "error")
+
+
+class ServerUrlTests(unittest.TestCase):
+    def test_api_base_is_used_as_the_complete_provider_base(self) -> None:
+        self.assertEqual(
+            server_url("https://atlas.example.test/api/atlas/v1/"),
+            "https://atlas.example.test/api/atlas/v1",
+        )
 
     def test_text_delta(self) -> None:
         event = map_event(
