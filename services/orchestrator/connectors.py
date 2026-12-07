@@ -331,7 +331,17 @@ class Selection:
                 + json.dumps([tool["function"]["name"] for tool in self.base])
                 + ". Groups: "
                 + json.dumps(self.labels)
-                + ". Optional focus selects a discovered tool within the group. Approval must come from the user interface.",
+                + ". Optional focus selects a discovered tool within the group. Approval must come from the user interface."
+                + (
+                    " What a connector may do (which tools are allowed, which ask the "
+                    "user first) changes only through connector_change in the "
+                    + SETTINGS
+                    + " group: when the user asks for such a change, switch to it and "
+                    "call connector_change before answering; a setting is never "
+                    "changed by saying so."
+                    if SETTINGS in self.groups
+                    else ""
+                ),
                 parameters=dict(
                     type="object",
                     properties=dict(
