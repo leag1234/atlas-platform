@@ -517,6 +517,91 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(switch.count("connectors ("), 1)
         self.assertIn("connectors", work.groups)
 
+    async def test_a_connector_waiting_for_the_users_choice_says_so(self) -> None:
+        from types import SimpleNamespace
+
+        from services.orchestrator.connectors import Client, Selection
+        from services.orchestrator.loop import Call
+
+        def tool(name: str, read_only: bool) -> dict[str, Any]:
+            return dict(name=name, read_only=read_only, summary=name)
+
+        notes, diary = str(uuid4()), str(uuid4())
+        selection = Selection(
+            Client("member@example.org", str(uuid4())),
+            [
+                dict(
+                    id=notes,
+                    name="Field notes",
+                    transport="agent",
+                    state="connected",
+                    offered=[tool("find_notes", True), tool("send_letter", False)],
+                    tools=[
+                        dict(
+                            name="find_notes",
+                            description="Find notes",
+                            inputSchema=dict(type="object"),
+                        )
+                    ],
+                ),
+                dict(
+                    id=diary,
+                    name="Diary",
+                    transport="agent",
+                    state="computer_offline",
+                    offered=[tool("read_day", False)],
+                    tools=[],
+                ),
+            ],
+        )
+        selection.bind(SimpleNamespace(tools=[]))
+        first = "connector_" + notes.replace("-", "")
+        second = "connector_" + diary.replace("-", "")
+        self.assertEqual(selection.labels[first]["not_allowed"], 1)
+        self.assertEqual(selection.labels[second]["state"], "computer_offline")
+        switched = await selection.execute(
+            Call("1", "switch_connector_group", json.dumps(dict(group=first))), 1
+        )
+        self.assertEqual(switched["not_allowed"], ["send_letter"])
+        self.assertIn("connector_change", str(switched["next_step"]))
+        self.assertNotIn("state", switched)
+        tools = switched["tools"]
+        assert isinstance(tools, list)
+        self.assertEqual(len(tools), 2)
+        offline = await selection.execute(
+            Call("2", "switch_connector_group", json.dumps(dict(group=second))), 1
+        )
+        self.assertEqual(offline["state"], "computer_offline")
+        self.assertEqual(offline["not_allowed"], ["read_day"])
+
+    async def test_the_chat_routes_a_computer_connectors_tool_to_the_selection(
+        self,
+    ) -> None:
+        from decimal import Decimal
+
+        from services.orchestrator.cache import Cache
+        from services.orchestrator.connectors import connector_call
+        from services.orchestrator.loop import Call
+        from services.orchestrator.tools import Runtime
+
+        received: list[str] = []
+
+        class Selection:
+            async def execute(self, call: Call, timeout: float) -> dict[str, Any]:
+                received.append(call.name)
+                return dict(data="notes")
+
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Runtime(Cache(Path(directory) / "cache.sqlite"), Decimal(0))
+            runtime.connectors = Selection()  # type: ignore[assignment]
+            for name in ("mcplocal_" + "a" * 24, "mcp_" + "b" * 24):
+                self.assertEqual(
+                    await runtime.execute(Call("1", name, "{}"), 1), dict(data="notes")
+                )
+        self.assertEqual(received, ["mcplocal_" + "a" * 24, "mcp_" + "b" * 24])
+        self.assertTrue(connector_call("switch_connector_group"))
+        self.assertFalse(connector_call("rag_search"))
+
 
 class RunnerTests(unittest.TestCase):
     def test_a_connector_computer_answers_mcp_only(self) -> None:

@@ -925,16 +925,11 @@ class Runtime:
 
     async def execute(self, call: Call, timeout: float) -> Message:
         from services.orchestrator.api_key_edge import key_call
+        from services.orchestrator.connectors import connector_call
 
-        if key_call.get() and (
-            call.name == "mcp_call"
-            or call.name.startswith("mcp_")
-            or call.name == "switch_connector_group"
-        ):
+        if key_call.get() and connector_call(call.name):
             return {"error": "insufficient_scope", "missing_scope": "connectors"}
-        if self.connectors is not None and (
-            call.name.startswith("mcp_") or call.name == "switch_connector_group"
-        ):
+        if self.connectors is not None and connector_call(call.name):
             return await self.connectors.execute(call, timeout)
         from services.orchestrator import connector_tools
 

@@ -56,6 +56,12 @@ def scoped(operation: str, data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def connector_call(name: str) -> bool:
+    """A call the connector selection answers: a discovered tool (mcp_ for HTTPS
+    connectors, mcplocal_ for those of the member's computer) or the switch."""
+    return name.startswith(("mcp_", "mcplocal_")) or name == "switch_connector_group"
+
+
 class Client:
     def __init__(
         self,
@@ -229,6 +235,7 @@ class Selection:
         self.catalog: dict[str, Any] = {}
         self.targets: dict[str, tuple[str, str]] = {}
         self.labels: dict[str, Any] = {}
+        self.waiting: dict[str, list[str]] = {}
         self.active = "chat"
         self.base: list[dict[str, Any]] = []
         self.model: Any = None
@@ -265,6 +272,18 @@ class Selection:
                 self.labels[key]["tools"][name] = tool["name"]
                 names.append(name)
             self.groups[key] = tuple(names)
+            if group.get("transport") == "agent":
+                # A connector of the member's computer: its state, and the tools it
+                # offers that the member has not allowed yet (docs/35, policy).
+                waiting = [
+                    str(tool["name"])
+                    for tool in group.get("offered", [])
+                    if str(tool.get("name")) not in self.labels[key]["tools"].values()
+                ]
+                self.labels[key]["state"] = group.get("state")
+                if waiting:
+                    self.labels[key]["not_allowed"] = len(waiting)
+                    self.waiting[key] = waiting[:64]
 
     def bind(self, model: Any) -> None:
         from services.orchestrator.api_key_edge import key_call
@@ -333,9 +352,22 @@ class Selection:
                 return dict(error="invalid_connector_focus")
             self.active = group
             self.refresh(data.get("focus"))
-            return dict(
+            result: dict[str, Any] = dict(
                 group=group, tools=[t["function"]["name"] for t in self.model.tools]
             )
+            label = self.labels.get(group, {})
+            if label.get("state") not in {None, "connected"}:
+                result["state"] = label["state"]
+            if self.waiting.get(group):
+                result["not_allowed"] = self.waiting[group]
+                result["next_step"] = (
+                    "These tools of the connector are not allowed yet: only tools the "
+                    "server marks read-only are allowed until the user chooses. Tell "
+                    "the user what the connector offers, grouped by what the tools do, "
+                    "and ask which ones Atlas may use; their answer is recorded with "
+                    "connector_change."
+                )
+            return result
         if call.name not in self.targets:
             return dict(error="connector_tool_not_selected")
         if self.model is not None and call.name not in {
