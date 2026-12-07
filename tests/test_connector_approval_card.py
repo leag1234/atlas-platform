@@ -122,6 +122,7 @@ class ConnectorApprovalCardTest(unittest.TestCase):
                     warning: card.querySelector('.atlas-connector-warning').textContent,
                     approve: card.querySelector('.atlas-connector-approve').textContent,
                     deny: card.querySelector('.atlas-connector-deny').textContent,
+                    details: [...card.querySelectorAll('.atlas-connector-details dt, .atlas-connector-details dd')].map(e => e.textContent),
                 };
             }"""
         )
@@ -136,9 +137,13 @@ class ConnectorApprovalCardTest(unittest.TestCase):
                 "action": "Publish an update",
                 "connector": "Handbook",
                 "visibility_warning": "Every member can see the result.",
+                "details": [["to", "ada@example.org"], ["body", "<b>Hi</b>"]],
             }
         )
         card = self.card()
+        self.assertEqual(
+            card["details"], ["to", "ada@example.org", "body", "<b>Hi</b>"]
+        )
         self.assertEqual(card["title"], "Connector approval")
         self.assertEqual(card["action"], "Publish an update")
         self.assertEqual(card["connector"], "Handbook")

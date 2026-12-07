@@ -29,6 +29,17 @@ class Tool(Closed):
     annotations: dict[str, Any] = Field(default_factory=dict)
 
 
+def call_details(arguments: dict[str, Any]) -> list[list[str]]:
+    """What the member approves: each argument and the start of its value."""
+    details = []
+    for key, value in list(arguments.items())[:12]:
+        text = (
+            value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        )
+        details.append([str(key)[:60], text[:300] + ("…" if len(text) > 300 else "")])
+    return details
+
+
 class Action(Closed):
     connector_id: str
     tool: str
@@ -284,6 +295,7 @@ class Service:
                 visibility_warning="The result will be visible to every member of this project."
                 if personal
                 else "This action may change external data.",
+                details=call_details(action.arguments),
             )
         if approved is not None and approved["digest"] != digest:
             raise ProjectError(409, "connector_configuration_changed")
