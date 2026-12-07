@@ -3053,7 +3053,13 @@ async def _process(
             from services.orchestrator.presentation_delivery import OUTLINE_INSTRUCTION
 
             file_context += "\n" + OUTLINE_INSTRUCTION
-    if deliver_files:
+    if deliver_files and not any(
+        isinstance(function := tool.get("function"), dict)
+        and function.get("name") == "publish_document"
+        for tool in model.tools
+    ):
+        # No publish tool in this turn: the requested files are built from the
+        # answer (file_delivery), so the model writes the file content itself.
         from services.orchestrator.content_recovery import FILE_CONTENT_INSTRUCTION
 
         file_context += "\n" + FILE_CONTENT_INSTRUCTION
