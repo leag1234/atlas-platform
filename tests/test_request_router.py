@@ -362,6 +362,52 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(routed.kind, "file")
         self.assertEqual(routed.file_format, "docx")
 
+    async def test_reading_key_is_the_one_the_prompt_names(self) -> None:
+        """The reader parses the key its own instruction asks the model for."""
+        from services.orchestrator import second_reading
+
+        seen: list[str] = []
+
+        async def gateway(payload: dict[str, Any], seconds: float) -> dict[str, object]:
+            system = payload["messages"][0]["content"]
+            seen.append(system)
+            key = system.split('{"', 1)[1].split('"', 1)[0]
+            return reply(f'{{"{key}": false}}')
+
+        outcome, _, _ = await second_reading.read(
+            "Combien de temps ça prend ?", "Voici l'appli.", "q", {}, gateway, 5
+        )
+        self.assertEqual(outcome, "cleared")
+        self.assertEqual(len(seen), 1)
+
+    async def test_a_complaint_about_a_delivered_app_is_kept_as_a_fix(self) -> None:
+        history = [
+            {"role": "user", "content": "build a small flashcard app"},
+            {"role": "assistant", "content": "Here it is: " + ARTIFACT_LINK},
+        ]
+        questions: list[str] = []
+
+        async def gateway(payload: dict[str, Any], seconds: float) -> dict[str, object]:
+            if payload["max_tokens"] == 32:
+                questions.append(payload["messages"][1]["content"])
+                return reply('{"confirmed": true}')
+            return reply(
+                '{"kind": "app", "follow_up": true, "changes_delivered": true}'
+            )
+
+        for text in ("ça marche pas, l'écran reste blanc", "the buttons do nothing"):
+            with self.subTest(text=text):
+                req = request(text, history)
+                with (
+                    router_on(),
+                    patch("services.orchestrator.request_router._gateway", gateway),
+                    self.assertLogs("services.orchestrator.request_router", "WARNING"),
+                ):
+                    routed = await request_router.route(req)
+                assert routed is not None
+                self.assertEqual(routed.kind, "app")
+        self.assertTrue(all("does not work counts" in q for q in questions))
+
     async def test_failed_second_reading_keeps_the_costly_decision(self) -> None:
         history = [
             {"role": "user", "content": "make a small quiz"},
@@ -392,7 +438,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
                 '{"kind": "remote"}',
             ),
             (
-                request("Draw me a sheep"),
+                request("Draw me a lighthouse at dusk"),
                 '{"kind": "drawing"}',
             ),
         )
@@ -464,7 +510,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             patch("services.orchestrator.request_router._gateway", gateway),
         ):
             os.environ.pop("ATLAS_MODEL_ROUTER", None)
-            req = request("Draw me a sheep")
+            req = request("Draw me a lighthouse at dusk")
             self.assertIsNone(await request_router.route(req))
         gateway.assert_not_awaited()
         self.assertNotIn(DECISION_KEY, req.__dict__)
@@ -473,7 +519,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         gateway = AsyncMock(
             return_value=reply('{"kind": "drawing", "follow_up": false}')
         )
-        req = request("Draw me a sheep")
+        req = request("Draw me a lighthouse at dusk")
         with (
             router_on(),
             patch("services.orchestrator.request_router._gateway", gateway),
@@ -668,7 +714,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
                     )
 
     async def test_invalid_json_falls_back_to_the_local_classifier(self) -> None:
-        req = request("Draw me a sheep")
+        req = request("Draw me a lighthouse at dusk")
         with (
             router_on(),
             patch(
@@ -683,7 +729,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("fallback=router_invalid_json", logs.output[0])
 
     async def test_without_the_local_classifier_the_lexical_gates_decide(self) -> None:
-        req = request("Draw me a sheep")
+        req = request("Draw me a lighthouse at dusk")
         with (
             router_on(),
             patch(
@@ -910,7 +956,9 @@ class SchemaGateTests(unittest.IsolatedAsyncioTestCase):
         with patch(
             "services.orchestrator.image_tool.images_enabled", return_value=True
         ):
-            req = self.owned(routed(request("Draw me a sheep"), kind="drawing"))
+            req = self.owned(
+                routed(request("Draw me a lighthouse at dusk"), kind="drawing")
+            )
             self.assertFalse(req.app_turn)
             explicit = self.owned(
                 routed(request("Draw me a sheep in SVG"), kind="drawing")

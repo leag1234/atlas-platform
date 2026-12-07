@@ -49,11 +49,11 @@ def messages(
 
 def question(kind: str) -> str:
     return {
-        "file": "Does this last message ask you to produce a file now?",
-        "app": "Does this last message ask you to create or change an app now?",
+        "file": "Does this last message ask you to produce or change a file now (a report that it is wrong counts)?",
+        "app": "Does this last message ask you to create, change or fix an app now (a report that it does not work counts)?",
         "run": "Does this last message ask you to run code or a multi-step task now?",
         "remote": "Does this last message ask you to act on a machine?",
-        "drawing": "Does this last message ask you to create or change a picture or app now?",
+        "drawing": "Does this last message ask you to create, change or fix a picture now (a report that it is wrong counts)?",
     }[kind]
 
 

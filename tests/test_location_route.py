@@ -189,7 +189,7 @@ class LocationTurnTests(unittest.IsolatedAsyncioTestCase):
                     needs_research=True,
                     needs_location=True,
                 )
-                complete, _ = self.recheck({"text": '{"requires_position": false}'})
+                complete, _ = self.recheck({"text": '{"confirmed": false}'})
                 with patch("services.orchestrator.request_router._gateway", complete):
                     self.assertFalse(await location_turn(req, Interaction()))
                 os.environ["ATLAS_LOCATION_RECHECK"] = "off"
@@ -216,7 +216,7 @@ class LocationTurnTests(unittest.IsolatedAsyncioTestCase):
                 os.environ["ATLAS_LOCATION_RECHECK"] = "on"
                 item = Interaction()
                 req = routed(request(text), kind="research", needs_location=True)
-                complete, _ = self.recheck({"text": '{"requires_position": true}'})
+                complete, _ = self.recheck({"text": '{"confirmed": true}'})
                 with patch("services.orchestrator.request_router._gateway", complete):
                     self.assertTrue(await location_turn(req, item))
                 self.assertEqual(

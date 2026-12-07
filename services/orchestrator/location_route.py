@@ -232,7 +232,6 @@ async def location_recheck(request: ChatRequest, text: str) -> str:
             payload,
             request_router._gateway,
             seconds,
-            "requires_position",
         )
     log.warning("location_recheck %s", outcome)
     return outcome
