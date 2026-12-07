@@ -149,6 +149,10 @@ The member says in the conversation what Atlas may do; the model records it with
   lists 29 tools without a hint, so the member names even the reading tools).
 - `without_approval`: allowed tools the member said may run without being asked each
   time. Every other call to a tool not annotated read-only shows the approval card.
+  Owner decision of 2026-12-07: only tools that only read may skip the card; a tool
+  that writes, saves, sends, schedules or changes anything (a draft included) keeps
+  its card unless the member named that very tool. The card shows each argument and
+  the start of its value, so the member sees what is approved.
 - `rules`: per tool and argument, one of
   - `forbid`: the argument must be absent, `false`, empty or null;
   - `one_of`: the argument must be present and equal to one of `values`;
@@ -230,8 +234,53 @@ tools/list and the call). 8 connectors per computer, 4 computers per member.
 | Public routes | `services/orchestrator/connector_agent.py` (`/api/atlas/connect/connector.sh`, `/api/atlas/connect/connector/gateway.py`, `/api/atlas/connect/connector/enrol`, `/api/atlas/connect/connector/announce`) | |
 | Conversation tools | `services/orchestrator/connector_tools.py` (`connector_add` with `where: "computer"`, `connector_change`) | `DialogueTests` |
 | Strict level | `packages/privacy.py`, `services/orchestrator/connectors.py` | `tests/test_strict_privacy_egress.py` |
+| Pairing line shown verbatim | `services/orchestrator/work_machine_tools.py` (`complete_answer`), `connector_tools.pair` | `DialogueTests` |
+| Chat: tools awaiting the member's choice, `mcplocal_` routing, settings group | `services/orchestrator/connectors.py` (`Selection`, `connector_call`, `offer_settings`), `services/orchestrator/tools.py` | `DialogueTests` |
+| Approval card details | `services/retrieval/connector_service.py` (`call_details`), `services/orchestrator/chat-ui.js` | `BrokerTests`, `tests/test_connector_approval_card.py` |
 
 Operator: the instance needs `ATLAS_MCP_CONNECTORS=1` and the relay of connected
 computers (`ATLAS_RELAY_PUBLIC_URL`, `infra/relay/README.md`). The routes live under
 `/api/atlas/connect/`, which the front door of connected computers already forwards
 without a login (the tokens and the signature authenticate them): no front door change.
+
+## 6. Live proof on staging (2026-12-07)
+
+The owner's Mac (macOS, Python 3.9 of the system) served thunderbird-mcp 0.9.2 to the
+staging instance; the member was the owner's staging account, in the chat.
+
+Proved live:
+
+- pairing from the chat (`connector_add`, `where: "computer"`), enrolment, the forced
+  gateway session through the relay, the pinned tool list (29 tools, none annotated);
+- reading and searching real mail through the gateway (`getRecentMessages`,
+  `searchMessages`, in English and in French), as recorded in the computer's `calls.log`;
+- permissions recorded from the member's words (`connector_change`, Work turn), including
+  the owner's rule that saving a draft asks each time;
+- a draft (`saveDraft`) shown on the approval card with its recipient, subject and text,
+  approved, then run on the computer;
+- a draft to another address refused by the computer's ceiling (`addresses` rule) and
+  logged, nothing created (checked at the gateway of the computer, not through the chat).
+
+Not proved: sending. The bridge exposed no `sendMail` (disabled in the add-on's tool
+access); the owner chose to close the proof without it. The address rule and the
+`skipReview` ban apply to `sendMail` exactly as to `saveDraft`.
+
+Defects found live and fixed (one general mechanism each):
+
+| Defect | Fix |
+|---|---|
+| The model retyped the one-time token of the pairing line; the computer was refused | The verbatim restoration of pairing lines (`complete_answer`) covers every Atlas pairing script and `connector_add` registers its line (#139) |
+| A request for a desktop application's MCP server went to `machine_connect` (a shell) | `machine_connect` says it is not for an MCP server and points to `connector_add` (#139) |
+| A connector whose tools carry no read-only hint reached the chat empty | Its group says which tools await the member's choice (#145) |
+| The chat routed only `mcp_` names to the connector selection (`unknown_tool`) | One `connector_call` test for chat, project and Work (#145) |
+| The model exempted every allowed tool from the approval card | Only tools that only read may skip the card (#145, owner decision) |
+| The card did not show what was approved | The card lists each argument and the start of its value (#150) |
+| A settings request kept in the chat was answered as done with no call | Settings tools offered in the chat (#149, #152, #155); unperformed claims are checked (#151) |
+
+In a long chat about mail, a settings request still went unrecorded on build 265 (the
+model did not take the settings group); with #155 (build 266) the same request was
+recorded, and the next contact search showed its approval card.
+
+Open: a Work turn that waits for an approval ends at its time limit
+with an off-topic closing sentence; an approval stays valid 300 seconds and still runs the
+call after the turn ends.
