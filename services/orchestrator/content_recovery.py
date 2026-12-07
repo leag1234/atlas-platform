@@ -18,6 +18,14 @@ from services.orchestrator.presentation_delivery import DocumentContentError
 from services.orchestrator.project_document_input import DocumentArgumentsError
 from services.orchestrator.source_truth import without_unretrieved
 
+FILE_CONTENT_INSTRUCTION = (
+    "The file is built from your answer read as Markdown: the first '# ' line "
+    "is the title, '## ' lines are sections, tables are Markdown tables, and "
+    "a text file (CSV, Markdown...) is the last fenced block. Write the "
+    "content of the file itself, not instructions to copy, paste or recreate "
+    "it; a short sentence to the person may follow the content."
+)
+
 
 async def recover_content(
     model: GatewayModel,
@@ -132,10 +140,8 @@ def repair_messages(
             "content": (
                 "The file was rejected by the document engine. "
                 f"Error: {failure}\nWrite the complete corrected answer now. "
-                "The file is built from your answer read as Markdown: the first "
-                "'# ' line is the title, '## ' lines are sections, tables are "
-                "Markdown tables, and a text file (CSV, Markdown...) is the last "
-                "fenced block. Keep the requested language and content, and fix "
+                f"{FILE_CONTENT_INSTRUCTION} "
+                "Keep the requested language and content, and fix "
                 "the rejected part. Tools are disabled. Do not apologize or "
                 "mention this error."
             ),
