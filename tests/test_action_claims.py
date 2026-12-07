@@ -177,6 +177,33 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(review.await_count, 1)
         return item
 
+    def test_offered_but_uncalled_tools_make_a_turn_checked(self) -> None:
+        request = ChatRequest.model_validate(
+            {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "Les brouillons me demandent mon accord.",
+                    }
+                ]
+            }
+        )
+        item = Interaction()
+        item.reponse, item.state = "Noté et appliqué.", "done"
+        deeds = Deeds()
+        self.assertFalse(action_claims.eligible(request, item, None, deeds))
+        deeds.offered = {"connector_change", "web_search"}
+        self.assertTrue(action_claims.eligible(request, item, None, deeds))
+        record = action_claims.record(item, deeds)
+        self.assertEqual(
+            record["tools_offered_not_called"], ["connector_change", "web_search"]
+        )
+        deeds.tools = {"connector_change"}
+        self.assertEqual(
+            action_claims.record(item, deeds)["tools_offered_not_called"],
+            ["web_search"],
+        )
+
     def test_toolless_chat_is_not_checked(self) -> None:
         async def answered(request: ChatRequest, item: Interaction) -> None:
             item.reponse, item.state = "The answer is fictional.", "done"
