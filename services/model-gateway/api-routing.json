@@ -1,6 +1,7 @@
 {
   "version": "2026-11-18",
   "aliases": {
+    "atlas-code-ng": "atlas-code",
     "atlas-code-2026-10-30": "atlas-code",
     "atlas-chat-2026-10-30": "atlas-chat",
     "atlas-dev": "atlas-code"

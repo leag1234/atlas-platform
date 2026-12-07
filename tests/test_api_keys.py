@@ -785,6 +785,7 @@ class KeyTests(unittest.TestCase):
                 ids,
                 [
                     "atlas-code",
+                    "atlas-code-ng",
                     "atlas-chat",
                     "atlas-dev",
                     "atlas-code-fast",
