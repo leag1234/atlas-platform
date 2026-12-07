@@ -1600,6 +1600,25 @@ INSTRUCTION = (
 )
 
 
+# A turn that read no source of its own is an answer from knowledge (owner decision
+# 2026-12-07): the encyclopedia articles this check reads may correct a wrong value,
+# but nothing is removed or marked. Measured on the owner's own conversations without
+# any search: 30 % of answers carried "not found in the sources consulted" notes on
+# common terms, and those answers were judged worse.
+CORRECT_ONLY_INSTRUCTION = (
+    "You correct sentences of an assistant's answer written from general knowledge. "
+    "You receive numbered sentences, for each one some precise details (names, dates, "
+    "numbers, titles), and excerpts of reference articles.\n"
+    "For each listed detail: if an excerpt clearly states a different value for the "
+    "same fact, replace the detail with the excerpt's value; otherwise leave it as it "
+    "is. Never remove a detail, never add a marker or a comment, never add a name, "
+    "date, number or title that is not already in the sentence or in the excerpts. "
+    "Keep the sentence's markdown and every other word.\n"
+    "Return only a JSON object mapping each sentence number to its corrected text, "
+    'for example {"1": "corrected sentence", "2": "unchanged sentence"}.'
+)
+
+
 @dataclass
 class Report:
     mode: str = "off"
@@ -1680,6 +1699,7 @@ async def _revise(
     profile: str,
     language: str,
     report: Report,
+    instruction: str = INSTRUCTION,
 ) -> str | None:
     """One call that corrects only the sentences holding unsupported details."""
     targets = [
@@ -1697,7 +1717,7 @@ async def _revise(
     )
     payload: dict[str, object] = {
         "messages": [
-            {"role": "system", "content": INSTRUCTION},
+            {"role": "system", "content": instruction},
             {"role": "user", "content": content},
         ],
         "tools": [],
@@ -2172,6 +2192,8 @@ async def review(
     own = Evidence.of([*own_texts, *results, today])
     worked = Computed.of(own_texts if given is None else given, results, today)
     evidence = Evidence.of(passages)
+    # The turn's own sources, before the encyclopedia articles this check may read.
+    consulted = bool(passages)
     report.details = len(extract(answer))
     # Without a retrieved text, what the person said and what the turn computed
     # still hold their details: only the others are looked up (a date the
@@ -2216,7 +2238,7 @@ async def review(
     if len(found) > max(3, UNCOVERED_SHARE * report.details):
         report.revised = "skipped:uncovered"
         final = answer
-        if report.mode in {"mark", "revise_mark"}:
+        if consulted and report.mode in {"mark", "revise_mark"}:
             # Not rewritten (most of it would go), never presented as sourced.
             final, report.marked = uncovered_note(answer, found, language)
         report.seconds = time.monotonic() - started
@@ -2227,7 +2249,13 @@ async def review(
     if found and report.mode in {"revise", "revise_mark"}:
         body, separator, footer = answer.partition("<details>")
         revised = await _revise(
-            body.rstrip(), found, passages, profile, language, report
+            body.rstrip(),
+            found,
+            passages,
+            profile,
+            language,
+            report,
+            INSTRUCTION if consulted else CORRECT_ONLY_INSTRUCTION,
         )
         if revised is not None:
             # The second and last check: what the revision still states without
@@ -2251,7 +2279,7 @@ async def review(
                 report.unsupported_after = len(after)
     elif not found:
         report.revised = "skipped:none"
-    if remaining and report.mode in {"mark", "revise_mark"}:
+    if consulted and remaining and report.mode in {"mark", "revise_mark"}:
         final, report.marked = mark(final, remaining, language)
     final = with_sources(final, report.reference_urls)
     report.seconds = time.monotonic() - started
