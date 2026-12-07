@@ -111,7 +111,10 @@ class DecisionTests(unittest.TestCase):
 
 class LocationTurnTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
-        environment = patch.dict(os.environ, {"ATLAS_MODEL_ROUTER": "1"})
+        environment = patch.dict(
+            os.environ,
+            {"ATLAS_MODEL_ROUTER": "1", "ATLAS_LOCATION_RECHECK": "off"},
+        )
         environment.start()
         self.addCleanup(environment.stop)
         nearby = patch(
@@ -120,6 +123,17 @@ class LocationTurnTests(unittest.IsolatedAsyncioTestCase):
         )
         self.nearby = nearby.start()
         self.addCleanup(nearby.stop)
+
+    def recheck(
+        self, result: dict[str, object] | Exception
+    ) -> tuple[AsyncMock, list[dict[str, object]]]:
+        complete = AsyncMock(side_effect=[result])
+        return complete, []
+
+    def recheck_payload(self, complete: AsyncMock) -> dict[str, object]:
+        payload = complete.call_args.args[0]
+        assert isinstance(payload, dict)
+        return payload
 
     async def test_no_known_position_asks_one_short_question(self) -> None:
         for text in POSITION_DEPENDENT:
@@ -140,6 +154,95 @@ class LocationTurnTests(unittest.IsolatedAsyncioTestCase):
     async def test_question_never_names_a_city(self) -> None:
         for lang in ("fr", "en", "de", "es", "it"):
             self.assertNotRegex(origin_question(lang), r"Paris|Lyon|Clermont|Lorvenne")
+
+    async def test_second_reading_clears_a_position_question(self) -> None:
+        cases = (
+            (
+                "fr",
+                "Quel est le site officiel de la gare de Lorvenne ?",
+                "Voici les horaires de la gare de Lorvenne.",
+            ),
+            (
+                "en",
+                "How do I turn mobile data on?",
+                "Here is the train fare from Lorvenne to the coast.",
+            ),
+            (
+                "fr",
+                "Tu peux rappeler le prix de l'abonnement ?",
+                "L'abonnement de voyage coûte 12 euros par mois.",
+            ),
+        )
+        for lang, text, reply in cases:
+            with self.subTest(text=text):
+                os.environ["ATLAS_LOCATION_RECHECK"] = "on"
+                history = [
+                    {
+                        "role": "user",
+                        "content": "Un billet pour la côte, s'il vous plaît",
+                    },
+                    {"role": "assistant", "content": reply},
+                ]
+                req = routed(
+                    request(text, history, lang=lang),
+                    kind="research",
+                    needs_research=True,
+                    needs_location=True,
+                )
+                complete, _ = self.recheck({"text": '{"requires_position": false}'})
+                with patch("services.orchestrator.request_router._gateway", complete):
+                    self.assertFalse(await location_turn(req, Interaction()))
+                os.environ["ATLAS_LOCATION_RECHECK"] = "off"
+                payload = self.recheck_payload(complete)
+                self.assertEqual(payload["max_tokens"], 32)
+                self.assertEqual(payload["reasoning_effort"], "none")
+                self.assertEqual(payload["single_attempt"], True)
+                self.assertEqual(
+                    request_router.decision(req),
+                    Decision(
+                        kind="research",
+                        needs_research=True,
+                        needs_location=False,
+                    ),
+                )
+
+    async def test_second_reading_confirms_a_position_question(self) -> None:
+        for text in (
+            "le prochain bus pour aller au centre",
+            "what's open near me",
+            "how long to get to the airport from here",
+        ):
+            with self.subTest(text=text):
+                os.environ["ATLAS_LOCATION_RECHECK"] = "on"
+                item = Interaction()
+                req = routed(request(text), kind="research", needs_location=True)
+                complete, _ = self.recheck({"text": '{"requires_position": true}'})
+                with patch("services.orchestrator.request_router._gateway", complete):
+                    self.assertTrue(await location_turn(req, item))
+                self.assertEqual(
+                    item.reponse, origin_question("fr" if text[0].islower() else "en")
+                )
+                decision = request_router.decision(req)
+                assert decision is not None
+                self.assertTrue(decision.needs_location)
+                os.environ["ATLAS_LOCATION_RECHECK"] = "off"
+
+    async def test_failed_second_reading_keeps_the_position_question(self) -> None:
+        os.environ["ATLAS_LOCATION_RECHECK"] = "on"
+        req = routed(
+            request("le prochain bus pour aller au centre"),
+            kind="research",
+            needs_location=True,
+        )
+        complete, _ = self.recheck(TimeoutError())
+        with patch("services.orchestrator.request_router._gateway", complete):
+            item = Interaction()
+            self.assertTrue(await location_turn(req, item))
+        self.assertEqual(item.reponse, origin_question("fr"))
+        decision = request_router.decision(req)
+        assert decision is not None
+        self.assertTrue(decision.needs_location)
+        os.environ["ATLAS_LOCATION_RECHECK"] = "off"
 
     async def test_stated_starting_point_goes_to_research_unchanged(self) -> None:
         for text, origin in STATED:

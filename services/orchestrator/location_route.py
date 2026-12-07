@@ -45,6 +45,10 @@ own words, never the service note, feed the discovery search (asked_text).
 
 from __future__ import annotations
 
+import asyncio
+import json
+import logging
+import os
 from typing import TYPE_CHECKING
 
 from services.orchestrator.location import (
@@ -62,6 +66,8 @@ from services.orchestrator.stream_client import sink_context
 if TYPE_CHECKING:
     from services.orchestrator.chat_schema import ChatRequest
     from services.orchestrator.interactions import Interaction
+
+log = logging.getLogger(__name__)
 
 # The link the Atlas interface turns into the device consent flow (chat-ui.js).
 LOCATION_REQUEST = "#atlas-location-request"
@@ -196,6 +202,69 @@ def previous_user_text(request: ChatRequest) -> str:
     """The person's previous message: what a short follow-up ("I am at ...") completes."""
     earlier = [m for m in request.conversation_messages[:-1] if m.role == "user"]
     return earlier[-1].text if earlier else ""
+
+
+def previous_assistant_text(request: ChatRequest) -> str:
+    """The one reply the location recheck may read with the last message."""
+    earlier = [
+        message
+        for message in request.conversation_messages[:-1]
+        if message.role == "assistant"
+    ]
+    return earlier[-1].text if earlier else ""
+
+
+def _recheck_messages(text: str, previous_reply: str) -> list[dict[str, str]]:
+    return [
+        {
+            "role": "system",
+            "content": (
+                "Decide whether answering the LAST message requires the person's "
+                "current position. Use only that message and, when given, the "
+                "previous assistant reply; ignore earlier travel context. Reply "
+                'with one JSON object only: {"requires_position": true} or '
+                '{"requires_position": false}.'
+            ),
+        },
+        {
+            "role": "user",
+            "content": json.dumps(
+                {
+                    "previous_assistant_reply": previous_reply,
+                    "last_message": text,
+                },
+                ensure_ascii=False,
+            ),
+        },
+    ]
+
+
+async def location_recheck(request: ChatRequest, text: str) -> str:
+    """One bounded second reading: "confirmed", "cleared", or "failed"."""
+    from services.orchestrator import request_router
+
+    outcome = "failed"
+    if os.environ.get("ATLAS_LOCATION_RECHECK") != "off":
+        seconds = request_router.timeout()
+        payload = request_router.payload(text, [])
+        payload["messages"] = _recheck_messages(text, previous_assistant_text(request))
+        payload["max_tokens"] = 32
+        try:
+            async with asyncio.timeout(seconds):
+                result = await request_router._gateway(payload, seconds)
+            raw = str(result.get("text") or "")
+            # A model may wrap its JSON in a code fence or a sentence.
+            value = json.loads(raw[raw.find("{") : raw.rfind("}") + 1])
+            required = value["requires_position"]
+            if not isinstance(required, bool):
+                raise ValueError("location_recheck_invalid_value")
+            outcome = "confirmed" if required else "cleared"
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - any failure keeps the position question
+            outcome = "failed"
+    log.warning("location_recheck %s", outcome)
+    return outcome
 
 
 def device_allowed(request: ChatRequest) -> bool:
@@ -414,6 +483,11 @@ async def location_turn(request: ChatRequest, item: Interaction) -> bool:
         item.location_used = label
         if sink := sink_context.get():
             await sink({"phase": "location_used", "description": label})
+        return False
+    if routed is not None and await location_recheck(request, text) == "cleared":
+        request.__dict__[request_router.DECISION_KEY] = routed.model_copy(
+            update={"needs_location": False}
+        )
         return False
     await ask_for_position(request, item, location)
     return True
