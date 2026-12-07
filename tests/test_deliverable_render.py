@@ -471,6 +471,8 @@ class DocengineTests(unittest.TestCase):
                 "RENDER_PROGRAM",
                 "raise SystemExit('conversion_failed')\n",
             ),
+            # The fallback must reach the renderer whatever the host offers.
+            patch.object(deliverable_render, "isolation", return_value=[]),
             self.assertRaisesRegex(RenderUnavailable, "conversion_failed"),
         ):
             render_pages(b"office", ".docx", timeout=5)
@@ -497,6 +499,8 @@ class DocengineTests(unittest.TestCase):
                 "RENDER_PROGRAM",
                 "raise SystemExit('conversion_failed')\n",
             ),
+            # The fallback must reach the renderer whatever the host offers.
+            patch.object(deliverable_render, "isolation", return_value=[]),
             self.assertRaisesRegex(RenderUnavailable, "conversion_failed"),
         ):
             render_pages(b"office", ".docx", timeout=5)
@@ -520,6 +524,8 @@ class DocengineTests(unittest.TestCase):
                 "RENDER_PROGRAM",
                 "raise SystemExit('conversion_failed')\n",
             ),
+            # The fallback must reach the renderer whatever the host offers.
+            patch.object(deliverable_render, "isolation", return_value=[]),
             self.assertRaisesRegex(RenderUnavailable, "conversion_failed"),
         ):
             render_pages(b"%PDF-1.4\n", ".pdf", timeout=5)
@@ -541,6 +547,8 @@ class DocengineTests(unittest.TestCase):
                 "RENDER_PROGRAM",
                 "raise SystemExit('conversion_failed')\n",
             ),
+            # The fallback must reach the renderer whatever the host offers.
+            patch.object(deliverable_render, "isolation", return_value=[]),
             self.assertRaisesRegex(RenderUnavailable, "conversion_failed"),
         ):
             render_pages(b"office", ".docx", timeout=5)
