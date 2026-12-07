@@ -670,6 +670,16 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     card.append(node("p", "atlas-connector-title", words.title));
     card.append(node("p", "atlas-connector-action", String(approval.action || "")));
     card.append(node("p", "atlas-connector-name", String(approval.connector || "")));
+    // What the call will do: each argument and the start of its value, as text.
+    const details = Array.isArray(approval.details) ? approval.details.slice(0, 12) : [];
+    if (details.length) {
+      const list = node("dl", "atlas-connector-details");
+      for (const item of details) {
+        if (!Array.isArray(item)) continue;
+        list.append(node("dt", "", String(item[0] ?? "")), node("dd", "", String(item[1] ?? "")));
+      }
+      card.append(list);
+    }
     card.append(node("p", "atlas-connector-warning", String(approval.visibility_warning || "")));
     const buttons = node("div", "atlas-connector-buttons");
     const approve = node("button", "atlas-connector-approve", words.approve);

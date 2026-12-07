@@ -951,6 +951,9 @@ class BrokerTests(unittest.TestCase):
         before = len(self.computer.calls())
         pending = self.ok("call", self.action(connector, letter("ada@example.org")))
         self.assertEqual(pending["state"], "approval_required")
+        # The card shows what is approved: each argument and its value.
+        self.assertIn(["to", "ada@example.org"], pending["details"])
+        self.assertIn(["body", "Hello"], pending["details"])
         self.assertEqual(len(self.computer.calls()), before)
         self.ok(
             "approve",
