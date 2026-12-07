@@ -277,8 +277,10 @@ Defects found live and fixed (one general mechanism each):
 | The card did not show what was approved | The card lists each argument and the start of its value (#150) |
 | A settings request kept in the chat was answered as done with no call | Settings tools offered in the chat (#149, #152, #155); unperformed claims are checked (#151) |
 
-Open: in a long chat about mail, a settings request still went unrecorded on build 265
-(the model did not take the settings group); #155 keeps those tools in view and is to be
-measured on the next build. A Work turn that waits for an approval ends at its time limit
+In a long chat about mail, a settings request still went unrecorded on build 265 (the
+model did not take the settings group); with #155 (build 266) the same request was
+recorded, and the next contact search showed its approval card.
+
+Open: a Work turn that waits for an approval ends at its time limit
 with an off-topic closing sentence; an approval stays valid 300 seconds and still runs the
 call after the turn ends.
