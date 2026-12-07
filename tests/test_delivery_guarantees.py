@@ -113,6 +113,149 @@ class TerminalContentTests(unittest.IsolatedAsyncioTestCase):
 
 
 class FileGuaranteeTests(unittest.IsolatedAsyncioTestCase):
+    async def _run_repair_case(
+        self,
+        question: str,
+        first_answer: str,
+        repaired_answer: str,
+        expected_suffix: str,
+    ) -> tuple[Interaction, list[dict[str, object]], list[tuple[str, bytes]]]:
+        model = GatewayModel(
+            "http://127.0.0.1",
+            Configuration(
+                input_eur_per_mtok=Decimal("1"),
+                output_eur_per_mtok=Decimal("1"),
+                max_tokens=2048,
+            ),
+        )
+
+        async def runner(*args: object, **kwargs: object) -> Result:
+            return Result(text=first_answer, state="done")
+
+        repair_calls: list[dict[str, object]] = []
+
+        async def complete(
+            gateway: GatewayModel, messages: list[dict[str, object]], timeout: float
+        ) -> object:
+            from services.orchestrator.loop import Turn
+
+            repair_calls.append({"messages": messages, "timeout": timeout})
+            return Turn(text=repaired_answer)
+
+        async def publish(
+            client: TerminalClient, path: str, strategy: str, timeout: float
+        ) -> dict[str, object]:
+            url = "/api/v1/terminals/atlas-files/files/serve/" + path
+            client.files.append(url)
+            client.strategies.append(strategy)
+            return {"download_url": url}
+
+        upload_calls: list[tuple[str, bytes]] = []
+
+        async def upload(
+            client: TerminalClient,
+            filename: str,
+            content: bytes,
+            timeout: float,
+        ) -> str:
+            upload_calls.append((filename, content))
+            return "requests/atlas-files/" + filename
+
+        item = Interaction()
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.dict(
+                os.environ,
+                {
+                    "ATLAS_PROJECT_MODE": "0",
+                    "ATLAS_PROJECT_DSN": "",
+                    "ATLAS_STABLE_PROJECT_WORK": "0",
+                    "ATLAS_CHAT_WORK": "0",
+                    "ATLAS_MODEL_ROUTER": "0",
+                    "ATLAS_TERMINAL_ENABLED": "1",
+                    "ATLAS_WEB_CACHE": root + "/cache",
+                },
+            ),
+            patch.object(GatewayModel, "connect", AsyncMock(return_value=model)),
+            patch.object(TerminalClient, "initialize", AsyncMock()),
+            patch.object(TerminalClient, "upload_generated", upload),
+            patch.object(TerminalClient, "publish", publish),
+            patch("services.orchestrator.chat_pipeline.run", runner),
+            patch.object(GatewayModel, "complete", complete),
+        ):
+            await process(
+                ChatRequest.model_validate(
+                    {"messages": [{"role": "user", "content": question}]}
+                ),
+                item,
+            )
+        return item, repair_calls, upload_calls
+
+    async def test_repaired_xlsx_formula_content_is_published(self) -> None:
+        item, repair_calls, upload_calls = await self._run_repair_case(
+            "Prépare un fichier XLSX pour le suivi fictif des colis.",
+            (
+                "# Suivi des colis\n\n"
+                "| Colis | Poids | Total |\n|---|---|---|\n"
+                "| Nord | 12 kg | =B2*2 |\n| Sud | 8 kg | =B3*2 |"
+                "\n\nLe colis Nord part du quai bleu. Le colis Sud part du quai vert."
+            ),
+            (
+                "# Suivi des colis\n\n"
+                "| Colis | Poids | Total |\n|---|---|---|\n"
+                "| Nord | 12 | =B2*2 |\n| Sud | 8 | =B3*2 |"
+                "\n\nLe colis Nord part du quai bleu. Le colis Sud part du quai vert."
+            ),
+            "xlsx",
+        )
+        self.assertEqual(len(repair_calls), 1)
+        self.assertEqual(len(item.files), 1)
+        self.assertTrue(item.files[0].endswith(".xlsx"))
+        self.assertEqual(len(upload_calls), 1)
+
+    async def test_repaired_csv_columns_are_published(self) -> None:
+        item, repair_calls, upload_calls = await self._run_repair_case(
+            "Create a CSV for the fictional harbor supply log.",
+            (
+                "## Harbor Supply Log\n\n"
+                "```csv\nitem,quantity,weight\nlamp,4,120\nrope\n```"
+            ),
+            (
+                "## Harbor Supply Log\n\n"
+                "```csv\nitem,quantity,weight\nlamp,4,120\nrope,2,80\n```"
+            ),
+            "csv",
+        )
+        # An answer that is not presentable first goes through the existing content
+        # recovery (unchanged); the engine repair prompt is sent at most once.
+        engine_repairs = [
+            call
+            for call in repair_calls
+            if "rejected by the document engine" in str(call["messages"])
+        ]
+        self.assertLessEqual(len(engine_repairs), 1)
+        self.assertEqual(len(item.files), 1)
+        self.assertTrue(item.files[0].endswith(".csv"))
+        self.assertEqual(len(upload_calls), 1)
+
+    async def test_second_content_failure_keeps_inline_fallback(self) -> None:
+        invalid = (
+            "# Fictional Weather Notes\n\n"
+            "| Station | Reading | Check |\n|---|---|---|\n"
+            "| Cliff | 14 knots | =B2*2 |"
+            "\n\nThe cliff station records wind readings every morning."
+        )
+        item, repair_calls, upload_calls = await self._run_repair_case(
+            "Create an XLSX for the fictional cliff weather notes.",
+            invalid,
+            invalid,
+            "xlsx",
+        )
+        self.assertEqual(len(repair_calls), 1)
+        self.assertEqual(item.files, [])
+        self.assertEqual(upload_calls, [])
+        self.assertIn(invalid, item.reponse)
+
     async def test_project_mode_off_publishes_engine_and_text_formats(
         self,
     ) -> None:

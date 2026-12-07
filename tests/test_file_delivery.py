@@ -37,5 +37,40 @@ class TextDeliverableTests(unittest.TestCase):
                 )
 
 
+class ContentFailureTests(unittest.TestCase):
+    def test_named_content_errors_are_repairable(self) -> None:
+        from packages.text_deliverables import TextDeliverableError
+        from services.orchestrator.content_recovery import content_failure
+        from services.orchestrator.presentation_delivery import DocumentContentError
+        from services.orchestrator.project_document_input import (
+            DocumentArgumentsError,
+        )
+
+        self.assertEqual(
+            content_failure(TextDeliverableError("csv_inconsistent_columns")),
+            "csv_inconsistent_columns",
+        )
+        self.assertEqual(
+            content_failure(DocumentContentError("failed: x", "title_exceeds_layout")),
+            "title_exceeds_layout",
+        )
+        self.assertIn(
+            "content.title",
+            content_failure(
+                DocumentArgumentsError(
+                    "Invalid document arguments. content.title: missing"
+                )
+            ),
+        )
+
+    def test_other_failures_are_not_retried(self) -> None:
+        from services.orchestrator.content_recovery import content_failure
+
+        self.assertEqual(
+            content_failure(ValueError("Document verification timed out")), ""
+        )
+        self.assertEqual(content_failure(RuntimeError("renderer crashed")), "")
+
+
 if __name__ == "__main__":
     unittest.main()

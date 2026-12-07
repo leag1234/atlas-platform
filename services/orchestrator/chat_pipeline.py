@@ -3308,7 +3308,6 @@ async def _process(
         from services.orchestrator.file_content import (
             answer_content,
             requested_formats,
-            presentable,
         )
 
         formats = (
@@ -3458,8 +3457,14 @@ async def _process(
                     result.text = result.text.strip()
         if deliver_files and tools.terminal is not None:
             from services.orchestrator.file_results import inline_fallback
-            from packages.text_deliverables import TEXT_MIMES
-            from services.orchestrator.file_delivery import deliver_answer_files
+            from services.orchestrator.file_delivery import (
+                answer_ready,
+                deliver_answer_files,
+            )
+            from services.orchestrator.content_recovery import (
+                content_failure,
+                repair_rejected_content,
+            )
 
             terminal_already_failed = "terminal_operation_failed" in item.erreurs
             missing = tuple(
@@ -3472,16 +3477,7 @@ async def _process(
                 and not file_recovery_failed
                 and "terminal_operation_failed" not in item.erreurs
             ):
-                text_formats = {
-                    extension[1:]
-                    for extension in TEXT_MIMES
-                    if extension[1:] in missing
-                }
-                ready = not file_recovery_failed and presentable(
-                    result.text,
-                    missing,
-                    preserve_code=bool(text_formats),
-                )
+                ready = not file_recovery_failed and answer_ready(result.text, missing)
                 if not ready and result.tool_calls + 1 + len(missing) <= 10:
                     from services.orchestrator.content_recovery import recover_content
 
@@ -3493,26 +3489,66 @@ async def _process(
                         result.state = "done"
                 deliverable: dict[str, bytes] = {}
                 if ready:
-                    # Rendering (LibreOffice for PDF) runs off the event loop; a file
-                    # that cannot be built leaves the answer as text (inline fallback).
+                    # Rendering (LibreOffice for PDF) runs off the event loop; a
+                    # file that cannot be built leaves the answer as text.
+                    deadline = (
+                        request.timeout_seconds
+                        if wall_clock_limit is None
+                        else wall_clock_limit
+                    )
                     try:
                         deliverable = await asyncio.to_thread(
                             deliver_answer_files,
                             result.text,
                             missing,
-                            min(30, request.timeout_seconds),
+                            min(30, deadline - (time.monotonic() - started)),
                         )
                     except Exception as exc:  # noqa: BLE001 (any render failure)
+                        failure = content_failure(exc)
                         logging.getLogger(__name__).warning(
                             "chat_file_delivery_failed %s", type(exc).__name__
                         )
-                        deliverable = {}
-                remaining = request.timeout_seconds - (time.monotonic() - started)
+                    else:
+                        failure = ""
+                    if failure and await repair_rejected_content(
+                        model,
+                        request,
+                        item,
+                        result,
+                        failure,
+                        deadline,
+                        started,
+                        cost_limit if cost_limit is not None else turn_cost,
+                    ):
+                        try:
+                            deliverable = await asyncio.to_thread(
+                                deliver_answer_files,
+                                result.text,
+                                missing,
+                                min(
+                                    30,
+                                    deadline - (time.monotonic() - started),
+                                ),
+                            )
+                        except Exception as exc:  # noqa: BLE001 (any render failure)
+                            logging.getLogger(__name__).warning(
+                                "chat_file_delivery_failed second_attempt %s",
+                                type(exc).__name__,
+                            )
+                        else:
+                            failure = ""
+                deadline = (
+                    request.timeout_seconds
+                    if wall_clock_limit is None
+                    else wall_clock_limit
+                )
+                remaining = deadline - (time.monotonic() - started)
                 if (
                     deliverable
                     and result.tool_calls + 1 + len(deliverable) <= 10
                     and remaining > 0
-                    and result.cost < Decimal("0.30")
+                    and result.cost
+                    < (cost_limit if cost_limit is not None else turn_cost)
                 ):
                     # Deterministic rendering uses no inference; all I/O stays in
                     # the original deadline and remaining tool allowance.
@@ -3520,9 +3556,7 @@ async def _process(
                     try:
                         async with asyncio.timeout(remaining):
                             for suffix, content in deliverable.items():
-                                remaining = request.timeout_seconds - (
-                                    time.monotonic() - started
-                                )
+                                remaining = deadline - (time.monotonic() - started)
                                 if remaining <= 0:
                                     break
                                 filename = "answer." + suffix
@@ -3531,9 +3565,7 @@ async def _process(
                                     content,
                                     min(30, remaining),
                                 )
-                                remaining = request.timeout_seconds - (
-                                    time.monotonic() - started
-                                )
+                                remaining = deadline - (time.monotonic() - started)
                                 if remaining <= 0:
                                     break
                                 result.tool_calls += 1
