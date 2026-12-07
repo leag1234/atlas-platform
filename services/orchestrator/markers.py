@@ -89,6 +89,7 @@ _EXTRA_TOOLS = frozenset(
         "make_pictures",
         "transit_plan",
         "load_skill",
+        "switch_connector_group",
         "update_plan",
         "request_approval",
     }

@@ -46,6 +46,16 @@ BROWSER_OPERATIONS = frozenset(
 )
 
 
+def scoped(operation: str, data: dict[str, Any]) -> dict[str, Any]:
+    """Discovery and calls reach the connectors' servers. In a strict turn only
+    the member's own computers serve (docs/35-local-connector-agent.md, 3.6)."""
+    from packages.privacy import allows
+
+    if operation in {"discover", "call"} and not allows("connectors"):
+        return dict(data, local_only=True)
+    return data
+
+
 class Client:
     def __init__(
         self,
@@ -64,11 +74,7 @@ class Client:
     async def call(self, operation: str, data: dict[str, Any]) -> dict[str, Any]:
         from services.orchestrator.chat_pipeline import retrieval_url
 
-        if operation in {"discover", "call"}:
-            from packages.privacy import require_shared
-
-            # These operations reach the connector's third-party server.
-            require_shared("connectors")
+        data = scoped(operation, data)
 
         async with aiohttp.ClientSession(
             trust_env=False, timeout=aiohttp.ClientTimeout(total=40)
@@ -233,9 +239,12 @@ class Selection:
             key = "connector_" + group["id"].replace("-", "")
             self.labels[key] = dict(name=group["name"], tools={})
             names = []
+            # A connector of the member's own computer is owned infrastructure
+            # for the privacy levels (packages/privacy.py, tool_capability).
+            prefix = "mcplocal_" if group.get("transport") == "agent" else "mcp_"
             for tool in group["tools"]:
                 name = (
-                    "mcp_"
+                    prefix
                     + hashlib.sha256(
                         (group["id"] + ":" + tool["name"]).encode()
                     ).hexdigest()[:24]
@@ -391,10 +400,9 @@ class Selection:
 
 
 async def prepare(request: ChatRequest) -> Selection | None:
-    from packages.privacy import allows
-
-    # Connectors reach third-party servers: none in a strict privacy turn.
-    if request._api_key_request or not allows("connectors"):
+    # Connectors reach third-party servers: in a strict privacy turn only the
+    # member's own computers serve (Client.call asks for them alone).
+    if request._api_key_request:
         return None
     if not request._connector_scope:
         return None

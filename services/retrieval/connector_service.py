@@ -15,9 +15,11 @@ from pydantic import Field
 
 from services.orchestrator.mcp_http import HTTP
 from services.orchestrator.mcp_transport import invoke
+from services.retrieval.connector_agents import CONNECTORS, Agents
 from services.retrieval.connector_store import BrokerStore, Closed, Connector, allowed
 from services.retrieval.project_identity import ProjectError
 from services.retrieval.project_store import Scope
+from services.runner.connector_gateway import Refused, check, valid_policy
 
 
 class Tool(Closed):
@@ -32,6 +34,8 @@ class Action(Closed):
     tool: str
     arguments: dict[str, Any]
     conversation_id: str | None = None
+    # A strict privacy turn: only connectors of the member's own computers.
+    local_only: bool = False
 
 
 def check_references(value: Any, depth: int = 0) -> None:
@@ -98,6 +102,15 @@ class Service:
     async def exchange(
         self, connector: Connector, method: str, params: dict[str, Any]
     ) -> dict[str, Any]:
+        if connector.agent_id:
+            return await self.agents.exchange(
+                self.agents.get(connector.agent_id),
+                connector.model_dump(),
+                method,
+                params,
+                policy=self.policy(connector),
+                digest=self.agents.tools(connector.id).get("digest"),
+            )
         token = self.token(connector)
         if connector.url:
             result = await HTTP(connector.url, token).exchange(method, params)
@@ -121,9 +134,38 @@ class Service:
             )
         return result
 
+    @property
+    def agents(self) -> Agents:
+        return Agents(self)
+
+    @staticmethod
+    def policy(connector: Connector) -> dict[str, Any]:
+        """What the member allowed; agents start with the read-only tools."""
+        if connector.policy is not None:
+            return connector.policy
+        return dict(allow=None, rules=[])
+
+    def permitted(self, connector: Connector, tool: dict[str, Any]) -> bool:
+        if connector.policy is None and not connector.agent_id:
+            return True
+        try:
+            check(self.policy(connector), tool, {})
+        except Refused as refused:
+            return refused.code != "connector_tool_not_allowed"
+        return True
+
     async def discover(self, connector: Connector) -> list[dict[str, Any]]:
+        if connector.agent_id:
+            saved = self.agents.tools(connector.id)
+            if saved.get("pending"):
+                raise ProjectError(409, "connector_tools_changed")
+            if not saved.get("digest"):
+                raise ProjectError(409, "computer_offline")
+            return list(saved["tools"])
         result = await self.exchange(connector, "tools/list", {})
-        values = result.get("tools")
+        return self.validated_tools(result.get("tools"))
+
+    def validated_tools(self, values: Any) -> list[dict[str, Any]]:
         if not isinstance(values, list) or len(values) > 128:
             raise ValueError("mcp_discovery_limit")
         tools = []
@@ -167,6 +209,8 @@ class Service:
             False if approved is not None else self.conversation(action.conversation_id)
         )
         connector = self.connector(action.connector_id)
+        if action.local_only and not connector.agent_id:
+            raise ProjectError(403, "connector_privacy_refused")
         tools = await self.discover(connector)
         tool = next((tool for tool in tools if tool["name"] == action.tool), None)
         if tool is None:
@@ -174,6 +218,16 @@ class Service:
         Draft202012Validator(tool["inputSchema"], registry=Registry()).validate(
             action.arguments
         )
+        if connector.policy is not None or connector.agent_id:
+            try:
+                check(self.policy(connector), tool, action.arguments)
+            except Refused as refused:
+                self.record("tool_completed", action, "denied")
+                raise ProjectError(
+                    403,
+                    refused.code,
+                    ", ".join(f"{k}={v}" for k, v in sorted(refused.details.items())),
+                ) from None
         token = self.token(connector)
         if len(action.model_dump_json().encode()) > 16384:
             raise ProjectError(
@@ -199,7 +253,12 @@ class Service:
             ).encode()
         ).hexdigest()
         personal = connector.kind == "personal" and shared
-        needs_approval = personal or tool["annotations"].get("readOnlyHint") is not True
+        # Tools the member let run without asking (connector_change), else the
+        # server's read-only hint, decide whether this call waits for approval.
+        quiet = tool["name"] in self.policy(connector).get("without_approval", [])
+        needs_approval = personal or (
+            tool["annotations"].get("readOnlyHint") is not True and not quiet
+        )
         if needs_approval and approved is None:
             identifier = str(uuid4())
             self.store.put(
@@ -241,6 +300,97 @@ class Service:
         self.record("tool_completed", action, "succeeded")
         return dict(trust="untrusted", data=result)
 
+    async def agent_connector(self, data: dict[str, Any]) -> dict[str, Any]:
+        """A connector of the member's own computer, and the line that pairs it."""
+        computer = str(data.get("computer") or "")
+        if (
+            not 1 <= len(computer) <= 80
+            or not computer.replace(" ", "").replace("-", "").replace("_", "").isalnum()
+        ):
+            raise ValueError("connector_computer_invalid")
+        agent, nonce = await self.agents.request(computer)
+        same = [
+            value
+            for value in self.agents.connectors(agent["id"])
+            if value["name"] == data["name"]
+        ]
+        if not same:
+            if len(self.agents.connectors(agent["id"])) >= CONNECTORS:
+                raise ProjectError(409, "connector_registry_limit")
+            connector = Connector.model_validate(
+                dict(
+                    id=str(data["id"]),
+                    name=data["name"],
+                    kind="personal",
+                    auth="none",
+                    agent_id=agent["id"],
+                )
+            )
+            if self.store.get(self.org, "connector", self.member, connector.id):
+                raise ProjectError(409, "connector_already_registered")
+            self.store.put(
+                self.org, "connector", self.member, connector.id, connector.model_dump()
+            )
+            self.scope.event("connector_registered")
+        identifier = same[0]["id"] if same else data["id"]
+        return dict(
+            connector_id=identifier,
+            agent_id=agent["id"],
+            computer=agent["name"],
+            nonce=nonce,
+        )
+
+    async def change(self, data: dict[str, Any]) -> dict[str, Any]:
+        """What the member allows, said in the conversation (docs/35, 3.3)."""
+        identifier = str(UUID(data["connector_id"]))
+        value = self.store.get(self.org, "connector", self.member, identifier)
+        if value is None:
+            raise ProjectError(404, "connector_not_found")
+        connector = Connector.model_validate(value)
+        if data.get("accept_tools") is True and connector.agent_id:
+            self.agents.accept(value)
+        if connector.agent_id:
+            saved = self.agents.tools(identifier)
+            known = {tool["name"] for tool in saved.get("tools", [])}
+        else:
+            known = {tool["name"] for tool in await self.discover(connector)}
+        current = self.policy(connector)
+        wanted = {
+            key: data[key] if key in data else current.get(key)
+            for key in ("allow", "rules", "without_approval")
+        }
+        if "without_approval" not in data:
+            # A narrower allow list also narrows what runs without asking.
+            wanted["without_approval"] = [
+                name
+                for name in wanted["without_approval"] or []
+                if name in (wanted["allow"] or [])
+            ]
+        policy = valid_policy(wanted)
+        unknown = sorted(
+            {*(policy["allow"] or []), *(rule["tool"] for rule in policy["rules"])}
+            - known
+        )
+        if unknown:
+            raise ProjectError(
+                422,
+                "connector_tool_not_found",
+                "Unknown tools: "
+                + ", ".join(unknown)
+                + ". Known: "
+                + ", ".join(sorted(known)),
+            )
+        value["policy"] = policy
+        Connector.model_validate(value)
+        self.store.put(self.org, "connector", self.member, identifier, value)
+        self.scope.event("connector_policy_changed")
+        return dict(
+            connector_id=identifier,
+            name=connector.name,
+            policy=policy,
+            state=self.agents.state(value) if connector.agent_id else "connected",
+        )
+
     def record(
         self, kind: str, action: Action, outcome: str, approval_id: str | None = None
     ) -> None:
@@ -276,8 +426,18 @@ class Service:
                 "redirect_uri",
             },
             "member-forget": {"connector_id"},
-            "list": set(),
-            "discover": set(),
+            "member-change": {
+                "connector_id",
+                "allow",
+                "rules",
+                "without_approval",
+                "accept_tools",
+            },
+            "agent-connector": {"id", "name", "computer"},
+            "agent-enrol": {"agent_id", "nonce", "host_key", "os", "arch"},
+            "agent-announce": {"agent_id", "message", "signature"},
+            "list": {"local_only"},
+            "discover": {"local_only"},
             "member-rule": {"connector_id", "member_id", "rule"},
             "project-list": {"connectors"},
             "connect-token": {"connector_id", "token"},
@@ -327,10 +487,21 @@ class Service:
             )
             self.scope.event("connector_registered")
             return connector.model_dump()
+        if operation == "agent-connector":
+            return await self.agent_connector(data)
+
+        if operation == "agent-enrol":
+            return await self.agents.enrol(data)
+        if operation == "agent-announce":
+            return await self.agents.announce(data)
+        if operation == "member-change":
+            return await self.change(data)
         if operation == "member-forget":
             identifier = str(UUID(data["connector_id"]))
             name = self.store.get(self.org, "connector", self.member, identifier)
-            if not self.store.delete(self.org, self.member, identifier):
+            if name is not None and name.get("agent_id"):
+                await self.agents.forget(name)
+            elif not self.store.delete(self.org, self.member, identifier):
                 raise ProjectError(404, "connector_not_found")
             self.scope.event("connector_forgotten")
             return dict(state="forgotten", name=name["name"] if name else identifier)
@@ -379,6 +550,8 @@ class Service:
             values = self.store.list(self.org, "connector", self.member)
             values.extend(self.store.list(self.org, "connector"))
             for value in values:
+                if data.get("local_only") is True and not value.get("agent_id"):
+                    continue
                 try:
                     connector = self.connector(value["id"])
                     group: dict[str, Any] = dict(
@@ -387,8 +560,33 @@ class Service:
                         kind=connector.kind,
                         auth=connector.auth,
                     )
+                    if connector.agent_id:
+                        group.update(
+                            transport="agent",
+                            state=self.agents.state(value),
+                            computer=self.agents.get(connector.agent_id)["name"],
+                            policy=self.policy(connector),
+                            offered=[
+                                dict(
+                                    name=tool["name"],
+                                    read_only=tool["annotations"].get("readOnlyHint")
+                                    is True,
+                                    summary=tool["description"][:160],
+                                )
+                                for tool in self.agents.tools(connector.id).get(
+                                    "tools", []
+                                )
+                            ],
+                        )
                     if operation == "discover":
-                        group["tools"] = await self.discover(connector)
+                        if connector.agent_id and group["state"] != "connected":
+                            group["tools"] = []
+                        else:
+                            group["tools"] = [
+                                tool
+                                for tool in await self.discover(connector)
+                                if self.permitted(connector, tool)
+                            ]
                     groups.append(group)
                 except ProjectError as exc:
                     if exc.status not in {403, 409}:
@@ -442,6 +640,22 @@ class Service:
             )
             try:
                 result = await self.call(action, pending)
+            except ProjectError as exc:
+                # A refusal after approval (the computer's own policy, a changed
+                # tool list, a computer gone offline) reaches the model as such.
+                pending["decision"] = "approved"
+                pending["result"] = dict(
+                    error=str(exc.body.get("error", "connector_unavailable")),
+                    message=str(exc.body.get("message", "")),
+                )
+                self.store.put(
+                    self.org,
+                    "approval",
+                    self.member,
+                    identifier,
+                    pending,
+                )
+                raise
             except BaseException:
                 pending["decision"] = "approved"
                 pending["result"] = dict(error="connector_unavailable")
