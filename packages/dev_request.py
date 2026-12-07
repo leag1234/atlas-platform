@@ -13,6 +13,9 @@ MAX_TOOLS = 128
 TOOL_DESCRIPTION_CHARS = 200_000
 
 
+ARGUMENTS_CHARS = 65536
+
+
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -42,6 +45,32 @@ class ResponseFormat(Strict):
         return self
 
 
+UNPARSED_ARGUMENTS_KEY = "unparsed_arguments"
+
+
+def history_arguments(text: str) -> str:
+    """A past tool call's arguments, as the JSON object providers require.
+
+    The OpenAI API accepts any string here: a model turn cut by its output
+    limit leaves a call whose arguments end mid-string, and clients such as
+    Codex send that call back with the next request. Refusing the request
+    ended agent runs (API client report, 2026-12-07). Arguments that are not
+    a JSON object are kept, as text, inside one.
+    """
+    try:
+        value = json.loads(text)
+        if isinstance(value, dict):
+            json.dumps(value, allow_nan=False)
+            return text
+    except ValueError:
+        pass
+    wrapped = json.dumps({UNPARSED_ARGUMENTS_KEY: text}, ensure_ascii=False)
+    while len(wrapped) > ARGUMENTS_CHARS:
+        text = text[: len(text) - (len(wrapped) - ARGUMENTS_CHARS) - 1]
+        wrapped = json.dumps({UNPARSED_ARGUMENTS_KEY: text}, ensure_ascii=False)
+    return wrapped
+
+
 class Function(Strict):
     name: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     description: str = Field(default="", max_length=TOOL_DESCRIPTION_CHARS)
@@ -56,7 +85,7 @@ class Tool(Strict):
 
 class CallFunction(Strict):
     name: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
-    arguments: str = Field(max_length=65536)
+    arguments: str = Field(max_length=ARGUMENTS_CHARS)
 
 
 class Call(Strict):
@@ -150,11 +179,9 @@ class Request(Sampling):
             if not message.tool_calls and message.content is None:
                 raise ValueError("missing_content")
             for call in message.tool_calls:
-                if call.id in used or not isinstance(
-                    json.loads(call.function.arguments), dict
-                ):
+                if call.id in used:
                     raise ValueError("invalid_tool_call")
-                json.dumps(json.loads(call.function.arguments), allow_nan=False)
+                call.function.arguments = history_arguments(call.function.arguments)
                 pending.add(call.id)
                 used.add(call.id)
         if pending:
