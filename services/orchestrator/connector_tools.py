@@ -132,6 +132,10 @@ async def pair(tools: Any, args: Add) -> Json:
         )
     except Exception as error:
         return failure(code_of(error))
+    # The answer shows this line exactly as made (work_machine_tools.complete_answer).
+    commands = getattr(tools, "machine_commands", None)
+    if isinstance(commands, dict):
+        commands[args.name] = command
     return dict(
         connector_id=result["connector_id"],
         name=args.name,

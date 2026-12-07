@@ -87,7 +87,7 @@ DESCRIPTIONS = {
     "machine_list": "List the user's own machines: name, address, status (verified or not), permission mode. No credentials.",
     "machine_change": "Rename a machine or change its permission mode (auto: commands run without asking; rules or ask: commands wait for the user's approval).",
     "machine_forget": "Remove a machine from Atlas and destroy its Atlas key. Refused unless confirmed=true, which you set only after the user said yes to removing that machine.",
-    "machine_connect": "Connect the user's own computer (a laptop or desktop, or any machine without a public address, behind a home or office router) with no address or account to give: returns connect_command, one line the user pastes in a terminal on that computer, from the folder of the project to work on. Then remote_run runs commands in that folder as the user (their tools, Git credentials, and ssh to the machines of their local network by the names they use), and remote_write_file writes files there. Show connect_command verbatim in a ```bash block with message, then end your turn. Name it after the computer (my-mac, laptop) when the user gave no name.",
+    "machine_connect": "Connect the user's own computer (a laptop or desktop, or any machine without a public address, behind a home or office router) with no address or account to give: returns connect_command, one line the user pastes in a terminal on that computer, from the folder of the project to work on. Then remote_run runs commands in that folder as the user (their tools, Git credentials, and ssh to the machines of their local network by the names they use), and remote_write_file writes files there. Show connect_command verbatim in a ```bash block with message, then end your turn. Name it after the computer (my-mac, laptop) when the user gave no name. Not for an MCP server of that computer (an application whose tools Atlas should use, such as mail or calendar): that is connector_add with where=computer (connectors group), which gives Atlas that server's tools and never a shell.",
 }
 
 
@@ -977,7 +977,29 @@ def install_shown(text: str) -> bool:
 
 
 # A connection command as a model may write it (token retyped or cut).
-_CONNECT_LINE = re.compile(r"^[^\n`]*sh ~/\.atlas/connect\.sh https?://[^\n`]*$", re.M)
+# A pairing line: an Atlas script under ~/.atlas run with the instance URL and a
+# one-time token, then what the command adds after the token (a connector's name).
+_PAIRING = re.compile(r"sh ~/\.atlas/([\w.-]+\.sh) https?://\S+ \S+(.*)$")
+
+
+def _restored(answer: str, command: str) -> str:
+    """Each answer line that stands for this pairing command, however retyped,
+    becomes the command: same script and same words after the token."""
+    found = _PAIRING.search(command)
+    if found is None:
+        return answer
+    lines = answer.split("\n")
+    for index, line in enumerate(lines):
+        seen = _PAIRING.search(line)
+        if (
+            seen is not None
+            and "`" not in line
+            and seen.group(1) == found.group(1)
+            and seen.group(2).rstrip() == found.group(2)
+        ):
+            lines[index] = command
+    return "\n".join(lines)
+
 
 LEAD = {
     "en": "Run this command in a terminal on your own computer, then tell me when it is done:",
@@ -993,12 +1015,12 @@ def complete_answer(answer: str, commands: dict[str, str], lang: str) -> str:
 
     The model is told to show it; this guarantees it: a missing or retyped key
     would make the next verification fail with no way for the person to see why.
-    A connection command carries a long one-time token that models miscopy
-    (live run 2026-11-14): a retyped one is replaced by the exact command.
+    A pairing command (a connected computer, a connector of the user's computer)
+    carries a long one-time token that models miscopy (live runs 2026-11-14 and
+    2026-12-07): a retyped one is replaced by the exact command.
     """
     for command in commands.values():
-        if "~/.atlas/connect.sh http" in command:
-            answer = _CONNECT_LINE.sub(lambda _: command, answer)
+        answer = _restored(answer, command)
     missing = [
         (name, command)
         for name, command in commands.items()

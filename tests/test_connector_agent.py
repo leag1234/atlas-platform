@@ -411,7 +411,9 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
                     connector_id=data["connector_id"], policy={}, state="connected"
                 )
 
-        tools = SimpleNamespace(connectors=SimpleNamespace(client=Client()))
+        tools = SimpleNamespace(
+            connectors=SimpleNamespace(client=Client()), machine_commands={}
+        )
         environment = dict(
             ATLAS_MCP_CONNECTORS="1",
             ATLAS_RELAY_PUBLIC_URL="wss://atlas.example.org/relay/",
@@ -459,6 +461,59 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
         self.assertEqual(changed["state"], "connected")
+        # The answer shows the pairing line exactly as made, even when retyped.
+        self.assertEqual(tools.machine_commands, {"Field notes": command})
+
+    def test_a_retyped_pairing_line_is_replaced_by_the_exact_one(self) -> None:
+        from services.orchestrator import work_machine_tools as machines
+
+        token = "eyJrIjoiYWdlbnQtZW5yb2wifQ." + "A" * 43
+        base = "mkdir -p ~/.atlas && curl -fsSL https://atlas.example.org/api/atlas/connect/connector.sh -o ~/.atlas/connector.sh && sh ~/.atlas/connector.sh https://atlas.example.org "
+        notes = base + token + " 'Field notes'"
+        diary = base + token.replace("A", "B") + " Diary"
+        laptop = (
+            "mkdir -p ~/.atlas && curl -fsSL https://atlas.example.org/api/atlas/connect.sh"
+            " -o ~/.atlas/connect.sh && sh ~/.atlas/connect.sh https://atlas.example.org "
+            + "C"
+            * 60
+        )
+        commands = {"Field notes": notes, "Diary": diary, "laptop": laptop}
+        answer = "\n\n".join(
+            "```bash\n" + line + "\n```"
+            for line in (
+                notes[:-20] + "Zq" + notes[-18:],
+                diary[:-12] + "x" + diary[-11:],
+                laptop[:-5] + "DDDDD",
+            )
+        )
+        fixed = machines.complete_answer(answer, commands, "en")
+        self.assertEqual(
+            fixed,
+            "\n\n".join(
+                "```bash\n" + line + "\n```" for line in (notes, diary, laptop)
+            ),
+        )
+        # A connector command never replaces a connected computer's line, nor the reverse.
+        alone = machines.complete_answer(
+            "```bash\n" + laptop + "\n```", {"Field notes": notes}, "en"
+        )
+        self.assertIn(laptop, alone)
+        self.assertEqual(alone.count(notes), 1)
+
+    def test_the_tool_groups_name_both_the_computer_and_the_connectors(self) -> None:
+        from services.orchestrator.work_tool_selection import WorkToolSelection
+
+        environment = dict(
+            ATLAS_MCP_CONNECTORS="1",
+            ATLAS_RELAY_PUBLIC_URL="wss://atlas.example.org/relay/",
+        )
+        with patch.dict(os.environ, environment):
+            work = WorkToolSelection("remote")
+            work.enable_remote()
+        switch = work.catalog["switch_tool_group"]["function"]["description"]
+        self.assertEqual(switch.count("remote ("), 1)
+        self.assertEqual(switch.count("connectors ("), 1)
+        self.assertIn("connectors", work.groups)
 
 
 class RunnerTests(unittest.TestCase):
