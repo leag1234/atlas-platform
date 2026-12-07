@@ -17,6 +17,11 @@ def reply(text: str, cost: str = "0.001") -> dict[str, Any]:
 
 
 class ActionClaimTests(unittest.TestCase):
+    def setUp(self) -> None:
+        switch = patch.dict("os.environ", {"ATLAS_ACTION_CLAIMS": "on"})
+        switch.start()
+        self.addCleanup(switch.stop)
+
     def test_false_command_claim_is_rewritten(self) -> None:
         answer = (
             "J'ai exécuté la commande sur le serveur. Le résultat indique 3 paquets."
@@ -143,6 +148,11 @@ class ActionClaimTests(unittest.TestCase):
 
 
 class PipelineTests(unittest.TestCase):
+    def setUp(self) -> None:
+        switch = patch.dict("os.environ", {"ATLAS_ACTION_CLAIMS": "on"})
+        switch.start()
+        self.addCleanup(switch.stop)
+
     def run_answer(self, answer: str, routed: object = None) -> Interaction:
         async def answered(request: ChatRequest, item: Interaction) -> None:
             item.reponse, item.state = answer, "done"
@@ -251,5 +261,8 @@ class PipelineTests(unittest.TestCase):
         )
 
 
-if __name__ == "__main__":
-    unittest.main()
+class DefaultTests(unittest.TestCase):
+    def test_off_by_default(self) -> None:
+        with patch.dict("os.environ", {}, clear=False) as env:
+            env.pop("ATLAS_ACTION_CLAIMS", None)
+            self.assertFalse(action_claims.enabled())

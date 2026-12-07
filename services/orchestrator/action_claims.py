@@ -73,10 +73,8 @@ class Report:
 
 
 def enabled() -> bool:
-    return os.environ.get("ATLAS_ACTION_CLAIMS", "on").strip().lower() not in {
-        "0",
-        "off",
-    }
+    """Off unless ATLAS_ACTION_CLAIMS=on: measured on staging before any default."""
+    return os.environ.get("ATLAS_ACTION_CLAIMS", "off").strip().lower() in {"1", "on"}
 
 
 def _clean(value: Any, limit: int) -> str:
