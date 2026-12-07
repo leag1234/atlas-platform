@@ -3,20 +3,30 @@ import base64
 from decimal import Decimal
 import io
 import os
+import shutil
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
 from PIL import Image, ImageDraw
+from PIL import ImageFont
 
 from services.orchestrator.attachment_reading import extract_attachment_with_ocr
 from services.orchestrator.documents import Attachment
+from test_strict_privacy_egress import strict
 
 
-def scanned_pdf(pages: int) -> bytes:
+def scanned_pdf(pages: int, text: str = "scan {page}") -> bytes:
     images = []
     for page in range(pages):
-        image = Image.new("RGB", (300, 100), "white")
-        ImageDraw.Draw(image).text((10, 40), f"scan {page + 1}", fill="black")
+        image = Image.new("RGB", (600, 200), "white")
+        ImageDraw.Draw(image).text(
+            (20, 70),
+            text.format(page=page + 1),
+            fill="black",
+            font=ImageFont.truetype(
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 28
+            ),
+        )
         images.append(image)
     output = io.BytesIO()
     images[0].save(output, format="PDF", save_all=True, append_images=images[1:])
@@ -104,6 +114,84 @@ class AttachmentOcrTests(IsolatedAsyncioTestCase):
         )
         self.assertEqual(pages, [])
         self.assertIn("OCR timeout", " ".join(document.errors))
+
+    async def test_strict_reads_a_scanned_page_with_local_tesseract(self) -> None:
+        if shutil.which("tesseract") is None:
+            self.skipTest("tesseract is not installed on this runner")
+        attachment = Attachment(
+            filename="scan.pdf",
+            file_data=base64.b64encode(
+                scanned_pdf(1, "Facture émise 2 740 total")
+            ).decode(),
+        )
+        with strict():
+            document, cost, pages = await extract_attachment_with_ocr(
+                attachment,
+                deadline=asyncio.get_running_loop().time() + 10,
+                remaining_cost=Decimal("0.30"),
+            )
+        self.assertEqual(pages, [1])
+        self.assertEqual(cost, Decimal(0))  # an owned local OCR costs nothing
+        self.assertIn("Facture émise", document.text)
+        self.assertIn("2 740", document.text)
+        self.assertIn("740", document.text)
+
+    async def test_missing_local_binary_keeps_the_honest_unread_message(self) -> None:
+        attachment = Attachment(
+            filename="scan.pdf",
+            file_data=base64.b64encode(
+                scanned_pdf(1, "Facture 2 740 client total")
+            ).decode(),
+        )
+        with patch.dict(os.environ, {"PATH": "/nonexistent-atlas-ocr"}), strict():
+            document, cost, pages = await extract_attachment_with_ocr(
+                attachment,
+                deadline=asyncio.get_running_loop().time() + 10,
+                remaining_cost=Decimal("0.30"),
+            )
+        self.assertEqual(cost, Decimal(0))  # an owned local OCR costs nothing
+        self.assertEqual(pages, [])
+        self.assertTrue(any("OCR failed" in error for error in document.errors))
+
+    async def test_standard_still_calls_the_serverless_model(self) -> None:
+        calls: list[bytes] = []
+
+        async def fake(page: bytes, _timeout: float) -> str:
+            calls.append(page)
+            return "serverless page text"
+
+        attachment = Attachment(
+            filename="scan.pdf", file_data=base64.b64encode(scanned_pdf(1)).decode()
+        )
+        document, _, pages = await extract_attachment_with_ocr(
+            attachment,
+            deadline=asyncio.get_running_loop().time() + 10,
+            remaining_cost=Decimal("0.30"),
+            ocr_client=fake,
+        )
+        self.assertEqual((len(calls), pages), (1, [1]))
+        self.assertIn("serverless page text", document.text)
+
+    async def test_local_engine_setting_forces_local_ocr(self) -> None:
+        if shutil.which("tesseract") is None:
+            self.skipTest("tesseract is not installed on this runner")
+        attachment = Attachment(
+            filename="scan.pdf",
+            file_data=base64.b64encode(
+                scanned_pdf(1, "Invoice 2 740 client total")
+            ).decode(),
+        )
+        with patch.dict(
+            os.environ, {"ATLAS_OCR_ENGINE": "local", "ATLAS_OCR_MODEL": ""}
+        ):
+            document, _, pages = await extract_attachment_with_ocr(
+                attachment,
+                deadline=asyncio.get_running_loop().time() + 10,
+                remaining_cost=Decimal("0.30"),
+            )
+        self.assertEqual(pages, [1])
+        self.assertIn("Invoice", document.text)
+        self.assertIn("740", document.text)
 
 
 class OcrBlankPageTests(IsolatedAsyncioTestCase):

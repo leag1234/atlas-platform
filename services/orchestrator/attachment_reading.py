@@ -4,6 +4,9 @@ from packages import attached_blocks
 import asyncio
 import base64
 from decimal import Decimal
+import logging
+import shutil
+import tempfile
 from typing import TYPE_CHECKING, Awaitable, Callable
 
 from services.orchestrator.chat_schema import ChatRequest
@@ -102,6 +105,106 @@ async def _scaleway_ocr(page: bytes, timeout: float) -> str:
     return _strip_markdown_fence(text)
 
 
+async def _local_tesseract_ocr(page: bytes, timeout: float) -> str:
+    binary = shutil.which("tesseract")
+    if not binary:
+        logging.warning("ocr_local_unavailable reason=binary_missing")
+        raise RuntimeError("ocr_local_unavailable reason=binary_missing")
+    rasterizer = shutil.which("pdftoppm")
+    if not rasterizer:
+        logging.warning("ocr_local_unavailable reason=rasterizer_missing")
+        raise RuntimeError("ocr_local_unavailable reason=rasterizer_missing")
+    language_process = await asyncio.create_subprocess_exec(
+        binary,
+        "--list-langs",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env={**os.environ, "OMP_THREAD_LIMIT": "4"},
+    )
+    try:
+        stdout, _ = await asyncio.wait_for(language_process.communicate(), timeout)
+    except TimeoutError:
+        language_process.kill()
+        await language_process.wait()
+        raise
+    installed = {
+        line.strip()
+        for line in stdout.decode("utf-8", "replace").splitlines()[1:]
+        if line.strip()
+    }
+    # Every installed language pack at once (osd is orientation data, not a
+    # language): the installing organisation chooses its languages by the packs
+    # it installs, and Tesseract weighs them per word.
+    languages = sorted(installed - {"osd"})
+    if not languages:
+        logging.warning("ocr_local_unavailable reason=language_missing")
+        raise RuntimeError("ocr_local_unavailable reason=language_missing")
+    with tempfile.TemporaryDirectory(prefix="atlas-local-ocr-") as directory:
+        pdf_path = Path(directory) / "page.pdf"
+        image_path = Path(directory) / "page.png"
+        pdf_path.write_bytes(page)
+        rasterizer_process = await asyncio.create_subprocess_exec(
+            rasterizer,
+            "-png",
+            "-singlefile",
+            "-f",
+            "1",
+            "-l",
+            "1",
+            "-r",
+            "200",
+            str(pdf_path),
+            str(image_path.with_suffix("")),
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+            env={**os.environ, "OMP_THREAD_LIMIT": "4"},
+        )
+        try:
+            _, stderr = await asyncio.wait_for(
+                rasterizer_process.communicate(), timeout
+            )
+        except TimeoutError:
+            rasterizer_process.kill()
+            await rasterizer_process.wait()
+            raise
+        if rasterizer_process.returncode != 0 or not image_path.is_file():
+            reason = stderr.decode("utf-8", "replace").strip()[:200]
+            logging.warning(
+                "ocr_local_unavailable reason=%s", reason or "rasterizer_error"
+            )
+            raise RuntimeError("ocr_local_unavailable reason=rasterizer_error")
+        process = await asyncio.create_subprocess_exec(
+            binary,
+            str(image_path),
+            "stdout",
+            "-l",
+            "+".join(languages),
+            "--oem",
+            "1",
+            "--psm",
+            "3",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env={**os.environ, "OMP_THREAD_LIMIT": "4"},
+        )
+        try:
+            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout)
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+            raise
+        if process.returncode != 0:
+            reason = stderr.decode("utf-8", "replace").strip()[:200]
+            logging.warning(
+                "ocr_local_unavailable reason=%s", reason or "tesseract_error"
+            )
+            raise RuntimeError("ocr_local_unavailable reason=tesseract_error")
+    text = stdout.decode("utf-8", "replace")
+    if not text.strip():
+        raise RuntimeError("ocr_local_unavailable reason=no_text")
+    return text
+
+
 async def extract_attachment_with_ocr(
     attachment: "Attachment",
     *,
@@ -140,35 +243,25 @@ async def extract_attachment_with_ocr(
         from services.orchestrator.documents import extract_document
 
         return extract_document(attachment), Decimal(0), []
-    from packages.privacy import allows, refusal
+    from packages.privacy import allows
 
-    if ocr_client is _scaleway_ocr and not allows("ocr") and missing:
-        # Strict or Enhanced privacy: no owned OCR engine, so scanned pages stay
-        # unread and the answer names why; the text layer is still read locally.
-        refused = refusal("ocr")
-        text, pages, errors = extract_bytes(raw, ".pdf")
-        errors = [
-            error
-            for error in errors
-            if not any(f"PDF page {page}/" in error for page in missing)
-        ] + [
-            f"PDF page {page}/{len(reader.pages)} has no text layer; OCR refused "
-            f"({refused.code}: no owned OCR server)"
-            for page in missing
-        ]
-        return (
-            Extracted(attachment.filename, len(raw), pages, text, tuple(errors)),
-            Decimal(0),
-            [],
-        )
+    local_engine = os.environ.get("ATLAS_OCR_ENGINE", "").strip().lower() == "local"
+    local_selected = False
+    if ocr_client is _scaleway_ocr and (local_engine or not allows("ocr")) and missing:
+        ocr_client = _local_tesseract_ocr
+        local_selected = True
     if (
-        not os.environ.get("ATLAS_OCR_MODEL", "")
+        not local_selected
+        and not os.environ.get("ATLAS_OCR_MODEL", "")
         or (
-            ocr_client is _scaleway_ocr
+            not local_selected
+            and ocr_client is _scaleway_ocr
             and not os.environ.get("SCW_GENERATIVE_BASE_URL")
         )
         or (
-            ocr_client is _scaleway_ocr and not os.environ.get("SCW_GENERATIVE_API_KEY")
+            not local_selected
+            and ocr_client is _scaleway_ocr
+            and not os.environ.get("SCW_GENERATIVE_API_KEY")
         )
         or not missing
     ):
@@ -179,7 +272,12 @@ async def extract_attachment_with_ocr(
             [],
         )
     cap = max(0, int(os.environ.get("ATLAS_OCR_MAX_PAGES", "40") or "0"))
-    allowed = min(len(missing), cap, int(remaining_cost / OCR_PAGE_COST))
+    page_cost = Decimal(0) if local_selected else OCR_PAGE_COST
+    allowed = min(
+        len(missing),
+        cap,
+        len(missing) if local_selected else int(remaining_cost / OCR_PAGE_COST),
+    )
     selected = missing[:allowed]
     skipped = len(missing) - allowed
     ocr: dict[int, str] = {}
@@ -230,10 +328,10 @@ async def extract_attachment_with_ocr(
 
     # OCR pages are priced here, not by a gateway answer: the request's record of
     # what it consumed counts them, so a turn refused later still pays for them.
-    add_cost(OCR_PAGE_COST * len(selected))
+    add_cost(page_cost * len(selected))
     return (
         Extracted(attachment.filename, len(raw), pages, text, tuple(errors)),
-        OCR_PAGE_COST * len(selected),
+        page_cost * len(selected),
         sorted(ocr),
     )
 

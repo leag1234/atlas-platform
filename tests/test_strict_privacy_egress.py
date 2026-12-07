@@ -462,9 +462,12 @@ class FeatureTests(unittest.IsolatedAsyncioTestCase):
                 deadline=asyncio.get_running_loop().time() + 10,
                 remaining_cost=Decimal("0.30"),
             )
-        self.assertEqual((cost, pages), (Decimal(0), []))
+        # Strict reads scanned pages with the owned local OCR: no network call and
+        # no charge; a page it cannot read is reported, never sent elsewhere.
+        self.assertEqual(cost, Decimal(0))
+        self.assertEqual(pages, [])
         self.assertEqual(trap.calls, [])
-        self.assertTrue(any(privacy.CODE in error for error in document.errors))
+        self.assertTrue(document.errors)
 
     async def test_only_the_members_own_computers_serve_connectors(self) -> None:
         # docs/35-local-connector-agent.md, 3.6: in a strict turn the broker
