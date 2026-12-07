@@ -22,6 +22,7 @@ import html
 import json
 import logging
 import os
+import secrets
 import shutil
 import signal
 import subprocess
@@ -29,6 +30,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -224,10 +226,22 @@ def isolation() -> list[str] | None:
 _slots = threading.BoundedSemaphore(1)
 
 
-def render_pages(content: bytes, suffix: str, *, timeout: float) -> Rendered:
+def render_pages(
+    content: bytes, suffix: str, *, timeout: float, _retry: bool = True
+) -> Rendered:
     """Convert and rasterise in the bounded child; raise RenderUnavailable."""
     if suffix not in RENDER_SUFFIXES:
         raise RenderUnavailable("format")
+    if _retry and suffix != ".pdf" and os.environ.get("ATLAS_DOCENGINE_URL"):
+        started = time.monotonic()
+        try:
+            return _render_docengine(content, suffix, timeout)
+        except Exception as error:
+            logging.getLogger(__name__).warning(
+                "deliverable_render engine=docengine reason=%s", error
+            )
+        # LibreOffice fallback within what is left of the same budget.
+        timeout = max(1.0, timeout - (time.monotonic() - started))
     if not 0 < len(content) <= 16 * 1024 * 1024:
         raise RenderUnavailable("artifact_size")
     found = tools()
@@ -309,6 +323,64 @@ def render_pages(content: bytes, suffix: str, *, timeout: float) -> Rendered:
         if work is not None:
             shutil.rmtree(work, ignore_errors=True)
         _slots.release()
+
+
+def _render_docengine(content: bytes, suffix: str, timeout: float) -> Rendered:
+    """Convert through the configured service, then rasterise its PDF.
+
+    The service reads and writes only its mounted work tree. Each job gets a
+    random directory and is removed even when conversion or rasterisation
+    fails; the caller's bytes never touch a predictable path.
+    """
+    work = Path(os.environ["ATLAS_DOCENGINE_WORK"])
+    job = secrets.token_hex(16)
+    source = work / "in" / f"{job}{suffix}"
+    output = work / "out" / job
+    # The service runs under its own uid: the deployment makes in/ and out/
+    # writable by it; the input must be readable by it (instance units run with
+    # UMask 0077), and the service creates the job's output directory itself.
+    (work / "in").mkdir(parents=True, exist_ok=True)
+    (work / "out").mkdir(parents=True, exist_ok=True)
+    source.write_bytes(content)
+    source.chmod(0o644)
+    started = time.monotonic()
+    request = urllib.request.Request(
+        os.environ["ATLAS_DOCENGINE_URL"].rstrip("/") + "/v1/convert",
+        data=json.dumps(
+            {
+                "input": f"/work/in/{job}{suffix}",
+                "output_dir": f"/work/out/{job}",
+                "targets": ["pdf"],
+            }
+        ).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as reply:
+            value = json.loads(reply.read())
+        outputs = value.get("outputs")
+        if not isinstance(outputs, list) or len(outputs) != 1:
+            raise ValueError("manifest")
+        name = outputs[0].get("path")
+        if not isinstance(name, str) or Path(name).name != name:
+            raise ValueError("manifest_path")
+        pdf = (output / name).read_bytes()
+        if not pdf.startswith(b"%PDF-"):
+            raise ValueError("pdf")
+        left = timeout - (time.monotonic() - started)
+        if left <= 0:
+            raise TimeoutError("docengine_budget")
+        rendered = render_pages(pdf, ".pdf", timeout=left, _retry=False)
+    except Exception as error:
+        raise RenderUnavailable("docengine") from error
+    finally:
+        try:
+            source.unlink()
+        except FileNotFoundError:
+            pass
+        shutil.rmtree(output, ignore_errors=True)
+    logging.getLogger(__name__).info("deliverable_render engine=docengine reason=ok")
+    return rendered
 
 
 def kill(process: subprocess.Popen[bytes]) -> None:

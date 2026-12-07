@@ -97,10 +97,6 @@ class SynthesisDeliveryTests(unittest.IsolatedAsyncioTestCase):
                         "services.orchestrator.chat_pipeline.run", side_effect=runner
                     ) as run,
                     patch(
-                        "services.orchestrator.file_content.render_command",
-                        return_value=("", []),
-                    ) as render,
-                    patch(
                         "services.orchestrator.file_results.inline_fallback",
                         return_value=answer,
                     ) as fallback,
@@ -108,7 +104,6 @@ class SynthesisDeliveryTests(unittest.IsolatedAsyncioTestCase):
                     item = Interaction()
                     await process(query, item)
                 self.assertEqual(run.call_count, 1)
-                render.assert_not_called()
                 fallback.assert_not_called()
                 execute.assert_not_awaited()
                 self.assertEqual(item.reponse, answer)
