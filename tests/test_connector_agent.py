@@ -574,6 +574,34 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(offline["state"], "computer_offline")
         self.assertEqual(offline["not_allowed"], ["read_day"])
 
+    async def test_the_chat_routes_a_computer_connectors_tool_to_the_selection(
+        self,
+    ) -> None:
+        from decimal import Decimal
+
+        from services.orchestrator.cache import Cache
+        from services.orchestrator.connectors import connector_call
+        from services.orchestrator.loop import Call
+        from services.orchestrator.tools import Runtime
+
+        received: list[str] = []
+
+        class Selection:
+            async def execute(self, call: Call, timeout: float) -> dict[str, Any]:
+                received.append(call.name)
+                return dict(data="notes")
+
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Runtime(Cache(Path(directory) / "cache.sqlite"), Decimal(0))
+            runtime.connectors = Selection()  # type: ignore[assignment]
+            for name in ("mcplocal_" + "a" * 24, "mcp_" + "b" * 24):
+                self.assertEqual(
+                    await runtime.execute(Call("1", name, "{}"), 1), dict(data="notes")
+                )
+        self.assertEqual(received, ["mcplocal_" + "a" * 24, "mcp_" + "b" * 24])
+        self.assertTrue(connector_call("switch_connector_group"))
+        self.assertFalse(connector_call("rag_search"))
+
 
 class RunnerTests(unittest.TestCase):
     def test_a_connector_computer_answers_mcp_only(self) -> None:

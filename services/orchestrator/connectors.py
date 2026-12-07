@@ -56,6 +56,12 @@ def scoped(operation: str, data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def connector_call(name: str) -> bool:
+    """A call the connector selection answers: a discovered tool (mcp_ for HTTPS
+    connectors, mcplocal_ for those of the member's computer) or the switch."""
+    return name.startswith(("mcp_", "mcplocal_")) or name == "switch_connector_group"
+
+
 class Client:
     def __init__(
         self,
