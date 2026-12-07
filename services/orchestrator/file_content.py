@@ -1,8 +1,6 @@
 """Render only delivered answer text; never execute model-authored fallback code."""
 
-import json
 import re
-import shlex
 import textwrap
 import unicodedata
 
@@ -120,41 +118,6 @@ def sections(text: str, *, preserve_code: bool = False) -> list[tuple[str, list[
         for title, lines in groups
         for start in range(0, len(lines), 7)
     ]
-
-
-def render_command(text: str, formats: tuple[str, ...]) -> tuple[str, list[str]]:
-    selected = [ext for ext in formats if ext in {"pptx", "pdf"}]
-    slides = sections(text)
-    if not selected or not slides:
-        return "", []
-    data = json.dumps(slides, ensure_ascii=False)
-    code = """import json, subprocess
-from pathlib import Path
-from pptx import Presentation
-from pptx.util import Inches, Pt
-slides = json.loads(DATA)
-prs = Presentation()
-prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
-for title, lines in slides:
-    slide = prs.slides.add_slide(prs.slide_layouts[6])
-    if title:
-        box = slide.shapes.add_textbox(Inches(.6), Inches(.3), Inches(12.1), Inches(1.2))
-        box.text_frame.word_wrap = True
-        box.text_frame.text = title
-        for paragraph in box.text_frame.paragraphs:
-            paragraph.font.size = Pt(24)
-    box = slide.shapes.add_textbox(Inches(.6), Inches(1.7), Inches(12.1), Inches(5.3))
-    box.text_frame.word_wrap = True
-    box.text_frame.text = "\\n".join(lines)
-    for paragraph in box.text_frame.paragraphs:
-        paragraph.font.size = Pt(20)
-prs.save("answer.pptx")
-""".replace("DATA", repr(data))
-    if "pdf" in selected:
-        code += """subprocess.run(["libreoffice", "-env:UserInstallation=file:///tmp/atlas-render-" + Path.cwd().name, "--headless", "--convert-to", "pdf", "--outdir", ".", "answer.pptx"], check=True, timeout=25)
-assert Path("answer.pdf").stat().st_size > 0
-"""
-    return "python3 -c " + shlex.quote(code), ["answer." + ext for ext in selected]
 
 
 def presentable(

@@ -68,6 +68,8 @@ EGRESS: dict[str, str] = {
 # skill catalog, connector OAuth discovery through retrieval, forge publication the
 # user asked for); the inventory test fails on any module missing from both lists.
 INTERNAL = {
+    # The docengine converter on loopback (infra/docengine/docengine-up.sh).
+    "services/retrieval/deliverable_render.py",
     "services/orchestrator/api_key_admin.py",
     "services/orchestrator/api_key_edge.py",
     "services/orchestrator/api_key_ui.py",

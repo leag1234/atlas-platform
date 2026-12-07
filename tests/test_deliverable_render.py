@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import json
+import os
 import re
 import shutil
 import tempfile
@@ -11,7 +13,9 @@ import unittest
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Literal
 from unittest.mock import AsyncMock, patch
+from urllib.request import Request
 
 from services.retrieval import deliverable_render
 from services.retrieval.deliverable_render import (
@@ -361,3 +365,190 @@ class ProxyGalleryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DocengineTests(unittest.TestCase):
+    def test_docengine_path_mode_pdf_is_rasterised(self) -> None:
+        pdf = b"%PDF-1.4\n"
+        requests: list[tuple[dict[str, object], float]] = []
+
+        class Reply:
+            def __enter__(self) -> "Reply":
+                return self
+
+            def __exit__(self, *args: object) -> Literal[False]:
+                return False
+
+            def read(self) -> bytes:
+                return json.dumps(
+                    {"outputs": [{"kind": "pdf", "path": "converted.pdf"}]}
+                ).encode()
+
+        def attempt(request: Request, timeout: float) -> Reply:
+            data = request.data
+            assert isinstance(data, bytes)
+            requests.append((json.loads(data), timeout))
+            (Path(directory) / "out" / "job").mkdir(parents=True)
+            (Path(directory) / "out" / "job" / "converted.pdf").write_bytes(pdf)
+            return Reply()
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(
+                os.environ,
+                {
+                    "ATLAS_DOCENGINE_URL": "http://127.0.0.1:9/",
+                    "ATLAS_DOCENGINE_WORK": directory,
+                },
+            ),
+            patch(
+                "services.retrieval.deliverable_render.secrets.token_hex",
+                return_value="job",
+            ),
+            patch(
+                "services.retrieval.deliverable_render.urllib.request.urlopen",
+                attempt,
+            ),
+            patch(
+                "services.retrieval.deliverable_render.render_pages",
+                return_value=Rendered((), 0, False),
+            ) as rasterise,
+        ):
+            self.assertEqual(
+                render_pages(b"office", ".docx", timeout=5),
+                Rendered((), 0, False),
+            )
+        self.assertEqual(rasterise.call_args.args, (pdf, ".pdf"))
+        self.assertEqual(
+            requests,
+            [
+                (
+                    {
+                        "input": "/work/in/job.docx",
+                        "output_dir": "/work/out/job",
+                        "targets": ["pdf"],
+                    },
+                    5,
+                )
+            ],
+        )
+        self.assertFalse((Path(directory) / "in" / "job.docx").exists())
+        self.assertFalse((Path(directory) / "out" / "job").exists())
+
+    def test_docengine_error_code_falls_back_to_libreoffice(self) -> None:
+        class Reply:
+            def __enter__(self) -> "Reply":
+                return self
+
+            def __exit__(self, *args: object) -> Literal[False]:
+                return False
+
+            def read(self) -> bytes:
+                return b'{"error": "corrupt_input"}'
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(
+                os.environ,
+                {
+                    "ATLAS_DOCENGINE_URL": "http://127.0.0.1:9/",
+                    "ATLAS_DOCENGINE_WORK": directory,
+                },
+            ),
+            patch(
+                "services.retrieval.deliverable_render.urllib.request.urlopen",
+                return_value=Reply(),
+            ) as attempt,
+            patch.object(
+                deliverable_render,
+                "tools",
+                return_value=dict(
+                    soffice="/bin/false", pdftoppm="/bin/false", pdfinfo="/bin/false"
+                ),
+            ),
+            patch.object(
+                deliverable_render,
+                "RENDER_PROGRAM",
+                "raise SystemExit('conversion_failed')\n",
+            ),
+            # The fallback must reach the renderer whatever the host offers.
+            patch.object(deliverable_render, "isolation", return_value=[]),
+            self.assertRaisesRegex(RenderUnavailable, "conversion_failed"),
+        ):
+            render_pages(b"office", ".docx", timeout=5)
+        self.assertEqual(attempt.call_count, 1)
+
+    def test_docengine_connection_refused_falls_back_to_libreoffice(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(os.environ, {"ATLAS_DOCENGINE_URL": "http://127.0.0.1:9/"}),
+            patch.dict(os.environ, {"ATLAS_DOCENGINE_WORK": directory}),
+            patch(
+                "services.retrieval.deliverable_render.urllib.request.urlopen",
+                side_effect=OSError("refused"),
+            ) as attempt,
+            patch.object(
+                deliverable_render,
+                "tools",
+                return_value=dict(
+                    soffice="/bin/false", pdftoppm="/bin/false", pdfinfo="/bin/false"
+                ),
+            ),
+            patch.object(
+                deliverable_render,
+                "RENDER_PROGRAM",
+                "raise SystemExit('conversion_failed')\n",
+            ),
+            # The fallback must reach the renderer whatever the host offers.
+            patch.object(deliverable_render, "isolation", return_value=[]),
+            self.assertRaisesRegex(RenderUnavailable, "conversion_failed"),
+        ):
+            render_pages(b"office", ".docx", timeout=5)
+        self.assertEqual(attempt.call_count, 1)
+
+    def test_pdf_input_never_goes_to_docengine(self) -> None:
+        with (
+            patch.dict(os.environ, {"ATLAS_DOCENGINE_URL": "http://127.0.0.1:9/"}),
+            patch(
+                "services.retrieval.deliverable_render.urllib.request.urlopen"
+            ) as attempt,
+            patch.object(
+                deliverable_render,
+                "tools",
+                return_value=dict(
+                    soffice="/bin/false", pdftoppm="/bin/false", pdfinfo="/bin/false"
+                ),
+            ),
+            patch.object(
+                deliverable_render,
+                "RENDER_PROGRAM",
+                "raise SystemExit('conversion_failed')\n",
+            ),
+            # The fallback must reach the renderer whatever the host offers.
+            patch.object(deliverable_render, "isolation", return_value=[]),
+            self.assertRaisesRegex(RenderUnavailable, "conversion_failed"),
+        ):
+            render_pages(b"%PDF-1.4\n", ".pdf", timeout=5)
+        attempt.assert_not_called()
+
+    def test_docengine_unset_keeps_libreoffice(self) -> None:
+        with (
+            patch.dict(os.environ, clear=False),
+            patch.dict(os.environ, {"ATLAS_DOCENGINE_URL": ""}),
+            patch.object(
+                deliverable_render,
+                "tools",
+                return_value=dict(
+                    soffice="/bin/false", pdftoppm="/bin/false", pdfinfo="/bin/false"
+                ),
+            ),
+            patch.object(
+                deliverable_render,
+                "RENDER_PROGRAM",
+                "raise SystemExit('conversion_failed')\n",
+            ),
+            # The fallback must reach the renderer whatever the host offers.
+            patch.object(deliverable_render, "isolation", return_value=[]),
+            self.assertRaisesRegex(RenderUnavailable, "conversion_failed"),
+        ):
+            render_pages(b"office", ".docx", timeout=5)

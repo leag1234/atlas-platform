@@ -526,7 +526,7 @@ class ContentValidationTests(unittest.TestCase):
     def test_renderer_preserves_sections_without_padding_or_invented_language(
         self,
     ) -> None:
-        from services.orchestrator.file_content import render_command, sections
+        from services.orchestrator.file_content import sections
 
         for text in (
             "# Alltag\n- Glas getrennt sammeln.\n- Papier trocken lagern.",
@@ -537,15 +537,6 @@ class ContentValidationTests(unittest.TestCase):
             self.assertEqual(len(slides), 1)
             self.assertTrue(slides[0][1])
             self.assertEqual(slides[0][0], text.splitlines()[0][2:])
-            command, paths = render_command(text, ("pdf",))
-            self.assertEqual(paths, ["answer.pdf"])
-            self.assertIn(slides[0][0], command)
-        self.assertEqual(
-            render_command(
-                "Je vais créer le fichier.\n```python\ncreate()\n```", ("pptx", "pdf")
-            ),
-            ("", []),
-        )
 
     def test_failure_disclosure_survives_but_is_never_rendered_as_a_slide(self) -> None:
         from services.orchestrator.file_content import answer_content, sections
