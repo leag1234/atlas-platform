@@ -510,7 +510,9 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, environment):
             work = WorkToolSelection("remote")
             work.enable_remote()
-        switch = work.catalog["switch_tool_group"]["function"]["description"]
+        function = work.catalog["switch_tool_group"]["function"]
+        assert isinstance(function, dict)
+        switch = str(function["description"])
         self.assertEqual(switch.count("remote ("), 1)
         self.assertEqual(switch.count("connectors ("), 1)
         self.assertIn("connectors", work.groups)
