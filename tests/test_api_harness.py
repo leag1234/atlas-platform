@@ -139,6 +139,22 @@ class ApiHarnessTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ApiHarnessRoutingTests(unittest.TestCase):
+    def test_a_revised_answer_replaces_the_held_text_deltas(self) -> None:
+        chunks: list[dict[str, Any]] = [
+            {"choices": [{"index": 0, "delta": {"role": "assistant"}}]},
+            {"choices": [{"index": 0, "delta": {"content": "All tests "}}]},
+            {"choices": [{"index": 0, "delta": {"content": "pass."}}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        ]
+        api_harness.replace_streamed_text(chunks, "Two tests still fail.")
+        texts = [
+            choice["delta"].get("content")
+            for chunk in chunks
+            for choice in chunk["choices"]
+        ]
+        self.assertEqual(texts, [None, "Two tests still fail.", None, None])
+        self.assertEqual(chunks[0]["choices"][0]["delta"], {"role": "assistant"})
+
     def test_ng_routes_to_the_same_usage_chain(self) -> None:
         from api_routing import PUBLIC_MODELS, harness_model, public_model, tier
 

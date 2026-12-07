@@ -1082,11 +1082,9 @@ async def chat(
                 "event: " + event["type"] + "\ndata: " + json.dumps(event) + "\n\n"
                 for event in wire.feed(chunk)
             ]
-        if chunk.get("choices") == [] or parsed.stream_options.include_usage:
-            if parsed.stream_options.include_usage and "error" not in chunk:
-                chunk.setdefault("usage", None)
-            return ["data: " + json.dumps(chunk) + "\n\n"]
-        return []
+        if parsed.stream_options.include_usage and "error" not in chunk:
+            chunk.setdefault("usage", None)
+        return ["data: " + json.dumps(chunk) + "\n\n"]
 
     async def chunks() -> AsyncGenerator[str, None]:
         # Chat streams hold one chunk back so the last JSON chunk before [DONE]
@@ -1100,7 +1098,9 @@ async def chat(
         previous_yield = monotonic()
         harness = api_harness.active(public_model)
         pending: list[dict[str, Any]] = []
-        final_answer = harness and not output.calls
+        # atlas-code-ng holds its stream until the end, to check a final answer
+        # before it leaves; every other model streams as it comes.
+        buffering = harness
 
         def record_yield(frame: str) -> str:
             nonlocal frames_yielded, bytes_yielded, max_gap_s, previous_yield
@@ -1123,7 +1123,7 @@ async def chat(
                     )
             async with aclosing(run()) as frames:
                 async for chunk in frames:
-                    if final_answer:
+                    if buffering:
                         pending.append(chunk)
                         continue
                     for buffered in pending:
@@ -1183,11 +1183,14 @@ async def chat(
                         if last is not None:
                             yield record_yield("data: " + json.dumps(last) + "\n\n")
                         last = chunk
-            if final_answer:
+            if buffering and not output.calls:
+                original = output.text
                 output.text, review = await api_harness.review_answer(
                     output.text, list(parsed.messages), action_claims._complete
                 )
                 api_harness.log_review(review)
+                if output.text != original:
+                    api_harness.replace_streamed_text(pending, output.text)
             for buffered in pending:
                 for frame in harness_frames(buffered):
                     yield record_yield(frame)

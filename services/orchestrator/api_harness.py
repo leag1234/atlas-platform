@@ -263,3 +263,21 @@ def log_review(report: dict[str, Any]) -> None:
             }
         )
     )
+
+
+def replace_streamed_text(chunks: list[dict[str, Any]], revised: str) -> None:
+    """Put a revised final answer into held stream chunks, in place.
+
+    The first text delta carries the whole revised answer and later text deltas
+    are dropped, so the client receives the revision with the same event shapes.
+    """
+    first = True
+    for chunk in chunks:
+        for choice in chunk.get("choices") or []:
+            delta = choice.get("delta") if isinstance(choice, dict) else None
+            if isinstance(delta, dict) and isinstance(delta.get("content"), str):
+                if first:
+                    delta["content"] = revised
+                    first = False
+                else:
+                    delta.pop("content")
