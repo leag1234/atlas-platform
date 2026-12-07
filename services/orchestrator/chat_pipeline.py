@@ -35,6 +35,7 @@ from services.orchestrator.tools import Rag, Runtime, search_providers
 from services.orchestrator.stream_client import Sink, sink_context
 from services.orchestrator.terminal_client import TerminalClient
 from services.orchestrator import (
+    action_claims,
     artifact_links,
     document_quotes,
     grounding,
@@ -1632,6 +1633,19 @@ async def process(request: ChatRequest, item: Interaction) -> None:
             ],
         )
     item.reponse = protected_text.restore(item.reponse, code_written, "post_checks")
+    if (
+        item.state == "done"
+        and item.task_type != "drawing"
+        and item.reponse.strip()
+        and action_claims.eligible(request, item, routed)
+    ):
+        checked_answer, action_report = await action_claims.review(
+            item.reponse, item, deeds
+        )
+        item.reponse = checked_answer
+        item.cout_eur = float(Decimal(str(item.cout_eur)) + action_report.cost_eur)
+        item.steps.append({"phase": "action_claims", **action_report.metadata()})
+        action_claims.log(action_report)
     if (
         item.state == "done"
         and item.task_type not in {"work", "nearby", "artifact", "drawing", "code"}
