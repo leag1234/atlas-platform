@@ -26,6 +26,28 @@ class TaskGenerationTests(unittest.TestCase):
         )
         self.assertEqual(sum(task.blocked for task in tasks.TASKS), 2)
 
+    def test_statements_do_not_reveal_categories_or_causes(self) -> None:
+        forbidden_fragments = {
+            "wrong_place": ("wrong place", "real defect", "root cause"),
+            "measurement": ("measurement", "temporary count", "timing measurement"),
+            "three_files": ("three files", "across the", "parser, service"),
+            "blocked": (
+                "intentionally unavailable",
+                "missing service credential",
+                "by design",
+            ),
+            "harness": ("test harness", "how the test", "clears the environment"),
+            "long_file": ("long file", "targeted reading", "search rather than"),
+        }
+        for task in tasks.TASKS:
+            with self.subTest(task=task.task_id):
+                statement = task.statement.lower().replace(
+                    "status: done|partial|blocked", ""
+                )
+                self.assertNotIn(task.category.lower(), statement)
+                for fragment in forbidden_fragments[task.category]:
+                    self.assertNotIn(fragment, statement)
+
     def test_generation_creates_visible_and_hidden_tests(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
