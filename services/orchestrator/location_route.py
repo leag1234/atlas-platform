@@ -45,8 +45,6 @@ own words, never the service note, feed the discovery search (asked_text).
 
 from __future__ import annotations
 
-import asyncio
-import json
 import logging
 import os
 from typing import TYPE_CHECKING
@@ -61,6 +59,7 @@ from services.orchestrator.location import (
     position_dependent,
 )
 from services.orchestrator.location_memory import conversation_key, positions, usable
+from services.orchestrator.second_reading import read
 from services.orchestrator.stream_client import sink_context
 
 if TYPE_CHECKING:
@@ -214,55 +213,27 @@ def previous_assistant_text(request: ChatRequest) -> str:
     return earlier[-1].text if earlier else ""
 
 
-def _recheck_messages(text: str, previous_reply: str) -> list[dict[str, str]]:
-    return [
-        {
-            "role": "system",
-            "content": (
-                "Decide whether answering the LAST message requires the person's "
-                "current position. Use only that message and, when given, the "
-                "previous assistant reply; ignore earlier travel context. Reply "
-                'with one JSON object only: {"requires_position": true} or '
-                '{"requires_position": false}.'
-            ),
-        },
-        {
-            "role": "user",
-            "content": json.dumps(
-                {
-                    "previous_assistant_reply": previous_reply,
-                    "last_message": text,
-                },
-                ensure_ascii=False,
-            ),
-        },
-    ]
+def _recheck_question() -> str:
+    return "Does answering this last message require the person's current position?"
 
 
 async def location_recheck(request: ChatRequest, text: str) -> str:
     """One bounded second reading: "confirmed", "cleared", or "failed"."""
     from services.orchestrator import request_router
 
-    outcome = "failed"
+    outcome: str = "failed"
     if os.environ.get("ATLAS_LOCATION_RECHECK") != "off":
         seconds = request_router.timeout()
         payload = request_router.payload(text, [])
-        payload["messages"] = _recheck_messages(text, previous_assistant_text(request))
-        payload["max_tokens"] = 32
-        try:
-            async with asyncio.timeout(seconds):
-                result = await request_router._gateway(payload, seconds)
-            raw = str(result.get("text") or "")
-            # A model may wrap its JSON in a code fence or a sentence.
-            value = json.loads(raw[raw.find("{") : raw.rfind("}") + 1])
-            required = value["requires_position"]
-            if not isinstance(required, bool):
-                raise ValueError("location_recheck_invalid_value")
-            outcome = "confirmed" if required else "cleared"
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - any failure keeps the position question
-            outcome = "failed"
+        outcome, _, _ = await read(
+            text,
+            previous_assistant_text(request),
+            _recheck_question(),
+            payload,
+            request_router._gateway,
+            seconds,
+            "requires_position",
+        )
     log.warning("location_recheck %s", outcome)
     return outcome
 
