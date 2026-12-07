@@ -168,6 +168,108 @@ def check_headings_and_sentence_openers_are_not_names() -> None:
     assert unsupported(answer) == ["500"]
 
 
+def check_borderline_candidates_are_not_directly_reported() -> None:
+    answers = [
+        'She wrote, "we can choose the menu together".',
+        "Il a dit : « on regarde le film ce soir ».",
+        "Er meinte: „wir treffen uns später“.",
+        "Escribió: «podemos empezar el lunes».",
+        "Practicalmente, il progetto usa VAT e GDPR.",
+        "Concrètement, l'événement reste basique.",
+    ]
+    for answer in answers:
+        assert unsupported(answer, passages=[], own=answer) == [], answer
+
+
+def check_worked_explanations_stay_computed() -> None:
+    own = "My amounts are 12 and 30 euros."
+    answer = (
+        "With 12 and 30 euros: 12 + 30 = 42, then 42 * 2 = 84, "
+        "so the total is 84 euros."
+    )
+    worked = details.Computed.of([own], [])
+    found = details.unsupported(answer, Evidence(), Evidence.of([own]), worked)
+    assert [detail.text for detail in found] == []
+
+
+def check_real_precise_details_stay_unsupported() -> None:
+    expected = {
+        "The bridge opened on 14 March 2019.": ("date", "14 March 2019"),
+        "The bridge is 312 metres long.": ("number", "312"),
+        "The engineer was Mira Solande Varn.": ("name", "Mira Solande Varn"),
+    }
+    for answer, (kind, text) in expected.items():
+        found = details.extract(answer)
+        assert [(detail.kind, detail.text) for detail in found] == [(kind, text)], (
+            answer
+        )
+        assert unsupported(answer) == [text], answer
+
+
+def _candidate_payload_of(mock: AsyncMock) -> dict[str, object]:
+    answer = (
+        'She wrote, "we can choose the menu together". '
+        "The engineer was Mira Solande Varn."
+    )
+    with patch.object(details, "_complete", mock):
+        asyncio.run(
+            details.review(
+                answer,
+                ["The engineer was Mira Solande."],
+                [],
+                profile="atlas-test",
+                language="en",
+                setting="revise",
+                reference=False,
+            )
+        )
+    assert mock.await_args is not None
+    payload: dict[str, object] = mock.await_args.args[0]
+    return payload
+
+
+def check_borderline_candidates_go_to_the_single_revision_call() -> None:
+    payload = _candidate_payload_of(gateway('{"1": ""}'))
+    messages = payload["messages"]
+    assert isinstance(messages, list)
+    content = messages[1]["content"]
+    assert "BORDERLINE CANDIDATES" in content
+    assert "candidate: we can choose the menu together" in content
+    assert "unsupported: Mira Solande Varn" in content
+
+
+def check_model_approved_removal_is_silent() -> None:
+    answer = (
+        'She wrote, "we can choose the menu together". '
+        "The engineer was Mira Solande Varn."
+    )
+    with patch.object(
+        details,
+        "_complete",
+        gateway(
+            '{"1": "The engineer was Mira Solande.", '
+            '"2": "She wrote, \\"we can choose the menu together\\"."}'
+        ),
+    ):
+        final, report = asyncio.run(
+            details.review(
+                answer,
+                ["The engineer was Mira Solande."],
+                [],
+                profile="atlas-test",
+                language="en",
+                setting="revise",
+                reference=False,
+            )
+        )
+    assert final == (
+        'She wrote, "we can choose the menu together". The engineer was Mira Solande.'
+    )
+    assert report.revised == "kept"
+    assert "not verified" not in final
+    assert "removed" not in final
+
+
 def check_abbreviation_does_not_split_a_sentence() -> None:
     body = "The patent (No. 2,555,111) was granted in 1942. Later it was used."
     spans = [body[a:b].strip() for a, b in details._sentences(body)]
@@ -435,6 +537,15 @@ class UnsourcedDetailsTests(unittest.TestCase):
     def test_headings_and_sentence_openers_are_not_names(self) -> None:
         check_headings_and_sentence_openers_are_not_names()
 
+    def test_borderline_candidates_are_not_directly_reported(self) -> None:
+        check_borderline_candidates_are_not_directly_reported()
+
+    def test_worked_explanations_stay_computed(self) -> None:
+        check_worked_explanations_stay_computed()
+
+    def test_real_precise_details_stay_unsupported(self) -> None:
+        check_real_precise_details_stay_unsupported()
+
     def test_abbreviation_does_not_split_a_sentence(self) -> None:
         check_abbreviation_does_not_split_a_sentence()
 
@@ -479,6 +590,12 @@ class UnsourcedDetailsTests(unittest.TestCase):
 
     def test_revision_payload_lists_only_the_sentences_to_correct(self) -> None:
         check_revision_payload_lists_only_the_sentences_to_correct()
+
+    def test_borderline_candidates_go_to_the_single_revision_call(self) -> None:
+        check_borderline_candidates_go_to_the_single_revision_call()
+
+    def test_model_approved_removal_is_silent(self) -> None:
+        check_model_approved_removal_is_silent()
 
     def test_revision_adding_a_detail_is_rejected(self) -> None:
         check_revision_adding_a_detail_is_rejected()

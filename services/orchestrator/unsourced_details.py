@@ -636,6 +636,9 @@ class Detail:
     # A name whose first word opens its sentence or line: that word is
     # capitalised by its position, so it never makes the name distinctive.
     sentence_start: bool = False
+    # A candidate the model judges: a quoted span that may not name a work, or
+    # a single capitalised word that may be an ordinary word or acronym.
+    borderline: bool = False
 
     @property
     def key(self) -> str:
@@ -839,6 +842,7 @@ def extract(answer: str) -> list[Detail]:
             value: DateValue | None = None,
             event: str = "",
             opens: bool = False,
+            borderline: bool = False,
         ) -> None:
             if kind != "name":
                 taken[span[0] : span[1]] = b"\x01" * (span[1] - span[0])
@@ -852,6 +856,7 @@ def extract(answer: str) -> list[Detail]:
                 value,
                 event,
                 opens,
+                borderline,
             )
             if normalized(detail.text):
                 found.setdefault(detail.key, detail)
@@ -899,7 +904,7 @@ def extract(answer: str) -> list[Detail]:
                     continue
             add("number", text, match.span())
         for match in QUOTE.finditer(plain):
-            add("title", match[1], match.span(1))
+            add("title", match[1], match.span(1), borderline=True)
         words = list(WORD.finditer(plain))
         index = 0
         while index < len(words):
@@ -948,12 +953,8 @@ def extract(answer: str) -> list[Detail]:
             # reads as a name: a list entry ("Name (...)", "Name,"), an acronym or
             # an inner capital.
             after = plain[words[last].end() :].lstrip(" *_")
-            name_like = (
-                not after
-                or after[0] in "(,–—-"
-                or word.isupper()
-                or any(c.isupper() for c in word[1:])
-            )
+            name_like = not after or after[0] in "(,–—-"
+            acronym_like = len(word) <= 5 and word.isupper() and len(word) > 1
             if not (
                 first in MONTHS
                 or (single and first in WEEKDAYS)
@@ -980,6 +981,7 @@ def extract(answer: str) -> list[Detail]:
                     text,
                     (words[index].start(), words[last].end()),
                     opens=sentence_start,
+                    borderline=single and not (acronym_like or _distinctive(word)),
                 )
             index = following
         if len(found) >= MAX_DETAILS:
@@ -1198,7 +1200,11 @@ def unsupported(
     computed: Computed | None = None,
     skip: frozenset[str] = frozenset(),
 ) -> list[Detail]:
-    found = [d for d in _unsupported(answer, evidence, own) if d.kind not in skip]
+    found = [
+        d
+        for d in _unsupported(answer, evidence, own)
+        if d.kind not in skip and not d.borderline
+    ]
     if computed is None:
         return found
     return [
@@ -1498,11 +1504,11 @@ class Computed:
                 value, provenance.places(stated[-1][0]), result, tolerance
             ):
                 continue
-            # A correct calculation: its result and its constants are computed.
+            # A correct calculation: its result and operands are computed.
             extra.add(float(result))
             for token in provenance.NUMBER.finditer(written):
                 constant = provenance.number(token[0])
-                if constant is not None and float(constant) in CALCULATION_CONSTANTS:
+                if constant is not None:
                     extra.add(float(constant))
         held = [
             value
@@ -1701,16 +1707,29 @@ async def _revise(
     report: Report,
     instruction: str = INSTRUCTION,
 ) -> str | None:
-    """One call that corrects only the sentences holding unsupported details."""
+    """One call that corrects only the sentences holding unsupported details.
+
+    Borderline candidates are sent in the same call: the model decides whether
+    a quoted span names a work or a single capitalised word is a proper name.
+    """
+    direct = [detail for detail in details if not detail.borderline]
+    candidates = _targets([detail for detail in details if detail.borderline])
     targets = [
         (start, min(end, len(body)), texts)
-        for start, end, texts in _targets(details)
+        for start, end, texts in _targets(direct)
         if start < len(body)
     ]
     numbered = "\n".join(
         f"[{number}] {body[start:end].strip()}\n    unsupported: " + "; ".join(texts)
         for number, (start, end, texts) in enumerate(targets, start=1)
     )
+    if candidates:
+        numbered += "\n\nBORDERLINE CANDIDATES (decide whether each is a precise detail; remove only unsupported ones):\n"
+        numbered += "\n".join(
+            f"[{number}] {body[start : min(end, len(body))].strip()}\n    candidate: "
+            + "; ".join(texts)
+            for number, (start, end, texts) in enumerate(candidates, start=1)
+        )
     content = (
         f"LANGUAGE: {language}\nMARKER: {marker(language)}\n\nSENTENCES:\n{numbered}\n\n"
         f"SOURCE EXCERPTS:\n{excerpts(body, details, passages) or '(none)'}"
@@ -1724,7 +1743,12 @@ async def _revise(
         # A short edit: the fast profile (measured 0.4 to 4 s, against 10 to 30 s
         # for the large chat profiles); an owned-only turn keeps its own profile.
         "profile": profile if privacy.owned_only() else fast_profile(),
-        "max_tokens": min(4000, 200 + sum(end - start for start, end, _ in targets)),
+        "max_tokens": min(
+            4000,
+            200
+            + sum(end - start for start, end, _ in targets)
+            + sum(end - start for start, end, _ in candidates),
+        ),
         "timeout": DEADLINE_SECONDS,
         "budget_eur": str(CALL_BUDGET_EUR),
         "local_enabled": False,
@@ -1769,6 +1793,27 @@ async def _revise(
             new = ""
         if not new:
             # The whole sentence goes; a line it filled goes with its line break.
+            line_start = body.rfind("\n", 0, start) + 1
+            whole_line = not body[line_start:start].strip() and (
+                end == len(body) or body[end - 1] == "\n"
+            )
+            if whole_line:
+                revised = revised[:line_start] + revised[end:]
+                continue
+            revised = revised[:start] + revised[end:].lstrip(" ")
+            continue
+        revised = revised[:start] + lead + new + trail + revised[end:]
+    for number, (start, end, texts) in reversed(list(enumerate(candidates, start=1))):
+        new = edits.get(str(len(targets) + number))
+        if new != "":
+            continue
+        original = body[start:end]
+        lead = original[: len(original) - len(original.lstrip())]
+        trail = original[len(original.rstrip()) :]
+        new = dangling_words.repair(original.strip(), "")
+        if hollow(original, new, texts):
+            new = ""
+        if not new:
             line_start = body.rfind("\n", 0, start) + 1
             whole_line = not body[line_start:start].strip() and (
                 end == len(body) or body[end - 1] == "\n"
@@ -1828,7 +1873,9 @@ def acceptable(
     original_keys = {detail.key for detail in before}
     if any(detail.key not in original_keys for detail in [*after, *(marked or [])]):
         return "new_details"
-    if len(after) >= len(before):
+    direct_before = [detail for detail in before if not detail.borderline]
+    direct_after = [detail for detail in after if not detail.borderline]
+    if len(direct_after) >= len(direct_before):
         return "unchanged"
     return ""
 
@@ -2200,6 +2247,11 @@ async def review(
     # question gave once counted as found in an unrelated article, which then
     # joined the sources, staging 2026-11-20).
     found = unsupported(answer, evidence, own, worked, skip)
+    borderline = [
+        d
+        for d in _unsupported(answer, evidence, own)
+        if d.borderline and d.kind not in skip
+    ]
     report.match_seconds = time.monotonic() - started
     if found and reference:
         articles = [
@@ -2246,11 +2298,11 @@ async def review(
         return with_sources(final, report.reference_urls), report
     final = answer
     remaining = found
-    if found and report.mode in {"revise", "revise_mark"}:
+    if (found or borderline) and report.mode in {"revise", "revise_mark"}:
         body, separator, footer = answer.partition("<details>")
         revised = await _revise(
             body.rstrip(),
-            found,
+            [*found, *borderline],
             passages,
             profile,
             language,
@@ -2265,13 +2317,15 @@ async def review(
             flagged = [d for d in left if model_marked(d, revised)]
             after = [d for d in left if not model_marked(d, revised)]
             report.match_seconds += time.monotonic() - checked_at
-            reason = acceptable(body, revised, found, after, flagged)
+            reason = acceptable(body, revised, [*found, *borderline], after, flagged)
             if reason:
                 report.revised = "rejected:" + reason
             else:
                 report.revised = "kept"
                 kept = {detail.key for detail in left}
-                report.removed = [d.text for d in found if d.key not in kept]
+                report.removed = [
+                    d.text for d in [*found, *borderline] if d.key not in kept
+                ]
                 report.fixed = len(report.removed)
                 report.model_marked = len(flagged)
                 final = revised + ("\n\n" + separator + footer if separator else "")
