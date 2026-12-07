@@ -10,12 +10,14 @@ from packages import privacy
 
 PUBLIC_MODELS = (
     "atlas-code",
+    "atlas-code-ng",
     "atlas-chat",
     "atlas-dev",
     "atlas-code-fast",
     "atlas-code-2026-10-30",
     "atlas-chat-2026-10-30",
 )
+HARNESS_MODELS = ("atlas-code-ng",)
 EFFORTS = ("none", "low", "medium", "high")
 
 
@@ -39,6 +41,10 @@ def config() -> dict[str, Any]:
 def public_model(name: str) -> str:
     value = config()
     return str(value.get("aliases", {}).get(name, name))
+
+
+def harness_model(name: str) -> bool:
+    return name in HARNESS_MODELS
 
 
 def usages() -> dict[str, Any]:

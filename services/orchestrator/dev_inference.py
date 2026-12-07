@@ -25,8 +25,10 @@ import api_routing
 import dev_gateway as gateway
 import owned_start
 from services.orchestrator import owned_wait
+from services.orchestrator import action_claims
 from services.orchestrator.dev_auth import QuotaError, Store
 from services.orchestrator.call_repair import repaired_frames
+from services.orchestrator import api_harness
 from services.orchestrator.dev_chat import ChatInput, Output, RawChatInput
 from services.orchestrator.dev_input import (
     SemanticFieldError,
@@ -871,6 +873,10 @@ async def chat(
                         status_code=409,
                     )
                 parsed = parsed.model_copy(update={"messages": nudged})
+        if api_harness.active(public_model):
+            harness_messages, _ = api_harness.add_loop_note(list(parsed.messages))
+            if len(harness_messages) != len(parsed.messages):
+                parsed = parsed.model_copy(update={"messages": harness_messages})
         level = getattr(request.state, "privacy", "standard")
         strict = level == "strict"
         if hosted and level == "enhanced":
@@ -1070,6 +1076,18 @@ async def chat(
             no_fallback,
         )
 
+    def harness_frames(chunk: dict[str, Any]) -> list[str]:
+        if wire:
+            return [
+                "event: " + event["type"] + "\ndata: " + json.dumps(event) + "\n\n"
+                for event in wire.feed(chunk)
+            ]
+        if chunk.get("choices") == [] or parsed.stream_options.include_usage:
+            if parsed.stream_options.include_usage and "error" not in chunk:
+                chunk.setdefault("usage", None)
+            return ["data: " + json.dumps(chunk) + "\n\n"]
+        return []
+
     async def chunks() -> AsyncGenerator[str, None]:
         # Chat streams hold one chunk back so the last JSON chunk before [DONE]
         # can name the model that served the answer (served_by).
@@ -1080,6 +1098,9 @@ async def chat(
         bytes_yielded = 0
         max_gap_s = 0.0
         previous_yield = monotonic()
+        harness = api_harness.active(public_model)
+        pending: list[dict[str, Any]] = []
+        final_answer = harness and not output.calls
 
         def record_yield(frame: str) -> str:
             nonlocal frames_yielded, bytes_yielded, max_gap_s, previous_yield
@@ -1102,6 +1123,13 @@ async def chat(
                     )
             async with aclosing(run()) as frames:
                 async for chunk in frames:
+                    if final_answer:
+                        pending.append(chunk)
+                        continue
+                    for buffered in pending:
+                        for frame in harness_frames(buffered):
+                            yield record_yield(frame)
+                    pending.clear()
                     if wire:
                         try:
                             events = wire.feed(chunk)
@@ -1155,6 +1183,15 @@ async def chat(
                         if last is not None:
                             yield record_yield("data: " + json.dumps(last) + "\n\n")
                         last = chunk
+            if final_answer:
+                output.text, review = await api_harness.review_answer(
+                    output.text, list(parsed.messages), action_claims._complete
+                )
+                api_harness.log_review(review)
+            for buffered in pending:
+                for frame in harness_frames(buffered):
+                    yield record_yield(frame)
+            pending.clear()
             if wire is not None and not getattr(
                 getattr(wire, "core", wire), "terminal", True
             ):
@@ -1255,4 +1292,10 @@ async def chat(
                 except (ValueError, TypeError, KeyError):
                     return error("provider_error", 502)
     result = wire.result() if wire else output.result()
+    if api_harness.active(public_model) and not output.calls:
+        output.text, review = await api_harness.review_answer(
+            output.text, list(parsed.messages), action_claims._complete
+        )
+        api_harness.log_review(review)
+        result = wire.result() if wire else output.result()
     return JSONResponse(result, headers=output.headers())
