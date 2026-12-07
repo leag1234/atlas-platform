@@ -155,6 +155,16 @@ CURRENT_ARTIFACT_PREFIX = (
     "Current app of this conversation (context only; Atlas applies changes to it "
     "and writes the links to its versions, never this answer): "
 )
+# What an atlas-media reference is, told with the source that carries one: a
+# chat turn that read the app took the references for unresolved links, told
+# the person the pictures were broken and to paste external addresses the
+# preview blocks (staging -261, battery).
+EMBEDDED_FILES_MEANING = (
+    "Each atlas-media:NAME in content stands for a file Atlas embedded in the "
+    "stored app; it displays in the app as it is. It is not a broken or "
+    "missing link, and never to be replaced by an external address: the app "
+    "preview blocks network access."
+)
 _FRAGMENT_TITLE = re.compile(r"#[^)\s]*?\btitle=([^&)\s]*)")
 
 
@@ -242,6 +252,11 @@ def current_artifact_message(
         for key, value in artifact.items()
         if key not in {"artifact_id", "media"}
     }
+    if media:
+        visible["embedded_files"] = {
+            "names": [getattr(item, "name", "") for item in media],
+            "meaning": EMBEDDED_FILES_MEANING,
+        }
     return CurrentArtifact(
         {
             "role": "system",
