@@ -11,7 +11,7 @@ from packages.dev_request import (
 from services.orchestrator import dev_input
 
 
-def responses_body(arguments: str) -> dict:
+def responses_body(arguments: str) -> dict[str, object]:
     return {
         "model": "atlas-code",
         "input": [
