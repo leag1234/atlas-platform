@@ -363,6 +363,50 @@ def check_strict_level_reads_no_live_reference() -> None:
         )
 
 
+def check_answer_without_consulted_source_gets_no_mark() -> None:
+    # A knowledge answer: the turn read nothing. The check's own encyclopedia
+    # article covers some of the details: nothing is removed, nothing is marked.
+    answer = (
+        "Velmora Aerotech was founded in 1970 by Corvane Industries and Halsted Works.\n"
+        "- Drummel Avionics (Ostrava) joined as a third founder.\n"
+        "It employs 47 120 people."
+    )
+    article = (
+        "https://en.wikipedia.org/wiki/Velmora_Aerotech",
+        "Velmora Aerotech was founded in 1970 by Corvane Industries and Halsted Works and employs 47 120 people.",
+    )
+    mock = gateway("{}")
+    with (
+        patch.object(details, "references", AsyncMock(return_value=[article])),
+        patch.object(details, "about_subject", return_value=True),
+        patch.object(details, "_complete", mock),
+    ):
+        final, report = asyncio.run(
+            details.review(
+                answer,
+                [],
+                [],
+                profile="atlas-test",
+                language="en",
+                question="Who founded Velmora Aerotech?",
+                setting="revise_mark",
+            )
+        )
+    assert "not found in the sources" not in final
+    assert "not verified" not in final
+    assert report.marked == 0
+    assert "Drummel Avionics" in final and "47 120" in final
+    # The article holds the other details: the two left go to the correct-only revision.
+    assert mock.await_args is not None
+    payload = mock.await_args.args[0]
+    assert payload["messages"][0]["content"] == details.CORRECT_ONLY_INSTRUCTION
+
+
+def check_answer_with_consulted_source_keeps_its_marks() -> None:
+    answer, report = run(ANSWER, "revise_mark", gateway("{}"))
+    assert report.marked == 1 and "not found in the sources consulted" in answer
+
+
 class UnsourcedDetailsTests(unittest.TestCase):
     def test_extracts_dates_numbers_names_and_titles(self) -> None:
         check_extracts_dates_numbers_names_and_titles()
@@ -450,6 +494,12 @@ class UnsourcedDetailsTests(unittest.TestCase):
 
     def test_reference_article_supports_details_and_joins_the_sources(self) -> None:
         check_reference_article_supports_details_and_joins_the_sources()
+
+    def test_answer_without_consulted_source_gets_no_mark(self) -> None:
+        check_answer_without_consulted_source_gets_no_mark()
+
+    def test_answer_with_consulted_source_keeps_its_marks(self) -> None:
+        check_answer_with_consulted_source_keeps_its_marks()
 
     def test_strict_level_reads_no_live_reference(self) -> None:
         check_strict_level_reads_no_live_reference()
