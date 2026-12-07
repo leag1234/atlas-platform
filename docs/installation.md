@@ -24,6 +24,14 @@ sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-c
   libreoffice-impress poppler-utils fonts-liberation
 ```
 
+Scanned PDF pages are read locally in Strict and Enhanced privacy with Tesseract. Install
+the binary and the supported language packs on the application host:
+
+```bash
+sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-fra \
+  tesseract-ocr-deu tesseract-ocr-spa tesseract-ocr-ita
+```
+
 For image generation, separately arrange a Linux NVIDIA GPU host with Docker and
 the NVIDIA Container Toolkit, enough VRAM for the configured image model, and
 storage for weights. Restrict the worker port to the application host. Set budget
