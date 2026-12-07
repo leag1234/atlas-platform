@@ -638,6 +638,9 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
             selection = Selection(Client(), [group])  # type: ignore[arg-type]
             selection.bind(model)
             selection.offer_settings()
+            switch = model.tools[0]["function"]["description"]
+            self.assertIn("connector_change", switch)
+            self.assertIn(SETTINGS, switch)
             switched = await selection.execute(
                 Call("1", "switch_connector_group", json.dumps(dict(group=SETTINGS))),
                 1,
