@@ -56,10 +56,26 @@ def error(status: int, code: str, **values: object) -> JSONResponse:
 LIMIT_TYPE = "usage_limit_reached"
 
 
+def request_limit(values: dict[str, object]) -> bool:
+    """True when the key's daily request count, not a budget, refused the call."""
+    requests, daily = values.get("requests"), values.get("daily_requests")
+    return (
+        isinstance(requests, (int, float))
+        and isinstance(daily, (int, float))
+        and daily > 0
+        and requests >= daily
+    )
+
+
 def limit_reached(code: str, message: str, **values: object) -> JSONResponse:
+    # A spent budget (the key's daily or weekly euros, the instance's own limit) is
+    # 402 Payment Required: no client retries it, whatever it does with a 429
+    # (owner decision 2026-12-07, after coding runs kept retrying a 429 until they
+    # died). A daily request count stays 429, with the same type and message.
+    status = 429 if request_limit(values) else 402
     return JSONResponse(
         {"error": {"type": LIMIT_TYPE, "code": code, "message": message, **values}},
-        status_code=429,
+        status_code=status,
         headers={"Cache-Control": "no-store"},
     )
 
