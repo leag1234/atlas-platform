@@ -85,6 +85,19 @@ is treated as untrusted data; echoing a configured secret is rejected. Audit rec
 contain server/tool names, state and duration, without arguments or result content;
 `ATLAS_MCP_LOG_DIR` selects their private destination.
 
+## Member connectors and the user's own computer
+
+Members also add their own connectors in the conversation (`connector_add`,
+`connector_list`, `connector_change`, `connector_forget`; instance setting
+`ATLAS_MCP_CONNECTORS=1`). A connector is either an MCP server reachable over HTTPS
+or an MCP server of the member's own computer (a mail or calendar application, a
+local bridge). For the latter Atlas gives one line to paste in a terminal of that
+computer; the computer dials out to the instance relay and every request lands on a
+readable gateway that starts only the server picked on that computer. The member
+says what Atlas may do: allowed tools, tools that run without asking, and argument
+rules such as the only recipients allowed. Design, threat model and limits:
+[35-local-connector-agent.md](35-local-connector-agent.md).
+
 Source: [configuration and dispatch](../services/orchestrator/mcp_client.py),
 [stdio transport](../services/orchestrator/mcp_transport.py),
 [confirmations](../services/orchestrator/mcp_confirmation.py) and
