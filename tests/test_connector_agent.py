@@ -640,7 +640,9 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
             selection.offer_settings()
             switch = model.tools[0]["function"]["description"]
             self.assertIn("connector_change", switch)
-            self.assertIn(SETTINGS, switch)
+            # The settings tools are in view without any switch.
+            shown = [tool["function"]["name"] for tool in model.tools]
+            self.assertEqual(shown[1:3], ["connector_list", "connector_change"])
             switched = await selection.execute(
                 Call("1", "switch_connector_group", json.dumps(dict(group=SETTINGS))),
                 1,

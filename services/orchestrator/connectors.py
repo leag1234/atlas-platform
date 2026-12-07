@@ -334,11 +334,9 @@ class Selection:
                 + ". Optional focus selects a discovered tool within the group. Approval must come from the user interface."
                 + (
                     " What a connector may do (which tools are allowed, which ask the "
-                    "user first) changes only through connector_change in the "
-                    + SETTINGS
-                    + " group: when the user asks for such a change, switch to it and "
-                    "call connector_change before answering; a setting is never "
-                    "changed by saying so."
+                    "user first) changes only through connector_change, always "
+                    "offered here: when the user asks for such a change, call it "
+                    "before answering; a setting is never changed by saying so."
                     if SETTINGS in self.groups
                     else ""
                 ),
@@ -363,7 +361,12 @@ class Selection:
             if focus in names:
                 names = (str(focus), *(name for name in names if name != focus))
             selected = [self.catalog[name] for name in names]
-        self.model.tools = [switch, *selected[:7]]
+        # The settings tools stay in view beside any group: a change of what a
+        # connector may do is then one call away, never behind a switch.
+        settings = [self.catalog[name] for name in self.groups.get(SETTINGS, ())]
+        shown = {tool["function"]["name"] for tool in settings}
+        selected = [tool for tool in selected if tool["function"]["name"] not in shown]
+        self.model.tools = [switch, *settings, *selected[:7]]
 
     async def execute(self, call: Call, timeout: float) -> Message:
         from services.orchestrator.api_key_edge import key_call
