@@ -12,7 +12,6 @@
   "services/orchestrator/image_tool.py:894c14573bd2:overlap": "Audit of 2026-11-15 (adversarial inputs to 50 000 characters, real call style): linear.",
   "services/orchestrator/pictures/judge.py:7bda2d16c905:nested": "Applied to part names of a drawing (a few characters), never to user text or model prose.",
   "services/orchestrator/source_truth.py:8f19cd75f71d:overlap": "Audit of 2026-11-15 (adversarial inputs to 50 000 characters, real call style): linear. Anchored at a line start; leading spaces bounded to three.",
-  "services/orchestrator/work_machine_tools.py:248708a3f961:overlap": "Audit of 2026-11-15 (adversarial inputs to 50 000 characters, real call style): linear. Anchored at a line start, one line read per start.",
   "services/tts/service.py:b5fa5c8b96ae:overlap": "Atomic and possessive runs; the trailing space run is retried only to find a line end. Read through packages/linear_scan.py; measured in tests/test_input_regex_cost.py (table rules).",
   "packages/artifact_source.py:103124a10b70:overlap": "Audit of 2026-11-15 (adversarial inputs to 50 000 characters, real call style): linear. Matched at the start of one line.",
   "packages/project_memory.py:e6c28707b094:overlap": "fullmatch from the start: the separator split is retried only when no fact follows, a few steps; measured in tests/test_input_regex_cost.py (explicit memory).",

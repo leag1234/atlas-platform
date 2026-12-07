@@ -280,8 +280,8 @@ class WorkToolSelection:
             switch = self.catalog["switch_tool_group"]["function"]
             if isinstance(switch, dict):
                 switch["description"] = switch["description"].replace(
-                    "files (list/read/search/write/organize).",
-                    "files (list/read/search/write/organize), connectors (the user's own MCP servers: add, list or forget one).",
+                    "files (list/read/search/write/organize)",
+                    "files (list/read/search/write/organize), connectors (the user's own MCP servers, online or on their computer: add, list, change or forget one)",
                     1,
                 )
 
@@ -317,10 +317,12 @@ class WorkToolSelection:
         if not isinstance(switch, dict):
             raise ValueError("Invalid switch declaration")
         switch["parameters"]["properties"]["group"]["enum"] = self.offered_groups()
-        switch["description"] = switch["description"].replace(
-            "files (list/read/search/write/organize).",
-            "files (list/read/search/write/organize), remote (the user's own machines over SSH: add/verify/list/change/forget; list targets/run/status/fetch on a verified or granted machine).",
-        )
+        if "remote (" not in switch["description"]:
+            switch["description"] = switch["description"].replace(
+                "files (list/read/search/write/organize)",
+                "files (list/read/search/write/organize), remote (the user's own machines over SSH: add/verify/list/change/forget; list targets/run/status/fetch on a verified or granted machine)",
+                1,
+            )
 
     def add_connectors(self, selection: Any) -> None:
         self.groups.update(selection.groups)
