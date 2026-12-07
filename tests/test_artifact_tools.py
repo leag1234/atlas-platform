@@ -120,6 +120,48 @@ class ArtifactToolsTests(unittest.TestCase):
         self.assertEqual(current.artifact["version"], 1)
         self.assertEqual(current.artifact["content"], HTML)
 
+    def test_embedded_files_are_explained_to_the_model(self) -> None:
+        from packages.artifact_media import Media, embed
+
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 3000
+        document = embed(
+            '<html><body><img src="atlas-media:lighthouse" alt="x"></body></html>',
+            [Media(name="lighthouse", mime="image/png", data=png)],
+        )
+        created = artifact_store.create(
+            "user@example.test", "Coast quiz", "quiz.html", document.encode(), "r-1"
+        )
+        messages: list[Message] = [
+            {
+                "role": "assistant",
+                "content": footer(str(created["id"]), 1, "Coast quiz", "q.html", "en"),
+            },
+            {"role": "user", "content": "rien ne s'affiche"},
+        ]
+        current = current_artifact_message(messages, "user@example.test")
+        assert current is not None
+        body = json.loads(str(current.message["content"]).split(": ", 1)[1])[
+            "current_artifact"
+        ]
+        self.assertIn("atlas-media:lighthouse", body["content"])
+        self.assertEqual(body["embedded_files"]["names"], ["lighthouse"])
+        self.assertIn("never to be replaced", body["embedded_files"]["meaning"])
+
+    def test_an_app_without_embedded_files_has_no_note(self) -> None:
+        created = artifact_store.create(
+            "user@example.test", "Plain", "plain.html", HTML.encode(), "r-2"
+        )
+        messages: list[Message] = [
+            {
+                "role": "assistant",
+                "content": footer(str(created["id"]), 1, "Plain", "p.html", "en"),
+            },
+            {"role": "user", "content": "thanks"},
+        ]
+        current = current_artifact_message(messages, "user@example.test")
+        assert current is not None
+        self.assertNotIn("embedded_files", str(current.message["content"]))
+
     def test_a_promised_but_unstored_version_is_not_called_unchanged(self) -> None:
         created = artifact_store.create(
             "user@example.test", "Plant timer", "timer.html", HTML.encode(), "request-1"
