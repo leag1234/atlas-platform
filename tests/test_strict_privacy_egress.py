@@ -466,20 +466,53 @@ class FeatureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(trap.calls, [])
         self.assertTrue(any(privacy.CODE in error for error in document.errors))
 
-    async def test_connectors_are_neither_offered_nor_called(self) -> None:
+    async def test_only_the_members_own_computers_serve_connectors(self) -> None:
+        # docs/35-local-connector-agent.md, 3.6: in a strict turn the broker
+        # lists and calls only connectors of the member's own computers; a
+        # connector reached over the internet is neither offered nor called.
         from services.orchestrator import connectors, mcp_client
         from services.orchestrator.chat_schema import ChatMessage, ChatRequest
 
+        for operation in ("discover", "call"):
+            self.assertEqual(connectors.scoped(operation, {}), {})
+        with strict():
+            for operation in ("discover", "call"):
+                self.assertEqual(connectors.scoped(operation, {}), {"local_only": True})
+            self.assertEqual(connectors.scoped("member-forget", {}), {})
         request = ChatRequest(
             messages=[ChatMessage(role="user", content="Lis mes tickets")]
         )
         request._connector_scope = {"subject": "s", "org": "o"}
-        with no_network() as trap, strict():
-            self.assertIsNone(await connectors.prepare(request))
-            for operation in ("discover", "call"):
-                with self.assertRaises(privacy.StrictPrivacyUnavailable):
-                    await connectors.Client("s", "o").call(operation, {})
+        sent: list[tuple[str, dict[str, object]]] = []
+        computer = dict(
+            id="4b5e1b0c-4f2a-4d55-9f7e-2a8f6f0a1c11",
+            name="Mail",
+            kind="personal",
+            transport="agent",
+            state="connected",
+            tools=[dict(name="search", description="", inputSchema={})],
+        )
+
+        async def internal(
+            client: object, operation: str, data: dict[str, object]
+        ) -> dict[str, object]:
+            sent.append((operation, connectors.scoped(operation, data)))
+            return dict(connectors=[computer])
+
+        with (
+            no_network() as trap,
+            strict(),
+            patch.object(connectors.Client, "call", internal),
+        ):
+            selection = await connectors.prepare(request)
+            assert selection is not None
+            names = list(selection.targets)
+            self.assertTrue(names and all(n.startswith("mcplocal_") for n in names))
+            self.assertTrue(all(privacy.tool_allowed(name) for name in names))
+            self.assertTrue(privacy.tool_allowed("switch_connector_group"))
+            self.assertFalse(privacy.tool_allowed("mcp_ticket_list"))
             result = await mcp_client.execute('{"server": "x", "tool": "y"}', 5)
+        self.assertEqual(sent, [("discover", {"local_only": True})])
         self.assertEqual(result["error"], privacy.CODE)
         self.assertEqual(trap.calls, [])
 

@@ -148,6 +148,30 @@ class Broker:
         identifiers += [str(UUID(auth["session"]["id"]))]
         return "~/.atlas/runs/" + "-".join(identifiers)
 
+    def mcp(self, auth: Json, request: Json) -> Json:
+        """One request to the connector gateway of a member's computer (docs/35).
+
+        The computer forced every guest request onto its gateway, so the
+        command named here is ignored there; the request goes on standard input.
+        """
+        target = auth["target"]
+        if target.get("role") != "connector" or target.get("transport") != "relay":
+            raise RunnerError("runner_unauthorized")
+        line = json.dumps(request, separators=(",", ":")).encode() + b"\n"
+        if len(line) > 64 * 1024:
+            raise RunnerError("connector_request_too_large")
+        raw = self.transport(auth).run("atlas-connector", line, timeout=40)
+        first = raw.split(b"\n", 1)[0]
+        if len(first) > 256 * 1024:
+            raise RunnerError("connector_response_too_large")
+        try:
+            answer = json.loads(first)
+        except ValueError:
+            raise RunnerError("connector_unavailable") from None
+        if not isinstance(answer, dict):
+            raise RunnerError("connector_unavailable")
+        return answer
+
     def transport(self, auth: Json) -> SSH:
         return SSH(
             self.keys,

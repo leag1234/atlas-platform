@@ -30,13 +30,28 @@ class Connector(Closed):
     command_id: str = ""
     client_id: str = Field(default="", max_length=512)
     redirect_uri: str = ""
+    # A connector served by the member's own computer (docs/35): its agent.
+    agent_id: str = ""
+    # What the member allowed, as structured data (connector_gateway.valid_policy);
+    # None keeps the earlier rule for HTTPS connectors and read-only tools for agents.
+    policy: dict[str, Any] | None = None
 
     @model_validator(mode="after")
     def valid(self) -> Connector:
+        from services.runner.connector_gateway import valid_policy
+
         UUID(self.id)
         local = os.environ.get("ATLAS_MCP_ALLOW_LOCAL") == "1"
-        if bool(self.url) == bool(self.command_id):
+        if [bool(self.url), bool(self.command_id), bool(self.agent_id)].count(
+            True
+        ) != 1:
             raise ValueError("one_transport_required")
+        if self.agent_id:
+            UUID(self.agent_id)
+            if self.kind != "personal" or self.auth != "none":
+                raise ValueError("connector_agent_personal_only")
+        if self.policy is not None:
+            self.policy = valid_policy(self.policy)
         if self.url:
             endpoint(self.url, local)
         if self.command_id:

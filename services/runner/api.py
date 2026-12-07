@@ -42,6 +42,13 @@ def execute(operation: str, data: dict[str, Any]) -> dict[str, Any]:
     )
     if operation == "generate" and (auth.get("admin") is True or personal):
         return service.keys.generate(auth["org_id"])
+    # A computer that serves connectors (docs/35) answers MCP requests only:
+    # it is never a target for commands, probes or files.
+    if auth.get("target", {}).get("role") == "connector":
+        if operation == "mcp" and personal:
+            return service.mcp(auth, data["request"])
+        if operation not in {"relay-admit", "relay-verify", "forget"}:
+            raise RunnerError("runner_unauthorized")
     if operation in {"probe", "probe-status"} and auth.get("admin") is True:
         return service.probe(auth, cached=operation == "probe-status")
     if operation == "probe" and personal:
