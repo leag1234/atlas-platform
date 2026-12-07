@@ -15,6 +15,7 @@ from services.orchestrator.model import GatewayError, GatewayModel
 from packages.text_deliverables import TextDeliverableError
 from services.orchestrator.code_workspace import redact
 from services.orchestrator.presentation_delivery import DocumentContentError
+from services.orchestrator.project_document_input import DocumentArgumentsError
 from services.orchestrator.source_truth import without_unretrieved
 
 
@@ -114,6 +115,8 @@ def content_failure(exc: Exception) -> str:
         return str(redact(str(exc)))
     if isinstance(exc, DocumentContentError):
         return str(redact(exc.reason))
+    if isinstance(exc, DocumentArgumentsError):
+        return str(redact(str(exc)))
     return ""
 
 
@@ -129,8 +132,12 @@ def repair_messages(
             "content": (
                 "The file was rejected by the document engine. "
                 f"Error: {failure}\nWrite the complete corrected answer now. "
-                "Keep the requested language and content, and fix the rejected "
-                "part. Tools are disabled. Do not apologize or mention this error."
+                "The file is built from your answer read as Markdown: the first "
+                "'# ' line is the title, '## ' lines are sections, tables are "
+                "Markdown tables, and a text file (CSV, Markdown...) is the last "
+                "fenced block. Keep the requested language and content, and fix "
+                "the rejected part. Tools are disabled. Do not apologize or "
+                "mention this error."
             ),
         },
     ]

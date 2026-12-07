@@ -127,13 +127,17 @@ def explain(error: ValidationError, model: type[BaseModel], root: str = "") -> s
     )
 
 
+class DocumentArgumentsError(ValueError):
+    """The document content breaks the schema; the message is explain()'s refusal."""
+
+
 @contextmanager
 def explained(model: type[BaseModel], root: str = "") -> Iterator[None]:
     """Turn a validation report into the short refusal of explain()."""
     try:
         yield
     except ValidationError as error:
-        raise ValueError(explain(error, model, root)) from None
+        raise DocumentArgumentsError(explain(error, model, root)) from None
 
 
 # A line alone that starts a new page (readback.PAGE_BREAK is the first).
