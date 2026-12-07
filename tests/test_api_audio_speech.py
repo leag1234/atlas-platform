@@ -181,7 +181,7 @@ class SpeechTests(unittest.TestCase):
             headers=headers,
             json={"model": "any", "input": "Hello"},
         )
-        self.assertEqual(reply.status_code, 429, reply.text)
+        self.assertEqual(reply.status_code, 402, reply.text)  # a spent budget
         self.assertEqual(reply.json()["error"]["code"], "quota_exceeded")
         self.assertEqual(self.store.usage(row["id"])["charged_micro_eur"], 0)
 

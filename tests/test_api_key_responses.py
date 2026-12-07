@@ -439,7 +439,7 @@ class KeyResponsesTests(unittest.TestCase):
     def test_user_budget_and_request_cap(self) -> None:
         with patch.dict(os.environ, {"ATLAS_USER_DAILY_EUR": "0.000001"}):
             reply = self.post(self.payload)
-            self.assertEqual(reply.status_code, 429, reply.text)
+            self.assertEqual(reply.status_code, 402, reply.text)  # a spent budget
             self.assertEqual(reply.json()["error"]["code"], "budget_limit")
         self.assertEqual(self.inputs, [])
         self.assertEqual(self.store.usage(self.row["id"])["requests"], 0)

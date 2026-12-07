@@ -259,7 +259,7 @@ class TranscriptionTests(unittest.TestCase):
     def test_quota_refusal_before_the_provider(self) -> None:
         row, headers = self.key(["model"], daily_micro_eur=1)
         reply = self.post(headers=headers)
-        self.assertEqual(reply.status_code, 429, reply.text)
+        self.assertEqual(reply.status_code, 402, reply.text)  # a spent budget
         self.assertEqual(reply.json()["error"]["code"], "quota_exceeded")
         self.assertEqual(self.calls, [])
         _, headers = self.key(["assistant"])

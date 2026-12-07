@@ -36,7 +36,8 @@ class LimitReachedTests(unittest.TestCase):
         }
         response = limit_reached("quota_exceeded", key_limit_message(values), **values)
         error = body(response)
-        self.assertEqual(response.status_code, 429)
+        # A spent budget is 402: no client retries it (owner decision 2026-12-07).
+        self.assertEqual(response.status_code, 402)
         # Codex stops on this type ("You've hit your usage limit") instead of
         # reporting "exceeded retry limit" (ElixirOffice report 2026-12-01).
         self.assertEqual(error["type"], LIMIT_TYPE)
@@ -58,10 +59,18 @@ class LimitReachedTests(unittest.TestCase):
         self.assertIn("Monday", weekly)
         requests = key_limit_message({"requests": 500, "daily_requests": 500})
         self.assertIn("daily request limit (500 of 500)", requests)
+        # A request count is not a budget: it stays 429.
+        counted = limit_reached(
+            "quota_exceeded", requests, requests=500, daily_requests=500
+        )
+        self.assertEqual(counted.status_code, 429)
+        self.assertEqual(body(counted)["type"], LIMIT_TYPE)
 
     def test_instance_budget_keeps_its_message(self) -> None:
         refusal = BudgetRefusal("monthly", Decimal("1200"), Decimal("1200"), "en")
-        error = body(budget_limit(refusal))
+        response = budget_limit(refusal)
+        self.assertEqual(response.status_code, 402)
+        error = body(response)
         self.assertEqual(error["type"], LIMIT_TYPE)
         self.assertEqual(error["code"], "budget_limit")
         self.assertEqual(error["message"], refusal.message)
