@@ -7,7 +7,7 @@
 # directories; an instance running as another user needs read and delete rights on WORK/out.
 set -euo pipefail
 NAME=${1:?name}; PORT=${2:?port}; WORK=${3:?work directory}
-IMAGE=ghcr.io/leag1234/elixiroffice-docengine@sha256:01998ce2328bbf97005dc05eb95494b820a5253293f292b0415717dc7ee9670e
+IMAGE=ghcr.io/leag1234/elixiroffice-docengine@sha256:412fdf10aed7cca1d827b4f12e38bf4d2abfb4949933a5d9fc182a8d78130372
 install -d -m 0755 "$WORK" "$WORK/in"
 install -d -m 0755 -o 10001 -g 10001 "$WORK/out"
 docker rm -f "$NAME" >/dev/null 2>&1 || true
