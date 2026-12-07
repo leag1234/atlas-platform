@@ -979,7 +979,7 @@ def install_shown(text: str) -> bool:
 # A connection command as a model may write it (token retyped or cut).
 # A pairing line: an Atlas script under ~/.atlas run with the instance URL and a
 # one-time token, then what the command adds after the token (a connector's name).
-_PAIRING = re.compile(r"sh ~/\.atlas/([\w.-]+\.sh) https?://\S+ \S+(.*)$")
+_PAIRING = re.compile(r"sh ~/\.atlas/([\w.-]+\.sh) https?://\S+ \S+")
 
 
 def _restored(answer: str, command: str) -> str:
@@ -995,7 +995,7 @@ def _restored(answer: str, command: str) -> str:
             seen is not None
             and "`" not in line
             and seen.group(1) == found.group(1)
-            and seen.group(2).rstrip() == found.group(2)
+            and line[seen.end() :].rstrip() == command[found.end() :]
         ):
             lines[index] = command
     return "\n".join(lines)
