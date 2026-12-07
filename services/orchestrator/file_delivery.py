@@ -1,5 +1,8 @@
 """Build chat deliverables from the same engines used by project mode."""
 
+import csv
+import io
+
 from packages.doc_render.renderer import RENDERED_SUFFIXES
 from packages.text_deliverables import TEXT_MIMES, validate_text
 from services.orchestrator.file_content import answer_content, presentable
@@ -30,13 +33,52 @@ def _text_content(text: str, suffix: str) -> bytes:
     return validate_text(body.encode("utf-8"), "." + suffix).encode("utf-8")
 
 
+def _delimited_table(block: str) -> list[str] | None:
+    """A fenced block that reads as delimited data (CSV, semicolons, tabs) with the
+    same number of columns on every row, as Markdown table lines; else None."""
+    try:
+        dialect = csv.Sniffer().sniff(block, delimiters=",;\t")
+        rows = [
+            row
+            for row in csv.reader(io.StringIO(block, newline=""), dialect, strict=True)
+            if row
+        ]
+    except csv.Error:
+        return None
+    if len(rows) < 2 or len(rows[0]) < 2 or any(len(r) != len(rows[0]) for r in rows):
+        return None
+
+    def cells(row: list[str]) -> str:
+        return (
+            "| " + " | ".join(cell.strip().replace("|", "\\|") for cell in row) + " |"
+        )
+
+    return [cells(rows[0]), "|" + "---|" * len(rows[0])] + [cells(r) for r in rows[1:]]
+
+
 def _office_document(text: str) -> tuple[str, str]:
     lines = text.splitlines()
     opening = next((line for line in lines if line.strip()), "")
     heading = next((line for line in lines if line.lstrip().startswith("#")), "")
     title = heading[heading.find("#") + 1 :].strip() or opening or "Chat deliverable"
-    content = "\n".join(line for line in lines if not line.lstrip().startswith("```"))
-    return title, content
+    # Fence lines go; a fenced block of delimited data becomes a table (a model
+    # asked for a workbook may still write its table as CSV).
+    content: list[str] = []
+    block: list[str] | None = None
+    for line in lines:
+        if line.lstrip().startswith("```"):
+            if block is None:
+                block = []
+            else:
+                content.extend(_delimited_table("\n".join(block)) or block)
+                block = None
+        elif block is not None:
+            block.append(line)
+        else:
+            content.append(line)
+    if block is not None:
+        content.extend(block)
+    return title, "\n".join(content)
 
 
 def deliver_answer_files(

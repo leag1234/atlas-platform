@@ -72,5 +72,24 @@ class ContentFailureTests(unittest.TestCase):
         self.assertEqual(content_failure(RuntimeError("renderer crashed")), "")
 
 
+class DelimitedBlockTests(unittest.TestCase):
+    def test_csv_block_in_a_workbook_answer_becomes_a_table(self) -> None:
+        answer = (
+            "# Suivi fictif des lectures\n\n"
+            "```csv\nTitre;Auteur;Pages lues\nLe Phare;A. Martin;120\n1984;B. Roy;45\n```"
+        )
+        title, content = file_delivery._office_document(answer)
+        self.assertEqual(title, "Suivi fictif des lectures")
+        self.assertIn("| Titre | Auteur | Pages lues |", content)
+        self.assertIn("| 1984 | B. Roy | 45 |", content)
+        self.assertNotIn("```", content)
+
+    def test_code_block_that_is_not_data_stays_text(self) -> None:
+        answer = "# Fictional note\n\n```\nprint('hello')\n```"
+        _, content = file_delivery._office_document(answer)
+        self.assertIn("print('hello')", content)
+        self.assertNotIn("|", content)
+
+
 if __name__ == "__main__":
     unittest.main()
