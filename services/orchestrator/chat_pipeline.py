@@ -3053,6 +3053,10 @@ async def _process(
             from services.orchestrator.presentation_delivery import OUTLINE_INSTRUCTION
 
             file_context += "\n" + OUTLINE_INSTRUCTION
+    if deliver_files:
+        from services.orchestrator.content_recovery import FILE_CONTENT_INSTRUCTION
+
+        file_context += "\n" + FILE_CONTENT_INSTRUCTION
     from services.orchestrator.attachment_reading import (
         document_status,
         failure_notice,
