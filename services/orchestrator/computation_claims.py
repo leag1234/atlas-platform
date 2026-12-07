@@ -53,6 +53,8 @@ class Deeds:
     tools: set[str] = field(default_factory=set)
     provided: bool = False
     terminal_commands: int = 0
+    # Tool names the model was offered this turn, called or not.
+    offered: set[str] = field(default_factory=set)
 
     def computed(self) -> bool:
         return bool(self.tools & COMPUTATION_TOOLS) or self.terminal_commands > 0

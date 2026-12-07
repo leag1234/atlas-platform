@@ -1637,7 +1637,7 @@ async def process(request: ChatRequest, item: Interaction) -> None:
         item.state == "done"
         and item.task_type != "drawing"
         and item.reponse.strip()
-        and action_claims.eligible(request, item, routed)
+        and action_claims.eligible(request, item, routed, deeds)
     ):
         checked_answer, action_report = await action_claims.review(
             item.reponse, item, deeds

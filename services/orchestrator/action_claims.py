@@ -135,6 +135,13 @@ def record(item: Any, deeds: Any) -> dict[str, Any]:
         "tool_names": sorted(
             str(name) for name in (getattr(deeds, "tools", None) or []) if name
         )[:MAX_ACTIONS],
+        # Offered is not performed: a tool offered and never called did nothing.
+        "tools_offered_not_called": sorted(
+            str(name)
+            for name in (getattr(deeds, "offered", None) or set())
+            - set(getattr(deeds, "tools", None) or set())
+            if name
+        )[:MAX_ACTIONS],
         "commands": {
             "succeeded": max(0, int(getattr(item, "terminal_commands", 0) or 0)),
             "failed": max(0, int(getattr(item, "terminal_failed_commands", 0) or 0)),
@@ -164,7 +171,7 @@ def record(item: Any, deeds: Any) -> dict[str, Any]:
     }
 
 
-def eligible(request: Any, item: Any, routed: Any) -> bool:
+def eligible(request: Any, item: Any, routed: Any, deeds: Any = None) -> bool:
     """A turn whose answer could claim an action, decided from turn data."""
     if not enabled() or not str(getattr(item, "reponse", "")).strip():
         return False
@@ -175,6 +182,10 @@ def eligible(request: Any, item: Any, routed: Any) -> bool:
     if getattr(request, "has_attachments", False) or getattr(item, "uploads", None):
         return True
     if _tool_events(item) or getattr(item, "files", None):
+        return True
+    # A turn that was offered tools can claim to have used one it never called
+    # ("noted and applied" with no settings call, connector trial 2026-12-07).
+    if getattr(deeds, "offered", None):
         return True
     if getattr(item, "terminal_commands", 0) or getattr(
         item, "terminal_failed_commands", 0

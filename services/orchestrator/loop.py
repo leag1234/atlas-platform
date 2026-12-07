@@ -353,6 +353,10 @@ async def run(
 ) -> Result:
     result = CodeResult() if limits.code_mode else Result()
     deadline = clock() + limits.wall_clock
+    from services.orchestrator import computation_claims
+
+    if (turn_deeds := computation_claims.current.get()) is not None:
+        turn_deeds.offered |= offered_tools(model)
     messages: list[Message] = [
         {"role": "system", "content": system},
         *(history or []),
