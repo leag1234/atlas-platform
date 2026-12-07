@@ -252,7 +252,9 @@ async def location_recheck(request: ChatRequest, text: str) -> str:
         try:
             async with asyncio.timeout(seconds):
                 result = await request_router._gateway(payload, seconds)
-            value = json.loads(str(result.get("text") or ""))
+            raw = str(result.get("text") or "")
+            # A model may wrap its JSON in a code fence or a sentence.
+            value = json.loads(raw[raw.find("{") : raw.rfind("}") + 1])
             required = value["requires_position"]
             if not isinstance(required, bool):
                 raise ValueError("location_recheck_invalid_value")
