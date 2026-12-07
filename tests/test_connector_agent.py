@@ -602,6 +602,69 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(connector_call("switch_connector_group"))
         self.assertFalse(connector_call("rag_search"))
 
+    async def test_the_chat_records_what_a_connector_may_do(self) -> None:
+        from decimal import Decimal
+        from types import SimpleNamespace
+
+        from services.orchestrator.cache import Cache
+        from services.orchestrator.connectors import SETTINGS, Selection
+        from services.orchestrator.loop import Call
+        from services.orchestrator.tools import Runtime
+
+        sent: list[tuple[str, dict[str, Any]]] = []
+
+        class Client:
+            subject, org = "member@example.org", str(uuid4())
+
+            async def call(self, operation: str, data: dict[str, Any]) -> Any:
+                sent.append((operation, data))
+                return dict(connector_id=data["connector_id"], state="connected")
+
+        notes = str(uuid4())
+        group = dict(
+            id=notes,
+            name="Field notes",
+            transport="agent",
+            state="connected",
+            offered=[dict(name="write_note", read_only=False, summary="Write")],
+            tools=[],
+        )
+        with patch.dict(os.environ, dict(ATLAS_MCP_CONNECTORS="1")):
+            empty = Selection(Client(), [])  # type: ignore[arg-type]
+            empty.bind(SimpleNamespace(tools=[]))
+            empty.offer_settings()
+            self.assertNotIn(SETTINGS, empty.groups)
+            model = SimpleNamespace(tools=[])
+            selection = Selection(Client(), [group])  # type: ignore[arg-type]
+            selection.bind(model)
+            selection.offer_settings()
+            switched = await selection.execute(
+                Call("1", "switch_connector_group", json.dumps(dict(group=SETTINGS))),
+                1,
+            )
+            self.assertIn("connector_change", str(switched["tools"]))
+            with tempfile.TemporaryDirectory() as directory:
+                runtime = Runtime(Cache(Path(directory) / "cache.sqlite"), Decimal(0))
+                runtime.connectors = selection
+                changed = await runtime.execute(
+                    Call(
+                        "2",
+                        "connector_change",
+                        json.dumps(dict(connector_id=notes, without_approval=[])),
+                    ),
+                    1,
+                )
+        self.assertEqual(changed["state"], "connected")
+        self.assertEqual(
+            sent,
+            [
+                (
+                    "member-change",
+                    dict(connector_id=notes, accept_tools=False, without_approval=[]),
+                )
+            ],
+        )
+
 
 class RunnerTests(unittest.TestCase):
     def test_a_connector_computer_answers_mcp_only(self) -> None:

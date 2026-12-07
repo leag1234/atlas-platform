@@ -3014,6 +3014,8 @@ async def _process(
         tools.connectors = await prepare_connectors(request)
     if tools.connectors is not None:
         tools.connectors.bind(model)
+        # The chat can also change what a connector may do (Runtime runs these).
+        tools.connectors.offer_settings()
     from services.orchestrator.skill_tools import SkillTools, offer
 
     if os.environ.get("ATLAS_SKILLS_ENABLED") == "1":

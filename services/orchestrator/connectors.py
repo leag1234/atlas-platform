@@ -56,6 +56,10 @@ def scoped(operation: str, data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+# The chat's group of connector settings tools (Selection.offer_settings).
+SETTINGS = "connector_settings"
+
+
 def connector_call(name: str) -> bool:
     """A call the connector selection answers: a discovered tool (mcp_ for HTTPS
     connectors, mcplocal_ for those of the member's computer) or the switch."""
@@ -295,6 +299,28 @@ class Selection:
             tool for tool in model.tools if tool["function"]["name"] != "mcp_call"
         ]
         self.refresh()
+
+    def offer_settings(self) -> None:
+        """A group with the connector settings tools, for a chat turn: whatever
+        route the request took, the user's word on what a connector may do is
+        recorded, never only promised (staging 2026-12-07)."""
+        from services.orchestrator import connector_tools
+
+        if not connector_tools.enabled() or not self.labels:
+            return
+        names = ("connector_list", "connector_change")
+        for declaration in connector_tools.declarations():
+            function = declaration["function"]
+            if isinstance(function, dict) and function.get("name") in names:
+                self.catalog[str(function["name"])] = declaration
+        self.groups[SETTINGS] = names
+        self.labels[SETTINGS] = dict(
+            name="Connector settings: list the user's connectors, record which "
+            "tools each may use and which ask the user first",
+            tools={},
+        )
+        if self.model is not None:
+            self.refresh()
 
     def refresh(self, focus: str | None = None) -> None:
         switch = dict(
