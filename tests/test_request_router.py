@@ -47,7 +47,9 @@ def reply(text: str, cost: str = "0.0002") -> dict[str, object]:
 
 @contextmanager
 def router_on() -> Iterator[None]:
-    with patch.dict(os.environ, {"ATLAS_MODEL_ROUTER": "1"}):
+    with patch.dict(
+        os.environ, {"ATLAS_MODEL_ROUTER": "1", "ATLAS_SECOND_READING": "on"}
+    ):
         yield
 
 
@@ -288,6 +290,219 @@ class ParseTests(unittest.TestCase):
 
 
 class RouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_second_reading_clears_costly_follow_up_questions(self) -> None:
+        history = [
+            {"role": "user", "content": "make a small quiz"},
+            {"role": "assistant", "content": "Here it is: " + ARTIFACT_LINK},
+            {"role": "user", "content": "thanks"},
+            {"role": "assistant", "content": "You are welcome."},
+        ]
+        cases = (
+            ("What changed in the new rules this year?", "file"),
+            ("Et pour deux personnes ?", "run"),
+            ("Can you explain this picture?", "drawing"),
+            ("Que faut-il brancher sur cet appareil ?", "remote"),
+        )
+        for text, kind in cases:
+            with self.subTest(text=text):
+
+                async def gateway(
+                    payload: dict[str, Any], seconds: float, kind: str = kind
+                ) -> dict[str, object]:
+                    if payload["max_tokens"] == 32:
+                        return reply('{"confirmed": false}')
+                    return reply(
+                        f'{{"kind": "{kind}", "follow_up": true, '
+                        '"changes_delivered": true}'
+                    )
+
+                req = request(text, history)
+                with (
+                    router_on(),
+                    patch("services.orchestrator.request_router._gateway", gateway),
+                    self.assertLogs(
+                        "services.orchestrator.request_router", "WARNING"
+                    ) as router_logs,
+                    self.assertLogs(
+                        "services.orchestrator.second_reading", "WARNING"
+                    ) as reading_logs,
+                ):
+                    routed = await request_router.route(req)
+                assert routed is not None
+                self.assertEqual(routed.kind, "answer")
+                self.assertIsNone(routed.file_format)
+                self.assertIn(
+                    f"second_reading kind={kind} outcome=cleared",
+                    reading_logs.output[0],
+                )
+                self.assertIn("second_reading=cleared", router_logs.output[-1])
+
+    async def test_second_reading_confirms_a_real_file_follow_up(self) -> None:
+        history = [
+            {"role": "user", "content": "summarise the plan"},
+            {"role": "assistant", "content": "Here is the summary."},
+        ]
+
+        async def gateway(payload: dict[str, Any], seconds: float) -> dict[str, object]:
+            if payload["max_tokens"] == 32:
+                return reply('{"confirmed": true}')
+            return reply(
+                '{"kind": "file", "follow_up": true, "changes_delivered": true, '
+                '"file_format": "docx"}'
+            )
+
+        req = request("now put that in a Word document", history)
+        with (
+            router_on(),
+            patch("services.orchestrator.request_router._gateway", gateway),
+            self.assertLogs("services.orchestrator.request_router", "WARNING"),
+        ):
+            routed = await request_router.route(req)
+        assert routed is not None
+        self.assertEqual(routed.kind, "file")
+        self.assertEqual(routed.file_format, "docx")
+
+    async def test_reading_key_is_the_one_the_prompt_names(self) -> None:
+        """The reader parses the key its own instruction asks the model for."""
+        from services.orchestrator import second_reading
+
+        seen: list[str] = []
+
+        async def gateway(payload: dict[str, Any], seconds: float) -> dict[str, object]:
+            system = payload["messages"][0]["content"]
+            seen.append(system)
+            key = system.split('{"', 1)[1].split('"', 1)[0]
+            return reply(f'{{"{key}": false}}')
+
+        outcome, _, _ = await second_reading.read(
+            "Combien de temps ça prend ?", "Voici l'appli.", "q", {}, gateway, 5
+        )
+        self.assertEqual(outcome, "cleared")
+        self.assertEqual(len(seen), 1)
+
+    async def test_a_complaint_about_a_delivered_app_is_kept_as_a_fix(self) -> None:
+        history = [
+            {"role": "user", "content": "build a small flashcard app"},
+            {"role": "assistant", "content": "Here it is: " + ARTIFACT_LINK},
+        ]
+        questions: list[str] = []
+
+        async def gateway(payload: dict[str, Any], seconds: float) -> dict[str, object]:
+            if payload["max_tokens"] == 32:
+                questions.append(payload["messages"][1]["content"])
+                return reply('{"confirmed": true}')
+            return reply(
+                '{"kind": "app", "follow_up": true, "changes_delivered": true}'
+            )
+
+        for text in ("ça marche pas, l'écran reste blanc", "the buttons do nothing"):
+            with self.subTest(text=text):
+                req = request(text, history)
+                with (
+                    router_on(),
+                    patch("services.orchestrator.request_router._gateway", gateway),
+                    self.assertLogs("services.orchestrator.request_router", "WARNING"),
+                ):
+                    routed = await request_router.route(req)
+                assert routed is not None
+                self.assertEqual(routed.kind, "app")
+        self.assertTrue(all("does not work counts" in q for q in questions))
+
+    async def test_failed_second_reading_keeps_the_costly_decision(self) -> None:
+        history = [
+            {"role": "user", "content": "make a small quiz"},
+            {"role": "assistant", "content": "Here it is: " + ARTIFACT_LINK},
+        ]
+
+        async def gateway(payload: dict[str, Any], seconds: float) -> dict[str, object]:
+            if payload["max_tokens"] == 32:
+                raise TimeoutError("gateway_timeout")
+            return reply(
+                '{"kind": "app", "follow_up": true, "changes_delivered": true}'
+            )
+
+        req = request("Can you explain how it works?", history)
+        with (
+            router_on(),
+            patch("services.orchestrator.request_router._gateway", gateway),
+            self.assertLogs("services.orchestrator.request_router", "WARNING"),
+        ):
+            routed = await request_router.route(req)
+        assert routed is not None
+        self.assertEqual(routed.kind, "app")
+
+    async def test_second_reading_skips_rules_and_first_turns(self) -> None:
+        cases = (
+            (
+                request("please manage my workstation"),
+                '{"kind": "remote"}',
+            ),
+            (
+                request("Draw me a lighthouse at dusk"),
+                '{"kind": "drawing"}',
+            ),
+        )
+        for req, model_reply in cases:
+            with self.subTest(text=req.user_text):
+                gateway = AsyncMock(return_value=reply(model_reply))
+                with (
+                    router_on(),
+                    patch("services.orchestrator.request_router._gateway", gateway),
+                    self.assertLogs(
+                        "services.orchestrator.request_router", "WARNING"
+                    ) as logs,
+                ):
+                    routed = await request_router.route(req)
+                assert routed is not None
+                self.assertIn(routed.kind, {"remote", "drawing"})
+                self.assertIn("second_reading=skipped", logs.output[-1])
+                self.assertEqual(gateway.await_count, 2)
+
+    async def test_second_reading_off_makes_no_call(self) -> None:
+        history = [
+            {"role": "user", "content": "make a small quiz"},
+            {"role": "assistant", "content": "Here it is: " + ARTIFACT_LINK},
+        ]
+        gateway = AsyncMock(
+            return_value=reply(
+                '{"kind": "app", "follow_up": true, "changes_delivered": true}'
+            )
+        )
+        req = request("Can you explain how it works?", history)
+        with (
+            router_on(),
+            patch.dict(os.environ, {"ATLAS_SECOND_READING": "off"}),
+            patch("services.orchestrator.request_router._gateway", gateway),
+            self.assertLogs("services.orchestrator.request_router", "WARNING") as logs,
+        ):
+            routed = await request_router.route(req)
+        assert routed is not None
+        self.assertEqual(routed.kind, "app")
+        self.assertIn("second_reading=skipped", logs.output[0])
+        self.assertEqual(gateway.await_count, 2)
+
+    async def test_second_reading_cost_is_added(self) -> None:
+        history = [
+            {"role": "user", "content": "make a small quiz"},
+            {"role": "assistant", "content": "Here it is: " + ARTIFACT_LINK},
+        ]
+
+        async def gateway(payload: dict[str, Any], seconds: float) -> dict[str, object]:
+            if payload["max_tokens"] == 32:
+                return reply('{"confirmed": true}', cost="0.0001")
+            return reply(
+                '{"kind": "app", "follow_up": true, "changes_delivered": true}',
+                cost="0.0002",
+            )
+
+        req = request("Can you explain how it works?", history)
+        with (
+            router_on(),
+            patch("services.orchestrator.request_router._gateway", gateway),
+        ):
+            await request_router.route(req)
+        self.assertEqual(req.__dict__[request_router.COST_KEY], Decimal("0.0003"))
+
     async def test_flag_off_returns_none_without_a_call(self) -> None:
         gateway = AsyncMock(return_value=reply('{"kind": "drawing"}'))
         with (
@@ -295,7 +510,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             patch("services.orchestrator.request_router._gateway", gateway),
         ):
             os.environ.pop("ATLAS_MODEL_ROUTER", None)
-            req = request("Draw me a sheep")
+            req = request("Draw me a lighthouse at dusk")
             self.assertIsNone(await request_router.route(req))
         gateway.assert_not_awaited()
         self.assertNotIn(DECISION_KEY, req.__dict__)
@@ -304,7 +519,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         gateway = AsyncMock(
             return_value=reply('{"kind": "drawing", "follow_up": false}')
         )
-        req = request("Draw me a sheep")
+        req = request("Draw me a lighthouse at dusk")
         with (
             router_on(),
             patch("services.orchestrator.request_router._gateway", gateway),
@@ -499,7 +714,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
                     )
 
     async def test_invalid_json_falls_back_to_the_local_classifier(self) -> None:
-        req = request("Draw me a sheep")
+        req = request("Draw me a lighthouse at dusk")
         with (
             router_on(),
             patch(
@@ -514,7 +729,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("fallback=router_invalid_json", logs.output[0])
 
     async def test_without_the_local_classifier_the_lexical_gates_decide(self) -> None:
-        req = request("Draw me a sheep")
+        req = request("Draw me a lighthouse at dusk")
         with (
             router_on(),
             patch(
@@ -741,7 +956,9 @@ class SchemaGateTests(unittest.IsolatedAsyncioTestCase):
         with patch(
             "services.orchestrator.image_tool.images_enabled", return_value=True
         ):
-            req = self.owned(routed(request("Draw me a sheep"), kind="drawing"))
+            req = self.owned(
+                routed(request("Draw me a lighthouse at dusk"), kind="drawing")
+            )
             self.assertFalse(req.app_turn)
             explicit = self.owned(
                 routed(request("Draw me a sheep in SVG"), kind="drawing")

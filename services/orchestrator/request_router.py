@@ -50,6 +50,7 @@ from packages.deferred_intent import creation_deferred
 from packages.model_json import object_content, unique_object
 from packages.work_intent import manages_machine
 from packages.writing_intent import plain_writing
+from services.orchestrator.second_reading import log_outcome, question, read
 
 if TYPE_CHECKING:
     from services.orchestrator.chat_schema import ChatRequest
@@ -74,6 +75,7 @@ FileFormat = Literal[
 
 # Kinds that Work answers behind the chat (ATLAS_CHAT_WORK=1).
 WORK_KINDS = frozenset({"file", "run", "remote"})
+COSTLY_KINDS = WORK_KINDS | {"app", "drawing"}
 OFFICE_FORMATS = frozenset({"docx", "xlsx", "pptx", "pdf"})
 # Per-request extras, like work_declined and native_chat_id.
 DECISION_KEY = "model_route"
@@ -189,6 +191,10 @@ class Decision(BaseModel):
 
 def enabled() -> bool:
     return os.environ.get("ATLAS_MODEL_ROUTER") == "1"
+
+
+def second_reading_enabled() -> bool:
+    return os.environ.get("ATLAS_SECOND_READING", "on") != "off"
 
 
 def decision(request: object) -> Decision | None:
@@ -968,6 +974,7 @@ async def route(request: ChatRequest) -> Decision | None:
     routed, milliseconds, cost, reason, attempts = await _classify(
         request.user_text, history, None
     )
+    change_confirmed = False
     source = "model"
     if routed is None:
         routed = await asyncio.to_thread(local_decision, request.user_text, history)
@@ -983,6 +990,7 @@ async def route(request: ChatRequest) -> Decision | None:
         if not no_change:
             routed = routed.model_copy(update={"changes_delivered": True})
             reason = (reason + "+" if reason else "") + "change_confirmed"
+            change_confirmed = True
     settled, rule = _settle(request.user_text, routed)
     if routed is None:
         settled = deliver_fallback(request.user_text)
@@ -990,9 +998,34 @@ async def route(request: ChatRequest) -> Decision | None:
         source = "code" if settled is not None else "lexical"
     elif rule and source == "model":
         source = "settle"
+    if routed is not None and not rule:
+        rule = "none"
+    second_reading = "skipped"
+    if (
+        settled is not None
+        and settled.kind in COSTLY_KINDS
+        and source in ("model", "local")
+        and rule == "none"
+        and not change_confirmed
+        and bool(history)
+        and second_reading_enabled()
+    ):
+        settled, reading_cost, second_reading = await _second_reading(
+            request, history, settled
+        )
+        cost += reading_cost
     request.__dict__[DECISION_KEY] = settled
     request.__dict__[COST_KEY] = cost
-    _log(settled, source, rule, milliseconds, cost, reason, attempts)
+    _log(
+        settled,
+        source,
+        rule,
+        milliseconds,
+        cost,
+        reason,
+        attempts,
+        second_reading,
+    )
     return settled
 
 
@@ -1033,6 +1066,7 @@ def _log(
     cost: Decimal,
     reason: str,
     attempts: int,
+    second_reading: str = "skipped",
 ) -> None:
     """One metadata line per routed turn, never the user's text.
 
@@ -1050,7 +1084,7 @@ def _log(
         "research=%s location=%s states_facts=%s provides_text=%s "
         "ms=%.0f cost_eur=%s "
         "fallback=%s privacy=%s "
-        "attempts=%d",
+        "attempts=%d second_reading=%s",
         routed.kind if routed else "none",
         source,
         rule or "none",
@@ -1070,7 +1104,42 @@ def _log(
         reason or "none",
         privacy.current(),
         attempts,
+        second_reading,
     )
+
+
+def _previous_assistant_text(history: Sequence[Mapping[str, object]]) -> str:
+    replies = [
+        str(content)
+        for turn in history
+        if turn.get("role") == "assistant"
+        and isinstance(content := turn.get("content"), str)
+        and content.strip()
+    ]
+    return replies[-1] if replies else ""
+
+
+async def _second_reading(
+    request: ChatRequest,
+    history: Sequence[Mapping[str, object]],
+    settled: Decision,
+) -> tuple[Decision, Decimal, str]:
+    outcome, cost, milliseconds = await read(
+        request.user_text,
+        _previous_assistant_text(history),
+        question(settled.kind),
+        payload(request.user_text, history),
+        _gateway,
+        timeout(),
+    )
+    log_outcome(settled.kind, outcome, milliseconds, cost)
+    if outcome == "cleared":
+        return (
+            settled.model_copy(update={"kind": "answer", "file_format": None}),
+            cost,
+            outcome,
+        )
+    return settled, cost, outcome
 
 
 def capability_statement() -> str:
