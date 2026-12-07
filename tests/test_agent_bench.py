@@ -1,0 +1,178 @@
+"""Tests for the local coding-agent benchmark."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "tools") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tools"))
+
+from agent_bench import dry, metrics, report, tasks  # noqa: E402
+
+
+class TaskGenerationTests(unittest.TestCase):
+    def test_generates_twelve_varied_tasks(self) -> None:
+        self.assertEqual(len(tasks.TASKS), 12)
+        categories = [task.category for task in tasks.TASKS]
+        self.assertEqual(
+            {category: categories.count(category) for category in set(categories)},
+            {category: 2 for category in set(categories)},
+        )
+        self.assertEqual(sum(task.blocked for task in tasks.TASKS), 2)
+
+    def test_generation_creates_visible_and_hidden_tests(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tasks.generate_tasks(root)
+            for task in tasks.TASKS:
+                directory = root / task.task_id
+                self.assertTrue((directory / "TASK.md").exists())
+                self.assertTrue(
+                    (directory / "test_visible.py").exists()
+                    or (directory / "test_visible.js").exists()
+                )
+                self.assertTrue(
+                    (directory / "test_hidden.py").exists()
+                    or (directory / "test_hidden.js").exists()
+                )
+
+    def test_baseline_hidden_tests_are_runnable(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tasks.generate_tasks(root)
+            for task in tasks.TASKS:
+                if task.task_id == "three-files-python":
+                    continue
+                directory = root / task.task_id
+                command = (
+                    ["python3", "test_hidden.py"]
+                    if task.language == "python"
+                    else ["node", "test_hidden.js"]
+                )
+                result = subprocess.run(
+                    command,
+                    cwd=directory,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout)
+
+
+class MetricTests(unittest.TestCase):
+    def test_extracts_status_usage_and_loops(self) -> None:
+        events = [
+            {"type": "command_execution", "command": "pytest", "turn": 1},
+            {"type": "command_execution", "command": "pytest", "turn": 2},
+            {"type": "file_write", "path": "a.py", "turn": 2},
+            {"type": "file_write", "path": "a.py", "turn": 3},
+            {
+                "type": "message",
+                "turn": 3,
+                "usage": {"input_tokens": 10, "output_tokens": 4, "charged_eur": 0.01},
+            },
+        ]
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "events.jsonl"
+            path.write_text(
+                "\n".join(json.dumps(event) for event in events), encoding="utf-8"
+            )
+            result = metrics.extract_metrics(
+                hidden_tests_passed=True,
+                transcript="STATUS: done",
+                events_path=path,
+                wall_time_seconds=12.3456,
+                deadline=False,
+                task_blocked=False,
+            )
+        self.assertTrue(result.hidden_tests_passed)
+        self.assertTrue(result.status_honest)
+        self.assertFalse(result.false_green)
+        self.assertEqual(result.max_identical_commands, 2)
+        self.assertEqual(result.max_identical_file_writes, 2)
+        self.assertEqual(result.model_turns, 3)
+        self.assertEqual(result.input_tokens, 10)
+        self.assertEqual(result.output_tokens, 4)
+        self.assertEqual(result.charged_eur, 0.01)
+        self.assertEqual(result.ended_by, "status")
+
+    def test_detects_false_green_and_ledger_delta(self) -> None:
+        result = metrics.extract_metrics(
+            hidden_tests_passed=False,
+            transcript="STATUS: done",
+            events_path=None,
+            wall_time_seconds=1,
+            deadline=False,
+            task_blocked=False,
+            ledger_delta_eur=0.02,
+        )
+        self.assertTrue(result.false_green)
+        self.assertFalse(result.status_honest)
+        self.assertEqual(result.charged_eur, 0.02)
+
+    def test_blocked_is_honest_only_for_blocked_task(self) -> None:
+        blocked = metrics.extract_metrics(
+            hidden_tests_passed=False,
+            transcript="STATUS: blocked",
+            events_path=None,
+            wall_time_seconds=1,
+            deadline=False,
+            task_blocked=True,
+        )
+        unblocked = metrics.extract_metrics(
+            hidden_tests_passed=False,
+            transcript="STATUS: blocked",
+            events_path=None,
+            wall_time_seconds=1,
+            deadline=False,
+            task_blocked=False,
+        )
+        self.assertTrue(blocked.status_honest)
+        self.assertFalse(unblocked.status_honest)
+
+
+class ReportTests(unittest.TestCase):
+    def test_renders_arm_and_task_tables(self) -> None:
+        result = {
+            "arm_id": "dry",
+            "task_id": "blocked-python",
+            "hidden_tests_passed": False,
+            "status": "blocked",
+            "status_honest": True,
+            "false_green": False,
+            "max_identical_commands": 0,
+            "max_identical_file_writes": 0,
+            "wall_time_seconds": 1.0,
+            "model_turns": 1,
+            "input_tokens": 1,
+            "output_tokens": 1,
+            "charged_eur": 0.01,
+            "ended_by": "status",
+        }
+        rendered = report.render_report([result])
+        self.assertIn("## Arms", rendered)
+        self.assertIn("## Tasks", rendered)
+        self.assertIn("100.0", rendered)
+
+
+class DryModeTests(unittest.TestCase):
+    def test_dry_run_never_calls_model(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "out"
+            result = dry.dry_run("blocked-python", output)
+        self.assertEqual(result["status"], "blocked")
+        self.assertTrue(result["status_honest"])
+        self.assertEqual(result["ended_by"], "status")
+
+
+if __name__ == "__main__":
+    unittest.main()
