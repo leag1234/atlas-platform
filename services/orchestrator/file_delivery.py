@@ -2,7 +2,7 @@
 
 from packages.doc_render.renderer import RENDERED_SUFFIXES
 from packages.text_deliverables import TEXT_MIMES, validate_text
-from services.orchestrator.file_content import answer_content
+from services.orchestrator.file_content import answer_content, presentable
 from services.orchestrator.presentation_delivery import build_project_document
 from services.orchestrator.project_document_input import markdown
 
@@ -60,3 +60,19 @@ def deliver_answer_files(
         else:
             raise ValueError("unsupported_output_format")
     return deliverable
+
+
+def answer_ready(
+    text: str, formats: tuple[str, ...], *, structured: bool = False
+) -> bool:
+    """Whether the answer can become the requested files.
+
+    Office formats need presentable sections (render input); a text format only needs
+    a non-empty answer, whose content validate_text then checks when the file is built
+    (a CSV that is only a heading and a fenced table has no sections, and is valid).
+    """
+    office = tuple(ext for ext in formats if "." + ext not in TEXT_MIMES)
+    text_ok = bool(answer_content(text, preserve_code=True).strip())
+    if not office:
+        return text_ok
+    return text_ok and presentable(text, office, structured=structured)

@@ -7,10 +7,14 @@ import re
 import time
 
 from services.orchestrator.chat_schema import ChatRequest
-from services.orchestrator.file_content import folded, presentable
+from services.orchestrator.file_content import folded
+from services.orchestrator.file_delivery import answer_ready
 from services.orchestrator.interactions import Interaction
 from services.orchestrator.loop import Message, Result
 from services.orchestrator.model import GatewayError, GatewayModel
+from packages.text_deliverables import TextDeliverableError
+from services.orchestrator.code_workspace import redact
+from services.orchestrator.presentation_delivery import DocumentContentError
 from services.orchestrator.source_truth import without_unretrieved
 
 
@@ -71,7 +75,7 @@ async def recover_content(
                 break
             result.cost += turn.usage.cost if turn.usage else allowance
             text = without_unretrieved(turn.text, set(item.retrieved_urls))
-            if not turn.calls and presentable(text, formats, structured=True):
+            if not turn.calls and answer_ready(text, formats, structured=True):
                 # Preserve a research limitation even if the content turn omits it.
                 if re.search(
                     r"(?:recherch|search|suche|busqu|ricerc).{0,240}(?:echou|failed|irrelevant|non pertinent|no relevant|fehl|fall)",
@@ -94,6 +98,85 @@ async def recover_content(
                 "content: distinct titled sections, each with at least two informative "
                 "bullet points. No plan, apology, file claim, or future action is acceptable."
             )
+        return False
+    finally:
+        model.tools, model.required_file_tool, model.sink = (
+            saved_tools,
+            saved_choice,
+            saved_sink,
+        )
+        model.delivery_reserve = Decimal(0)
+
+
+def content_failure(exc: Exception) -> str:
+    """The engine's actionable content error, or "" for other failures."""
+    if isinstance(exc, TextDeliverableError):
+        return str(redact(str(exc)))
+    if isinstance(exc, DocumentContentError):
+        return str(redact(exc.reason))
+    return ""
+
+
+def repair_messages(
+    request: ChatRequest, result: Result, failure: str
+) -> list[Message]:
+    """The repair turn: the request, the refused answer and the engine's reason."""
+    return [
+        {"role": "user", "content": request.messages[-1].text},
+        {"role": "assistant", "content": result.text},
+        {
+            "role": "system",
+            "content": (
+                "The file was rejected by the document engine. "
+                f"Error: {failure}\nWrite the complete corrected answer now. "
+                "Keep the requested language and content, and fix the rejected "
+                "part. Tools are disabled. Do not apologize or mention this error."
+            ),
+        },
+    ]
+
+
+async def repair_rejected_content(
+    model: GatewayModel,
+    request: ChatRequest,
+    item: Interaction,
+    result: Result,
+    failure: str,
+    deadline: float,
+    started: float,
+    cost_ceiling: Decimal,
+) -> bool:
+    """Give the model one turn to fix a named content rejection."""
+    remaining = deadline - (time.monotonic() - started)
+    available = max(Decimal(0), cost_ceiling - result.cost)
+    if remaining <= 0 or available <= 0 or result.tool_calls >= 10:
+        return False
+    saved_tools, saved_choice, saved_sink = (
+        model.tools,
+        model.required_file_tool,
+        model.sink,
+    )
+    model.tools, model.required_file_tool, model.sink = [], None, None
+    model.spent = max(model.spent, result.cost)
+    model.delivery_reserve = available / 2
+    allowance = model.allowance
+    logging.getLogger(__name__).info("chat_file_content_repair attempt=1")
+    try:
+        async with asyncio.timeout(remaining):
+            turn = await model.complete(
+                repair_messages(request, result, failure), min(remaining, 30)
+            )
+            result.cost += turn.usage.cost if turn.usage else allowance
+            result.tool_calls += 1
+            if turn.calls or not turn.text.strip():
+                return False
+            result.text = turn.text
+            result.state = "done"
+            return True
+    except (GatewayError, RuntimeError, TimeoutError):
+        result.cost += allowance
+        model.spent = max(model.spent, result.cost)
+        item.erreurs.append("file_content_repair_failed")
         return False
     finally:
         model.tools, model.required_file_tool, model.sink = (

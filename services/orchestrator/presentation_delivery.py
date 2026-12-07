@@ -419,6 +419,15 @@ def render_failure_reason(diagnostic: str) -> str:
     return reason
 
 
+class DocumentContentError(ValueError):
+    """The engine refused the content for a named, actionable reason (the same text a
+    publish_document call returns to the model in project mode)."""
+
+    def __init__(self, message: str, reason: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
 def build_project_document(
     content: "Content",
     suffix: str,
@@ -468,10 +477,10 @@ def build_project_document(
         raise ValueError("Document verification timed out") from None
     if result.returncode != 0:
         reason = render_failure_reason(result.stderr.decode("utf-8", errors="replace"))
-        raise ValueError(
-            "Document rendering or requested-content/source verification failed"
-            + (": " + reason if reason else "")
-        )
+        message = "Document rendering or requested-content/source verification failed"
+        if reason:
+            raise DocumentContentError(message + ": " + reason, reason)
+        raise ValueError(message)
     value = json.loads(result.stdout)
     raw = base64.b64decode(value["content"], validate=True)
     preview = base64.b64decode(value["preview"], validate=True)
