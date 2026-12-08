@@ -33,9 +33,13 @@ A starter that is configured but does not answer is reported by name
 whose own error then read as a provider failure (staging 2026-11-20 22:57: "Explicit
 stop: provider_error" for a strict API request while the starter was down).
 
-Without that setting (production, development) nothing is requested and the caller
-reports its usual error. Only strict calls reach this module: shared traffic never routes
-to the owned server, so it never starts it.
+Without that setting the owned server is one that is always on (an owner-hosted machine,
+2026-12-08): nothing is requested, and a server that is not ready is named
+(``owned_server_unavailable``) from its ``/health`` at the server root, as served by vLLM
+and llama.cpp: reason ``unreachable`` when nothing answers, ``loading`` when it answers but is
+not ready (HTTP 503 while it loads its model). Nothing is sent to any other provider. Only
+strict calls reach this module: shared traffic never routes to the owned server, so it
+never starts it.
 """
 
 import asyncio
@@ -45,6 +49,7 @@ import os
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
 
@@ -97,6 +102,26 @@ async def answers() -> bool:
                 return response.status == 200
     except (aiohttp.ClientError, TimeoutError, OSError):
         return False
+
+
+# Retry hint of an always-on owned server that is not ready (a model load takes minutes).
+NOT_READY_RETRY_SECONDS = 60
+
+
+async def health() -> str:
+    """``ready``, ``loading`` (it answers, not ready) or ``unreachable``, from the
+    server's ``/health`` at the root of its endpoint (no key needed)."""
+    parts = urlsplit(provider_settings.owned_endpoint())
+    try:
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=5), trust_env=False
+        ) as session:
+            async with session.get(
+                f"{parts.scheme}://{parts.netloc}/health", allow_redirects=False
+            ) as response:
+                return "ready" if response.status == 200 else "loading"
+    except (aiohttp.ClientError, TimeoutError, OSError):
+        return "unreachable"
 
 
 def _number(value: object) -> float | None:
@@ -233,7 +258,17 @@ async def ensure() -> None:
     when the starter says the server is ready or stopped, so that the caller reports its
     own error."""
     folder = directory()
-    if folder is None or await answers():
+    if folder is None:
+        state = await health()
+        if state == "ready":
+            return
+        logging.getLogger(__name__).warning(
+            json.dumps({"event": UNAVAILABLE, "reason": state})
+        )
+        raise OwnedServerUnavailable(
+            UNAVAILABLE, retry_after=NOT_READY_RETRY_SECONDS, reason=state
+        )
+    if await answers():
         return
     log = logging.getLogger(__name__)
     status = read_status(folder)

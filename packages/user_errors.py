@@ -169,6 +169,22 @@ _OWNED_UNAVAILABLE = {
         "es": "El servidor privado no pudo iniciarse. Su mensaje no se ha enviado a ningún otro sitio. Inténtelo más tarde o abra una nueva conversación en modo Estándar si su contenido lo permite.",
         "it": "Il server privato non è riuscito ad avviarsi. Il messaggio non è stato inviato altrove. Riprova più tardi, oppure apri una nuova conversazione in modalità Standard se il contenuto lo consente.",
     },
+    # An always-on owned server (no starter) does not answer.
+    "unreachable": {
+        "fr": "Le serveur privé ne répond pas pour le moment. Votre message n'a été envoyé nulle part ailleurs. Réessayez plus tard, ou ouvrez une nouvelle conversation en mode Standard si son contenu le permet.",
+        "en": "The private server is not answering right now. Your message was not sent anywhere else. Try again later, or open a new conversation in Standard mode if its content allows it.",
+        "de": "Der private Server antwortet gerade nicht. Ihre Nachricht wurde nirgendwo anders hin gesendet. Versuchen Sie es später erneut oder beginnen Sie ein neues Gespräch im Standardmodus, wenn der Inhalt es erlaubt.",
+        "es": "El servidor privado no responde en este momento. Su mensaje no se ha enviado a ningún otro sitio. Inténtelo más tarde o abra una nueva conversación en modo Estándar si su contenido lo permite.",
+        "it": "Il server privato non risponde in questo momento. Il messaggio non è stato inviato altrove. Riprova più tardi, oppure apri una nuova conversazione in modalità Standard se il contenuto lo consente.",
+    },
+    # An always-on owned server answers but is not ready yet (it is loading its model).
+    "loading": {
+        "fr": "Le serveur privé est en train de charger son modèle et n'est pas encore prêt. Votre message n'a été envoyé nulle part ailleurs. Réessayez dans quelques minutes.",
+        "en": "The private server is loading its model and is not ready yet. Your message was not sent anywhere else. Try again in a few minutes.",
+        "de": "Der private Server lädt gerade sein Modell und ist noch nicht bereit. Ihre Nachricht wurde nirgendwo anders hin gesendet. Versuchen Sie es in ein paar Minuten erneut.",
+        "es": "El servidor privado está cargando su modelo y aún no está listo. Su mensaje no se ha enviado a ningún otro sitio. Inténtelo dentro de unos minutos.",
+        "it": "Il server privato sta caricando il suo modello e non è ancora pronto. Il messaggio non è stato inviato altrove. Riprova tra qualche minuto.",
+    },
     # The starter is configured but does not answer: no start could be asked.
     "starter_unavailable": {
         "fr": "Le serveur privé ne peut pas être démarré pour le moment : son service de démarrage ne répond pas. Votre message n'a été envoyé nulle part ailleurs. Réessayez dans quelques minutes, ou ouvrez une nouvelle conversation en mode Standard si son contenu le permet.",
