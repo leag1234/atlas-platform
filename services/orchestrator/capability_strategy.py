@@ -9,6 +9,7 @@ import unicodedata
 from packages import linear_scan
 
 from services.orchestrator.chat_schema import ChatRequest
+from services.orchestrator.degraded_answers import degraded_answers_enabled
 from services.orchestrator.interactions import Interaction
 from services.orchestrator.loop import Call
 from services.orchestrator.stream_client import sink_context
@@ -203,7 +204,7 @@ def qr_examples() -> dict[str, list[str]]:
 
 async def finish(
     request: ChatRequest, item: Interaction, calls: tuple[Call, ...]
-) -> None:
+) -> dict[str, object] | None:
     from services.orchestrator.chat_pipeline import ChatTools
 
     runtime = ChatTools(item, request.user_text)
@@ -230,6 +231,8 @@ async def finish(
         except TimeoutError:
             output = {"error": "visual_request_timeout"}
         if "error" in output:
+            if degraded_answers_enabled() and output["error"] == "invalid_arguments":
+                return output
             sections.append(
                 failure(
                     request.lang, str(output["error"]), str(output.get("message", ""))
@@ -254,3 +257,4 @@ async def finish(
     item.state, item.task_type, item.cout_eur = "done", "visual_tools", 0.0
     if sink := sink_context.get():
         await sink({"delta": {"content": item.reponse}})
+    return None

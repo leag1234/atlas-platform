@@ -1,4 +1,6 @@
+import os
 import unittest
+from unittest.mock import patch
 
 from services.orchestrator.link_requests import (
     REASONS,
@@ -9,12 +11,20 @@ from services.orchestrator.link_requests import (
 
 
 class LinkFallbackTests(unittest.TestCase):
-    def test_without_product_names_the_terms_are_the_users_words(self) -> None:
-        terms = fallback_terms(
+    def test_without_product_names_the_message_is_not_echoed(self) -> None:
+        # Echoing the person's own message back as "search terms" was judged a
+        # complete failure (2026-12-07); ATLAS_DEGRADED_ANSWERS=off keeps it.
+        question = (
             "Trouve-moi la page officielle du festival de Lorient https://x.example"
         )
-        self.assertEqual(terms, "Trouve-moi la page officielle du festival de Lorient")
-        self.assertNotIn("requested product", unavailable(terms, "fr"))
+        self.assertEqual(fallback_terms(question), "")
+        self.assertNotIn("festival", unavailable(fallback_terms(question), "fr"))
+        with patch.dict(os.environ, {"ATLAS_DEGRADED_ANSWERS": "off"}):
+            terms = fallback_terms(question)
+            self.assertEqual(
+                terms, "Trouve-moi la page officielle du festival de Lorient"
+            )
+            self.assertNotIn("requested product", unavailable(terms, "fr"))
 
     def test_product_names_are_still_extracted(self) -> None:
         self.assertEqual(fallback_terms("Where can I buy a Shure SM7B?"), "Shure SM7B")

@@ -239,7 +239,12 @@ def fallback_terms(question: str, history: Sequence[str] = ()) -> str:
     )
     if products:
         return ", ".join(products[:3])
-    # No product name: the user's own words are the search terms (never an English placeholder).
+    from services.orchestrator.degraded_answers import degraded_answers_enabled
+
+    if degraded_answers_enabled():
+        # No product name: no terms. Echoing the person's own message back as
+        # "search terms" was judged a complete failure (2026-12-07).
+        return ""
     return re.sub(r"\s+", " ", re.sub(r"https?://\S+", "", question)).strip()[:200]
 
 
@@ -377,6 +382,8 @@ def failed_search_answer(code: str, detail: str, language: str) -> str:
 
 
 def unavailable(question: str, language: str) -> str:
+    from services.orchestrator.visual_copy import copy
+
     labels = {
         "fr": "Je n’ai pas pu récupérer de liens vérifiés. Termes à rechercher :",
         "de": "Ich konnte keine verifizierten Links abrufen. Suchbegriffe:",
@@ -384,6 +391,12 @@ def unavailable(question: str, language: str) -> str:
         "es": "No pude obtener enlaces verificados. Términos de búsqueda:",
         "it": "Non ho potuto recuperare link verificati. Termini di ricerca:",
     }
+    action = copy(language, "link_action")
+    from services.orchestrator.degraded_answers import degraded_answers_enabled
+
     terms = re.sub(r"[\n\r`<>#*\[\]]", " ", question)
-    terms = re.sub(r"https?://\S+", "", terms)
-    return labels.get(language, labels["en"]) + "\n\n" + terms[:500].strip()
+    terms = re.sub(r"https?://\S+", "", terms)[:500].strip()
+    label = labels.get(language, labels["en"])
+    if terms or not degraded_answers_enabled():
+        return label + "\n\n" + terms
+    return label.split(". ", 1)[0] + ". " + action
