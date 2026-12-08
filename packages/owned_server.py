@@ -36,7 +36,11 @@ CODES = frozenset({STARTING, BUDGET, START_LIMIT, UNAVAILABLE})
 STATUS = {STARTING: 503, BUDGET: 429, START_LIMIT: 429, UNAVAILABLE: 503}
 # Why a start failed: no machine of that type free at the hosting provider, or else;
 # or why none could be asked: the starter does not answer.
-REASONS = frozenset({"capacity", "start_failed", "starter_unavailable"})
+# An always-on owned server without a starter: nothing answers, or it answers but is not
+# ready yet (loading its model).
+REASONS = frozenset(
+    {"capacity", "start_failed", "starter_unavailable", "unreachable", "loading"}
+)
 HEADER = "X-Atlas-Owned-Server"
 # Units of a measured cap: hours used today, euros spent this month, starts this hour.
 UNITS = frozenset({"hours", "EUR", "starts"})
@@ -127,6 +131,16 @@ class OwnedServerUnavailable(RuntimeError):
             return (
                 "The owned inference server for strict privacy is starting. Nothing "
                 "was sent to any other provider." + wait
+            )
+        if self.code == UNAVAILABLE and self.reason in ("unreachable", "loading"):
+            why = (
+                "it does not answer"
+                if self.reason == "unreachable"
+                else "it is loading its model"
+            )
+            return (
+                f"The owned inference server for strict privacy is not available: {why}. "
+                "Nothing was sent to any other provider." + wait
             )
         if self.code == UNAVAILABLE:
             why = {

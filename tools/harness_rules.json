@@ -135,6 +135,11 @@
       "regex": 1,
       "word_tables": 0
     },
+    "packages/doc_render/page_formulas.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
     "packages/doc_render/preview.py": {
       "language_tables": 0,
       "regex": 0,
@@ -148,7 +153,7 @@
     "packages/doc_render/renderer.py": {
       "language_tables": 0,
       "regex": 0,
-      "word_tables": 0
+      "word_tables": 1
     },
     "packages/doc_render/schema.py": {
       "language_tables": 0,
@@ -336,7 +341,7 @@
       "word_tables": 1
     },
     "packages/user_errors.py": {
-      "language_tables": 44,
+      "language_tables": 46,
       "regex": 4,
       "word_tables": 3
     },
@@ -368,6 +373,16 @@
     "packages/writing_intent.py": {
       "language_tables": 0,
       "regex": 6,
+      "word_tables": 0
+    },
+    "services/orchestrator/action_claims.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
+    "services/orchestrator/api_harness.py": {
+      "language_tables": 0,
+      "regex": 0,
       "word_tables": 0
     },
     "services/orchestrator/api_key_admin.py": {
@@ -610,6 +625,16 @@
       "regex": 6,
       "word_tables": 1
     },
+    "services/orchestrator/connector_agent.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
+    "services/orchestrator/connector_tools.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
     "services/orchestrator/connectors.py": {
       "language_tables": 0,
       "regex": 0,
@@ -691,6 +716,11 @@
       "word_tables": 1
     },
     "services/orchestrator/deadline.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
+    "services/orchestrator/degraded_answers.py": {
       "language_tables": 0,
       "regex": 0,
       "word_tables": 0
@@ -810,6 +840,11 @@
       "regex": 17,
       "word_tables": 11
     },
+    "services/orchestrator/experiments.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
     "services/orchestrator/figure_nouns.py": {
       "language_tables": 0,
       "regex": 3,
@@ -828,6 +863,11 @@
     "services/orchestrator/file_content.py": {
       "language_tables": 0,
       "regex": 17,
+      "word_tables": 0
+    },
+    "services/orchestrator/file_delivery.py": {
+      "language_tables": 0,
+      "regex": 0,
       "word_tables": 0
     },
     "services/orchestrator/file_results.py": {
@@ -908,6 +948,11 @@
     "services/orchestrator/interactions.py": {
       "language_tables": 0,
       "regex": 2,
+      "word_tables": 0
+    },
+    "services/orchestrator/invisible_review.py": {
+      "language_tables": 0,
+      "regex": 0,
       "word_tables": 0
     },
     "services/orchestrator/journey.py": {
@@ -1278,7 +1323,7 @@
     "services/orchestrator/project_document_tools.py": {
       "language_tables": 0,
       "regex": 0,
-      "word_tables": 1
+      "word_tables": 0
     },
     "services/orchestrator/project_forge.py": {
       "language_tables": 0,
@@ -1399,6 +1444,11 @@
       "language_tables": 1,
       "regex": 1,
       "word_tables": 5
+    },
+    "services/orchestrator/second_reading.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
     },
     "services/orchestrator/serve_owner.py": {
       "language_tables": 0,
@@ -1698,10 +1748,17 @@
       "kind": "regex",
       "reason": "Parse technical pasted formats: JSON, key/value, log, stack-trace, e-mail-header, and indented-code layouts.",
       "to": 1734
+    },
+    {
+      "date": "2026-12-08",
+      "from": 347,
+      "kind": "language_tables",
+      "reason": "User sentences in five languages for an always-on owned server that does not answer or is loading its model (strict privacy POC with an owner-hosted server): the user reads the real outcome (D5), never a provider failure.",
+      "to": 349
     }
   ],
   "totals": {
-    "language_tables": 347,
+    "language_tables": 349,
     "regex": 1734,
     "word_tables": 284
   }

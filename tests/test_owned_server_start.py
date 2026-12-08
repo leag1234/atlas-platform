@@ -130,13 +130,65 @@ class StarterCase(unittest.IsolatedAsyncioTestCase):
 
 
 class EnsureTests(StarterCase):
-    async def test_without_a_starter_nothing_is_probed_or_requested(self) -> None:
+    async def test_without_a_starter_nothing_is_requested_and_silence_is_named(
+        self,
+    ) -> None:
+        # An always-on owned server (owner-hosted, 2026-12-08): no start is ever asked,
+        # and a silent server is named, never left to read as a provider failure.
         import owned_start
 
         os.environ.pop("ATLAS_OWNED_SERVER_STARTER_DIR")
         with patch("owned_start.answers", side_effect=AssertionError("probed")):
-            await owned_start.ensure()
+            with self.assertRaises(OwnedServerUnavailable) as raised:
+                await owned_start.ensure()
         self.assertEqual(list(self.folder.iterdir()), [])
+        self.assertEqual(raised.exception.code, UNAVAILABLE)
+        self.assertEqual(raised.exception.reason, "unreachable")
+        self.assertEqual(raised.exception.status, 503)
+        self.assertIn(
+            "Nothing was sent to any other provider", raised.exception.message
+        )
+
+    async def test_without_a_starter_health_decides(self) -> None:
+        import owned_start
+
+        os.environ.pop("ATLAS_OWNED_SERVER_STARTER_DIR")
+        with patch("owned_start.health", return_value="ready"):
+            await owned_start.ensure()
+        with patch("owned_start.health", return_value="loading"):
+            with self.assertRaises(OwnedServerUnavailable) as raised:
+                await owned_start.ensure()
+        self.assertEqual(raised.exception.reason, "loading")
+        self.assertEqual(
+            raised.exception.retry_after, owned_start.NOT_READY_RETRY_SECONDS
+        )
+        sentence = ui_failure(raised.exception.code, "fr", raised.exception.fields())
+        self.assertIn("charger son modèle", str(sentence))
+
+    async def test_health_reads_the_server_root(self) -> None:
+        # A llama.cpp or vLLM server answers /health at its root, 503 while loading.
+        from aiohttp import web
+        import owned_start
+
+        codes = {"status": 503}
+
+        async def health(_request: web.Request) -> web.Response:
+            return web.json_response({}, status=codes["status"])
+
+        app = web.Application()
+        app.router.add_get("/health", health)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        self.addAsyncCleanup(runner.cleanup)
+        port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+        os.environ["ATLAS_OWNED_VLLM_BASE_URL"] = f"http://127.0.0.1:{port}/v1"
+        self.assertEqual(await owned_start.health(), "loading")
+        codes["status"] = 200
+        self.assertEqual(await owned_start.health(), "ready")
+        os.environ["ATLAS_OWNED_VLLM_BASE_URL"] = silent_url()
+        self.assertEqual(await owned_start.health(), "unreachable")
 
     async def test_a_server_that_answers_is_left_alone(self) -> None:
         import owned_start
