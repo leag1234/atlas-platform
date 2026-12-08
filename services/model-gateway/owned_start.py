@@ -35,8 +35,8 @@ stop: provider_error" for a strict API request while the starter was down).
 
 Without that setting the owned server is one that is always on (an owner-hosted machine,
 2026-12-08): nothing is requested, and a server that is not ready is named
-(``owned_server_unavailable``) from its ``/health`` at the server root, as served by vLLM
-and llama.cpp: reason ``unreachable`` when nothing answers, ``loading`` when it answers but is
+(``owned_server_unavailable``) from its ``/health`` at the server root, as the usual
+OpenAI-compatible inference servers serve it: reason ``unreachable`` when nothing answers, ``loading`` when it answers but is
 not ready (HTTP 503 while it loads its model). Nothing is sent to any other provider. Only
 strict calls reach this module: shared traffic never routes to the owned server, so it
 never starts it.
