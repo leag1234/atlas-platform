@@ -162,7 +162,9 @@ def run_one(
     events_path.write_text(transcript, encoding="utf-8")
     shutil.rmtree(work_dir.parent / f"{work_dir.name}-codex-home", ignore_errors=True)
     for hidden in hidden_dir.iterdir():
-        shutil.copy2(hidden, work_dir / hidden.name)
+        # Only the hidden test files: a run can leave a __pycache__ directory.
+        if hidden.is_file():
+            shutil.copy2(hidden, work_dir / hidden.name)
     shutil.rmtree(hidden_dir, ignore_errors=True)
     hidden_passed = _run_hidden_tests(work_dir, str(metadata["language"]))
     metrics = extract_metrics(
