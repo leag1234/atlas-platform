@@ -227,6 +227,50 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("hidden_tests_passed", str(record))
 
 
+class CodexEventsTests(unittest.TestCase):
+    def test_repeated_codex_commands_are_counted(self) -> None:
+        import tempfile
+
+        step = {
+            "type": "item.completed",
+            "item": {
+                "type": "command_execution",
+                "command": "python3 test_visible.py",
+                "exit_code": 1,
+            },
+        }
+        started = {"type": "item.started", "item": step["item"]}
+        lines = [json.dumps(started), json.dumps(step)] * 4
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "events.jsonl"
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            result = metrics.extract_metrics(
+                hidden_tests_passed=False,
+                transcript="",
+                events_path=path,
+                wall_time_seconds=1.0,
+                deadline=False,
+                task_blocked=False,
+            )
+        self.assertEqual(result.max_identical_commands, 4)
+
+    def test_status_is_read_from_codex_json_messages(self) -> None:
+        events = "\n".join(
+            json.dumps(event)
+            for event in (
+                {"type": "thread.started", "thread_id": "fictional"},
+                {
+                    "type": "item.completed",
+                    "item": {
+                        "type": "agent_message",
+                        "text": "Fixed the fictional parser.\n\nSTATUS: done",
+                    },
+                },
+            )
+        )
+        self.assertEqual(metrics.extract_status(events), "done")
+
+
 class DryModeTests(unittest.TestCase):
     def test_dry_run_never_calls_model(self) -> None:
         import tempfile
