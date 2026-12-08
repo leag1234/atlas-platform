@@ -13,6 +13,7 @@ Every expression is linear on any input: no repeat inside a repeat.
 """
 
 from bisect import bisect_right
+import json
 import re
 import sys
 import unicodedata
@@ -43,6 +44,23 @@ _QUOTES = {
 }
 _QUOTE_OPENING = re.compile('["\u201c\u00ab\u201e]')
 QUOTED_BYTES = 100
+_STRUCTURED_LINE = re.compile(
+    r"^(?:[ \t]{4,}+\S[^\n]*+"
+    r"|[ \t]{0,3}+(?:"
+    r"(?:[\w.\-/]+[ \t]*+(?::=|:[=:]|=>|=)[ \t]*+\S[^\n]*+)"
+    r"|(?:\d{4}(?:[-/]\d{2}){2}[T ]+\d{2}:\d{2}(?::\d{2})?(?:[.,]\d+)?"
+    r"(?:Z|[+-]\d{2}:?\d{2})?|\d{2}:\d{2}:\d{2}(?:[.,]\d+)?|\[[ A-Z]+\]"
+    r"|(?:TRACE|DEBUG|INFO(?:RMATION)?|NOTICE|WARN(?:ING)?|ERROR|FATAL|CRITICAL))"
+    r"[ \t]+[^\n]*+"
+    r"|(?:File \"(?>(?:[^\n\"]++|\"\"))\", (?:line|ligne) \d+[^\n]*+"
+    r"|\s+at\s+(?>[^\n(]++)\(.*\)[^\n]*+"
+    r"|Traceback \(most recent call last\):|Exception in thread [^\n]+"
+    r"|[A-Za-z_][\w.]*+(?:Error|Exception)(?:: [^\n]+)"
+    r"|(?:From|To|Cc|Bcc|Subject|Date|Message-ID|Reply-To|Sender|"
+    r"Return-Path|In-Reply-To|References):[ \t]*+[^\n]*+)"
+    r"))$",
+    re.M | re.I,
+)
 
 # Words of the person that name the text they give: a text noun after a
 # determiner ("this email", "the notes", "ce texte", "diesen Text"), a place in
@@ -223,6 +241,49 @@ def _delimited(text: str) -> tuple[str, list[str]]:
     return "".join(own), pasted
 
 
+def _structured_spans(text: str) -> list[tuple[int, int]]:
+    """Runs of lines whose technical form says they were pasted.
+
+    A JSON document is one run. Other layouts are runs of consecutive matching
+    lines; a run of at least two lines is a pasted block, while one indented
+    code line stays the person's own words.
+    """
+    cuts: list[tuple[int, int]] = []
+    for match in re.finditer(r"(?m)^[ \t]{0,3}+([{\[])[^\n]*+$", text):
+        start = match.start()
+        try:
+            value, end = json.JSONDecoder().raw_decode(text, match.start())
+        except (ValueError, TypeError):
+            value = None
+        if value is None:
+            continue
+        cuts.append((start, end))
+    runs: list[tuple[int, int]] = []
+    previous_index: int | None = None
+    line_offsets = [0]
+    for line in text.splitlines(keepends=True):
+        line_offsets.append(line_offsets[-1] + len(line))
+    for index, line in enumerate(text.splitlines(keepends=True)):
+        line_match: re.Match[str] | None = _STRUCTURED_LINE.match(line)
+        if line_match is None or line_match.end() != len(line.rstrip("\r\n")):
+            previous_index = None
+            continue
+        if previous_index == index - 1 and runs:
+            start, _ = runs[-1]
+            runs[-1] = (start, line_offsets[index] + line_match.end())
+        else:
+            runs.append((line_offsets[index], line_offsets[index] + line_match.end()))
+        previous_index = index
+    cuts.extend(runs)
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(cuts):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
 def _by_length(text: str) -> tuple[str, list[str]] | None:
     """Around the long paragraphs (or long lines): the person's own lines."""
     if len(text.encode()) < 2 * PARAGRAPH_BYTES:
@@ -282,12 +343,23 @@ def _by_announcement(text: str) -> tuple[str, list[str]] | None:
 def split(text: str) -> tuple[str, list[str]]:
     """The person's own words, and the pasted texts around which they are read.
 
-    Without any pasted text, or when nothing is left around it, the whole
-    message is the person's own words.
+    Without any pasted text, the whole message is the person's own words; a
+    message made only of pasted text leaves none.
     """
     own, pasted = _delimited(text)
-    if not own.strip():
-        return text, []
+    structured = _structured_spans(own)
+    if structured:
+        parts: list[str] = []
+        last = 0
+        for start, end in structured:
+            if end <= last:
+                continue
+            start = max(start, last)
+            parts.append(own[last:start])
+            pasted.append(own[start:end])
+            last = end
+        parts.append(own[last:])
+        own = "".join(parts)
     found = _by_length(own) or _by_announcement(own)
     if found is None or not found[0].strip():
         return own, pasted
