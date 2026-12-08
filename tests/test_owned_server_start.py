@@ -130,7 +130,9 @@ class StarterCase(unittest.IsolatedAsyncioTestCase):
 
 
 class EnsureTests(StarterCase):
-    async def test_without_a_starter_nothing_is_requested_and_silence_is_named(self) -> None:
+    async def test_without_a_starter_nothing_is_requested_and_silence_is_named(
+        self,
+    ) -> None:
         # An always-on owned server (owner-hosted, 2026-12-08): no start is ever asked,
         # and a silent server is named, never left to read as a provider failure.
         import owned_start
@@ -143,7 +145,9 @@ class EnsureTests(StarterCase):
         self.assertEqual(raised.exception.code, UNAVAILABLE)
         self.assertEqual(raised.exception.reason, "unreachable")
         self.assertEqual(raised.exception.status, 503)
-        self.assertIn("Nothing was sent to any other provider", raised.exception.message)
+        self.assertIn(
+            "Nothing was sent to any other provider", raised.exception.message
+        )
 
     async def test_without_a_starter_health_decides(self) -> None:
         import owned_start
@@ -155,10 +159,10 @@ class EnsureTests(StarterCase):
             with self.assertRaises(OwnedServerUnavailable) as raised:
                 await owned_start.ensure()
         self.assertEqual(raised.exception.reason, "loading")
-        self.assertEqual(raised.exception.retry_after, owned_start.NOT_READY_RETRY_SECONDS)
-        sentence = ui_failure(
-            raised.exception.code, "fr", raised.exception.fields()
+        self.assertEqual(
+            raised.exception.retry_after, owned_start.NOT_READY_RETRY_SECONDS
         )
+        sentence = ui_failure(raised.exception.code, "fr", raised.exception.fields())
         self.assertIn("charger son modèle", str(sentence))
 
     async def test_health_reads_the_server_root(self) -> None:
