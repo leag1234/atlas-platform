@@ -647,6 +647,14 @@ async def _attempt(
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001 - any failure leaves the fallbacks
+        from services.orchestrator.loop import OwnedServerAnswer
+
+        if isinstance(exc, OwnedServerAnswer):
+            # The owned server's named answer (strict privacy: not available,
+            # refused, starting) ends the turn as that answer: the local fallback
+            # routed it to a file turn that failed again and explained itself
+            # in a 200 (staging 2026-12-08).
+            raise
         return None, cost, "error_" + type(exc).__name__
 
 

@@ -1406,3 +1406,31 @@ class OwnedRouterDeadlineTests(unittest.TestCase):
                         request_router.timeout()
             finally:
                 privacy.reset(token)
+
+
+class OwnedServerAnswerEndsRouting(unittest.IsolatedAsyncioTestCase):
+    """A named answer of the owned server is never a routing failure (staging
+    2026-12-08: the local fallback sent a strict turn to a failing file turn)."""
+
+    async def test_the_owned_answer_is_raised_not_classified(self) -> None:
+        from packages.owned_server import UNAVAILABLE, OwnedServerUnavailable
+        from services.orchestrator import request_router
+        from services.orchestrator.loop import OwnedServerAnswer
+
+        async def refused(payload: object, seconds: float) -> dict[str, object]:
+            raise OwnedServerAnswer(
+                OwnedServerUnavailable(
+                    UNAVAILABLE, retry_after=60, reason="unreachable"
+                )
+            )
+
+        async def broken(payload: object, seconds: float) -> dict[str, object]:
+            raise RuntimeError("provider_error")
+
+        with self.assertRaises(OwnedServerAnswer):
+            await request_router._attempt("Rephrase this.", [], "p", 5.0, refused)
+        decision, _, reason = await request_router._attempt(
+            "Rephrase this.", [], "p", 5.0, broken
+        )
+        self.assertIsNone(decision)
+        self.assertEqual(reason, "error_RuntimeError")

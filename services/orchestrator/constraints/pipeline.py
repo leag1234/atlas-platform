@@ -16,7 +16,11 @@ Order of work, cheapest first:
    code accepts it and it meets strictly more constraints and breaks none
    that passed;
 5. what is still not met is said in one closing sentence, in the person's
-   words. A reply already sent (streamed) only gets that sentence.
+   words. A reply already sent (streamed) only gets that sentence. A
+   constraint only a model read is said only when a second reading of the
+   person's message confirms it (a small owned model read the text to rephrase
+   as text the reply had to contain, staging 2026-12-08); unconfirmed, or when
+   that reading fails, it is not claimed.
 
 Modes (ATLAS_ANSWER_CONSTRAINTS): "off"; "code" (the default: steps 1, 2, 3
 and 5 by code alone, no model call, no cost); "full".
@@ -201,6 +205,9 @@ class Outcome:
     dropped: list[str] = field(default_factory=list)
     # Gateway calls that failed (timeout, provider error, empty output).
     failed_calls: list[str] = field(default_factory=list)
+    # Unmet constraints a model read that a second reading did not confirm:
+    # never said in the closing sentence.
+    unconfirmed: list[str] = field(default_factory=list)
 
     def unmet(self) -> list[Constraint]:
         """What code decided, with certainty, is not met: never an undecided
@@ -210,7 +217,11 @@ class Outcome:
             for result in self.results
             if result.passed is False and result.by == "code"
         }
-        return [item for item in self.constraints if item.id in failed]
+        return [
+            item
+            for item in self.constraints
+            if item.id in failed and item.id not in self.unconfirmed
+        ]
 
     def log_line(self) -> str:
         """One line per turn, counts only: never the person's or the reply's
@@ -235,6 +246,7 @@ class Outcome:
                 "repair_kept": self.repaired,
                 "repair_dropped": self.dropped,
                 "noted": bool(self.note),
+                "unconfirmed": len(self.unconfirmed),
                 "calls": self.calls,
                 "failed_calls": len(self.failed_calls),
                 "failed_call_causes": self.failed_calls,
@@ -912,6 +924,24 @@ async def enforce(
 
     results = await judged(answer)
     failed = [item for item in items if results[item.id].passed is False]
+    doubtful = [item for item in failed if item.source == "model"]
+    if doubtful:
+        # Before any repair or closing sentence: a second reading of the
+        # person's message confirms what only a model read (step 5).
+        kept = (
+            await calls.json(
+                verify.confirm_messages(latest, doubtful),
+                verify.CONFIRM_TOKENS,
+                min(VERIFY_SECONDS, left()),
+                lambda reply: verify.parse_confirmed(reply, doubtful),
+            )
+            if left() > MIN_SECONDS
+            else None
+        )
+        outcome.unconfirmed = [
+            item.id for item in doubtful if item.id not in (kept or set())
+        ]
+        failed = [item for item in failed if item.id not in outcome.unconfirmed]
     if failed and not streamed:
         outcome.attempted.append("code")
         repaired = code_repair(answer, failed)
@@ -934,7 +964,11 @@ async def enforce(
                 answer, results, outcome.repaired = repaired, again, "code"
         else:
             outcome.dropped.append("code:unchanged")
-        failed = [item for item in items if results[item.id].passed is False]
+        failed = [
+            item
+            for item in items
+            if results[item.id].passed is False and item.id not in outcome.unconfirmed
+        ]
         rewritable = [item for item in failed if item.kind in REWRITABLE]
         if current == "full" and rewritable and left() > MIN_SECONDS:
             outcome.attempted.append("model")
