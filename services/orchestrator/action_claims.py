@@ -398,6 +398,8 @@ async def review(
 
 
 def log(report: Report) -> None:
-    logging.getLogger(__name__).info(
+    # WARNING so that it reaches the service journal (which keeps WARNING and
+    # above), like the other bounded checks: counts and statuses only.
+    logging.getLogger(__name__).warning(
         json.dumps({"event": "action_claims", **report.metadata()})
     )
