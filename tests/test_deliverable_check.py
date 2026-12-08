@@ -25,6 +25,7 @@ from uuid import uuid4
 from packages.doc_render import emoji
 from packages.doc_render.schema import Content
 from services.orchestrator import deliverable_check, work_pictures
+from services.orchestrator import experiments
 from services.orchestrator.presentation_delivery import build_project_document
 from services.orchestrator.project_document_input import normalize
 from services.orchestrator.project_document_tools import execute
@@ -304,6 +305,10 @@ def publishing_tools(request: str) -> Mock:
 
 
 class RepairFlowTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        experiments.reset()
+        self.addCleanup(experiments.reset)
+
     async def publish(
         self, tools: Mock, case: dict[str, Any], replies: AsyncMock
     ) -> Any:
@@ -362,9 +367,14 @@ class RepairFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("note", result)
         # The check ran and passed: the plan and the closing may say so.
         self.assertEqual(result["verification"]["status"], "passed")
-        closing = closing_step(tools, True, [("publish_document", result)]) or ""
-        self.assertNotIn("lacks", closing)
-        self.assertIn("the check passed", closing)
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            visible = closing_step(tools, True, [("publish_document", result)]) or ""
+        self.assertIn("lacks", visible)
+        self.assertIn("the check passed", visible)
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "on"}):
+            invisible = closing_step(tools, True, [("publish_document", result)]) or ""
+        self.assertNotIn("lacks: 3 columns", invisible)
+        self.assertIn("the check passed", invisible)
 
     async def test_a_gap_only_the_model_found_is_repaired_once_never_said(self) -> None:
         short = RECORDED["table_three_of_five_columns"]

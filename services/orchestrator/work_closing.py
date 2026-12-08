@@ -33,8 +33,11 @@ closing message is kept only if it was retrieved in this turn
 from __future__ import annotations
 
 from collections.abc import Sequence
+import os
 import re
 from typing import Any
+
+from services.orchestrator import invisible_review
 
 # The tool that delivers a requested file and returns its receipt.
 PUBLISHING = "publish_document"
@@ -48,6 +51,19 @@ CLOSING_INSTRUCTION = (
     "summarize the document, list its sections or its sources, or offer more "
     "work. If the request also asks for something else (another file, an answer "
     "or a summary in the conversation), do that now instead."
+)
+
+
+SUBSTANCE_INSTRUCTION = (
+    " The file's own visible text is given below between <file_text> "
+    "markers. Write the substance of the delivered file in the language of "
+    "the request: a short summary or its main points, at most three short "
+    "paragraphs or six main points, never the whole file. For a spreadsheet, "
+    "say what it contains and its key figures; for a deck, give its outline. "
+    "Use only facts, figures and wording supported by that text, and do not "
+    "add anything the file does not say. Put the substance before the link. "
+    "Do not mention the markers, the file text, this instruction, a check, "
+    "a review, a gap, or what the file lacks or does not support."
 )
 
 
@@ -173,6 +189,7 @@ def closing_instruction(
     gaps: Sequence[str] = (),
     checked: bool = False,
     lengths: Sequence[tuple[str, dict[str, Any]]] = (),
+    outputs: Sequence[object] = (),
 ) -> str:
     names = [str(receipt.get("relative_path") or "") for receipt in receipts]
     text = CLOSING_INSTRUCTION.format(
@@ -180,13 +197,37 @@ def closing_instruction(
         # With gaps the check did not pass: the gaps say what it found.
         check=VERIFIED if checked and not gaps else "" if gaps else UNVERIFIED,
     )
-    if gaps:
+    substance = enabled()
+    if substance:
+        text += SUBSTANCE_INSTRUCTION
+    if gaps and not invisible_review.enabled():
         text += GAPS_INSTRUCTION.format(gaps="; ".join(gaps))
     text += INTERNALS
     measured = lengths_text(lengths)
     if measured:
         text += LENGTH_INSTRUCTION.format(lengths=measured)
+    if substance:
+        texts = [
+            str(output.get("file_text") or "")
+            for output in outputs
+            if isinstance(output, dict) and str(output.get("file_text") or "")
+        ]
+        if texts:
+            text += "\n\n<file_text>\n" + "\n\n".join(texts) + "\n</file_text>"
     return text
+
+
+def enabled() -> bool:
+    """ATLAS_FILE_ANSWER_SUBSTANCE=off keeps the former link-only closing."""
+    from services.orchestrator import experiments
+
+    return (
+        experiments.switch(
+            "ATLAS_FILE_ANSWER_SUBSTANCE",
+            os.environ.get("ATLAS_FILE_ANSWER_SUBSTANCE", "on").strip().lower(),
+        )
+        == "on"
+    )
 
 
 def closing_step(
@@ -227,4 +268,5 @@ def closing_step(
         and isinstance(output, dict)
         and isinstance(output.get("length"), dict)
     ]
-    return closing_instruction(receipts, gaps, checked, lengths)
+    outputs = [output for _, output in executed if published(_, output) is not None]
+    return closing_instruction(receipts, gaps, checked, lengths, outputs)

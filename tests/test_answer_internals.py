@@ -27,8 +27,8 @@ class InternalsTests(unittest.TestCase):
                 )
                 self.assertIn("Never tell how the file was checked", text)
                 self.assertIn("a check that passed or could not run", text)
-                self.assertEqual("call a gap normal" in text, bool(gaps))
-                self.assertEqual("never say that a gap was fixed" in text, bool(gaps))
+                self.assertNotIn("call a gap normal", text)
+                self.assertNotIn("never say that a gap was fixed", text)
 
     def test_a_file_published_with_gaps_says_them_of_the_file(self) -> None:
         note = deliverable_check.NOTE.format(gaps="a slide on the budget")

@@ -5,6 +5,7 @@ that answered the request again, 38 to 60 seconds before the turn ended.
 """
 
 import json
+import os
 import unittest
 from decimal import Decimal
 from typing import Any
@@ -14,12 +15,15 @@ from services.orchestrator.loop import Call, Limits, Query, Reservation, Turn, r
 from services.orchestrator.work_closing import (
     INTERNALS,
     CLOSING_INSTRUCTION,
+    SUBSTANCE_INSTRUCTION,
     UNVERIFIED,
     VERIFIED,
     closing_instruction,
     closing_step,
     published,
 )
+from services.orchestrator import experiments
+from services.orchestrator.project_document_tools import bounded_file_text
 
 RECEIPT = {
     "id": "f1",
@@ -34,6 +38,9 @@ PUBLISHED = {
     "file_version_ids": ["v1"],
     "read_input": {"file_id": "f1", "version": "v1"},
 }
+SUBSTANCE = dict(
+    PUBLISHED, file_text="Budget memo. Revenue is 42 units; costs are 17 units."
+)
 PUBLISH = Call(
     "c1",
     "publish_document",
@@ -96,8 +103,95 @@ class ClosingStepTests(unittest.TestCase):
         self.assertIn("tarot-rules.pdf, tarot-rules.docx", text)
         self.assertEqual(
             closing_instruction([{"id": "x"}]),
-            CLOSING_INSTRUCTION.format(files="one file", check=UNVERIFIED) + INTERNALS,
+            CLOSING_INSTRUCTION.format(files="one file", check=UNVERIFIED)
+            + SUBSTANCE_INSTRUCTION
+            + INTERNALS,
         )
+
+    def test_the_closing_reads_the_delivered_file_text(self) -> None:
+        published = dict(PUBLISHED, file_text=SUBSTANCE["file_text"])
+        text = closing_step(_tools(), True, [("publish_document", published)])
+        assert text is not None
+        self.assertIn(SUBSTANCE_INSTRUCTION, text)
+        self.assertIn(
+            "<file_text>\nBudget memo. Revenue is 42 units; costs are 17 units.\n</file_text>",
+            text,
+        )
+        self.assertIn("Put the substance before the link", text)
+        self.assertIn(
+            "Use only facts, figures and wording supported by that text", text
+        )
+
+    def test_the_substance_switch_can_be_turned_off(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_FILE_ANSWER_SUBSTANCE": "off"}):
+            published = dict(PUBLISHED, file_text=SUBSTANCE["file_text"])
+            text = closing_step(_tools(), True, [("publish_document", published)])
+        assert text is not None
+        self.assertNotIn(SUBSTANCE_INSTRUCTION, text)
+        self.assertNotIn("<file_text>", text)
+        self.assertIn("one or two short sentences", text)
+
+    def test_the_substance_is_requested_in_the_request_language(self) -> None:
+        published = dict(
+            PUBLISHED,
+            file_text="Note de synthèse fictive. Le projet livre 12 panneaux.",
+        )
+        text = closing_step(
+            _tools(),
+            True,
+            [("publish_document", published)],
+        )
+        assert text is not None
+        self.assertIn("in the language of the request", text)
+        self.assertIn("Note de synthèse fictive. Le projet livre 12 panneaux.", text)
+
+    def test_spreadsheet_and_deck_substance_is_bounded_to_their_content(self) -> None:
+        for file_text in (
+            "Sheet: Inventory. Widgets: 18; Gadgets: 27.",
+            "Deck outline. Market: 3 slides; Plan: 2 slides.",
+        ):
+            with self.subTest(file_text=file_text):
+                published = dict(PUBLISHED, file_text=file_text)
+                text = closing_step(_tools(), True, [("publish_document", published)])
+                assert text is not None
+                self.assertIn(
+                    "For a spreadsheet, say what it contains and its key figures", text
+                )
+                self.assertIn("for a deck, give its outline", text)
+                self.assertIn("at most three short paragraphs or six main points", text)
+                self.assertIn(file_text, text)
+
+    def test_invisible_review_hides_file_gaps_from_the_closing(self) -> None:
+        gaps = dict(
+            PUBLISHED, gaps=["the fictional appendix"], file_text=SUBSTANCE["file_text"]
+        )
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "on"}):
+            text = closing_step(_tools(), True, [("publish_document", gaps)])
+        assert text is not None
+        self.assertNotIn("lacks:", text)
+        self.assertNotIn("the fictional appendix", text)
+        self.assertIn(SUBSTANCE["file_text"], text)
+
+    def test_the_substance_switch_is_request_scoped(self) -> None:
+        with patch.dict(
+            os.environ, {"ATLAS_EXPERIMENT_ACCOUNTS": "measure@example.invalid"}
+        ):
+            experiments.bind(
+                "ATLAS_FILE_ANSWER_SUBSTANCE=off", ("measure@example.invalid",)
+            )
+            try:
+                published = dict(PUBLISHED, file_text=SUBSTANCE["file_text"])
+                text = closing_step(_tools(), True, [("publish_document", published)])
+            finally:
+                experiments.reset()
+        assert text is not None
+        self.assertNotIn(SUBSTANCE_INSTRUCTION, text)
+        self.assertNotIn("<file_text>", text)
+
+    def test_the_file_text_is_bounded(self) -> None:
+        text = bounded_file_text("word " * 5000, limit=100)
+        self.assertLessEqual(len(text), 102)
+        self.assertTrue(text.endswith("…"))
 
     def test_verified_is_said_only_of_a_check_that_passed(self) -> None:
         """Staging 2026-11-20: "created and verified" while the plan showed the
@@ -127,7 +221,7 @@ class ClosingStepTests(unittest.TestCase):
         gaps = dict(check("failed"), gaps=["2 slides of 5"])
         lacking = closing_step(_tools(), True, [("publish_document", gaps)])
         assert lacking is not None
-        self.assertIn("lacks: 2 slides of 5", lacking)
+        self.assertNotIn("lacks: 2 slides of 5", lacking)
         self.assertNotIn(VERIFIED.strip(), lacking)
 
 
