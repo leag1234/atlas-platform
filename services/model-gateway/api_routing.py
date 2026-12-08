@@ -73,6 +73,11 @@ def select_public_model(name: str) -> str:
         raise ValueError("invalid_model")
     if pinned_target(name) is not None:
         return name
+    if harness_model(name):
+        # The harness is chosen by the requested name: mapped to its usage here,
+        # atlas-code-ng became atlas-code and its harness never ran (2026-12-08).
+        # The usage chain is still resolved through public_model() in tier().
+        return name
     return public_model(name) if name in PUBLIC_MODELS else "atlas-code"
 
 
