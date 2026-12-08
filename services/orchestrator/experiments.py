@@ -26,13 +26,11 @@ def _measurement_account(identities: Iterable[object]) -> bool:
     entries = _configured()
     if not entries:
         return False
-    exact = {entry for entry in entries if not entry.endswith("*")}
-    prefixes = tuple(entry[:-1] for entry in entries if entry.endswith("*"))
+    # Each entry is an account name or prefix, like ATLAS_SEARCH_TEST_PREFIXES:
+    # the authenticated identity is the account's full address.
     for identity in identities:
         value = str(identity).strip().casefold()
-        if value and (
-            value in exact or any(value.startswith(prefix) for prefix in prefixes)
-        ):
+        if value and any(value.startswith(entry) for entry in entries):
             return True
     return False
 
@@ -51,6 +49,7 @@ def _parse(header: str) -> tuple[dict[str, str], int]:
             "ATLAS_INVISIBLE_REVIEW",
             "ATLAS_LOCATION_RECHECK",
             "ATLAS_API_HARNESS",
+            "ATLAS_DEGRADED_ANSWERS",
         }:
             parsed[name] = value
         elif name:

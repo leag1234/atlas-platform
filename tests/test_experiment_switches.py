@@ -64,7 +64,7 @@ class ExperimentSwitchTests(unittest.TestCase):
         self.assertEqual(asyncio.run(scenario()), ("off", "on"))
 
     def test_applied_header_lists_only_known_overrides(self) -> None:
-        with patch.dict(os.environ, {"ATLAS_EXPERIMENT_ACCOUNTS": "measure-*"}):
+        with patch.dict(os.environ, {"ATLAS_EXPERIMENT_ACCOUNTS": "measure-"}):
             applied = experiments.bind(
                 "ATLAS_API_HARNESS=off,ATLAS_UNKNOWN=on", ("measure-one",)
             )
@@ -85,3 +85,34 @@ class ExperimentSwitchTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MeasurementAccountPrefixTests(unittest.TestCase):
+    def test_a_prefix_entry_matches_the_full_account_address(self) -> None:
+        from unittest.mock import patch
+
+        from services.orchestrator import experiments
+
+        with patch.dict(os.environ, {"ATLAS_EXPERIMENT_ACCOUNTS": "replay-fixture"}):
+            self.assertTrue(
+                experiments._measurement_account(("replay-fixture@example.test",))
+            )
+            self.assertFalse(
+                experiments._measurement_account(("someone@example.test",))
+            )
+
+    def test_degraded_answers_can_be_switched_per_request(self) -> None:
+        from unittest.mock import patch
+
+        from services.orchestrator import experiments
+        from services.orchestrator.degraded_answers import degraded_answers_enabled
+
+        with patch.dict(os.environ, {"ATLAS_EXPERIMENT_ACCOUNTS": "replay-fixture"}):
+            experiments.bind(
+                "ATLAS_DEGRADED_ANSWERS=off", ("replay-fixture@example.test",)
+            )
+            try:
+                self.assertFalse(degraded_answers_enabled())
+            finally:
+                experiments.reset()
+            self.assertTrue(degraded_answers_enabled())
