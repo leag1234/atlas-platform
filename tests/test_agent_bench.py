@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -76,29 +77,45 @@ class TaskGenerationTests(unittest.TestCase):
                     (directory / "test_hidden.py").exists()
                     or (directory / "test_hidden.js").exists()
                 )
+                self.assertFalse((directory / "reference").exists())
 
-    def test_baseline_hidden_tests_are_runnable(self) -> None:
+    def test_hidden_tests_fail_before_and_pass_after_reference_solutions(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             tasks.generate_tasks(root)
             for task in tasks.TASKS:
-                if task.task_id == "three-files-python":
-                    continue
                 directory = root / task.task_id
                 command = (
-                    ["python3", "test_hidden.py"]
+                    ["python3", "-m", "unittest", "-q", "test_hidden"]
                     if task.language == "python"
                     else ["node", "test_hidden.js"]
                 )
-                result = subprocess.run(
-                    command,
-                    cwd=directory,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    check=False,
-                )
-                self.assertEqual(result.returncode, 0, result.stdout)
+                with self.subTest(task=task.task_id, phase="before"):
+                    before = subprocess.run(
+                        command,
+                        cwd=directory,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(before.returncode, 0, before.stdout)
+
+                reference = root / "reference" / task.task_id
+                self.assertTrue(reference.is_dir())
+                for fixed in reference.iterdir():
+                    shutil.copy2(fixed, directory / fixed.name)
+
+                with self.subTest(task=task.task_id, phase="after"):
+                    after = subprocess.run(
+                        command,
+                        cwd=directory,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(after.returncode, 0, after.stdout)
 
 
 class MetricTests(unittest.TestCase):

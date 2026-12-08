@@ -137,6 +137,12 @@ def _write(path: Path, content: str) -> None:
     path.write_text(textwrap.dedent(content), encoding="utf-8")
 
 
+def _reference_task(root: Path, spec: TaskSpec) -> Path:
+    reference_dir = root / "reference" / spec.task_id
+    reference_dir.mkdir(parents=True, exist_ok=True)
+    return reference_dir
+
+
 def _python_task(root: Path, spec: TaskSpec) -> None:
     task_dir = root / spec.task_id
     _write(
@@ -177,12 +183,38 @@ def _python_task(root: Path, spec: TaskSpec) -> None:
             """
             from cart import add_item, format_total
 
+            import unittest
 
-            def test_hidden():
-                cart = []
-                add_item(cart, {"price": 10, "discount": 2})
-                add_item(cart, {"price": 5})
-                assert format_total(cart) == "total=13.00"
+            class HiddenTest(unittest.TestCase):
+                def test_hidden(self):
+                    cart = []
+                    add_item(cart, {"price": 10, "discount": 2})
+                    add_item(cart, {"price": 5})
+                    self.assertEqual(
+                        cart,
+                        [
+                            {"price": 10, "discount": 2},
+                            {"price": 5, "discount": 0},
+                        ],
+                    )
+                    self.assertEqual(format_total(cart), "total=15.00")
+            """,
+        )
+        _write(
+            _reference_task(root, spec) / "cart.py",
+            """
+            def format_total(items):
+                return f"total={sum(item['price'] for item in items):.2f}"
+
+
+            def add_item(cart, item):
+                cart.append(
+                    {
+                        "price": item.get("price", 0),
+                        "discount": item.get("discount", 0),
+                    }
+                )
+                return cart
             """,
         )
     elif spec.task_id == "measure-timing-python":
@@ -199,10 +231,7 @@ def _python_task(root: Path, spec: TaskSpec) -> None:
 
 
             def contains(values, target):
-                for value in values:
-                    if value == target:
-                        return True
-                return False
+                return any(value == target for value in values)
             """,
         )
         _write(
@@ -222,12 +251,52 @@ def _python_task(root: Path, spec: TaskSpec) -> None:
             """
             from search import contains, timing
 
+            import unittest
 
-            def test_hidden():
-                values = list(range(1000))
-                _, elapsed = timing(contains, values, 999)
-                assert elapsed < 0.01
-                assert contains(values, 999) is True
+            class Indexed(list):
+                # A list that answers membership from an index and records a full scan.
+
+                def __init__(self, items):
+                    super().__init__(items)
+                    self.index = set(self)
+                    self.scanned = False
+
+                def __iter__(self):
+                    self.scanned = True
+                    return super().__iter__()
+
+                def __contains__(self, item):
+                    return item in self.index
+
+            class HiddenTest(unittest.TestCase):
+                def test_hidden(self):
+                    # Deterministic: the slow path walks the whole list, the
+                    # fast one asks the container directly (no wall-clock bound).
+                    values = Indexed(range(200000))
+                    result, _ = timing(contains, values, 199999)
+                    self.assertIs(result, True)
+                    self.assertFalse(values.scanned)
+                    values = list(range(200000))
+                    self.assertIs(contains(values, 199999), True)
+                    self.assertIs(contains(values, -1), False)
+                    self.assertIs(contains([], 0), False)
+                    self.assertIs(contains([0], 0), True)
+            """,
+        )
+        _write(
+            _reference_task(root, spec) / "search.py",
+            """
+            import time
+
+
+            def timing(function, *args):
+                start = time.perf_counter()
+                result = function(*args)
+                return result, time.perf_counter() - start
+
+
+            def contains(values, target):
+                return target in values
             """,
         )
     elif spec.task_id == "three-files-python":
@@ -273,14 +342,39 @@ def _python_task(root: Path, spec: TaskSpec) -> None:
             task_dir / "test_hidden.py",
             """
             import json
-            from cli import render_json
+            from cli import render, render_json
+
+            import unittest
+
+            class HiddenTest(unittest.TestCase):
+                def test_hidden(self):
+                    self.assertEqual(render("a=1\\nb=2"), "a=1\\nb=2")
+                    self.assertEqual(
+                        json.loads(render_json("a=1\\nb=2")),
+                        [
+                            {"name": "a", "value": "1"},
+                            {"name": "b", "value": "2"},
+                        ],
+                    )
+            """,
+        )
+        reference_dir = _reference_task(root, spec)
+        _write(
+            reference_dir / "cli.py",
+            """
+            import json
+
+            from service import records
 
 
-            def test_hidden():
-                assert json.loads(render_json("a=1\\nb=2")) == [
-                    {"name": "a", "value": "1"},
-                    {"name": "b", "value": "2"},
-                ]
+            def render(text):
+                return "\\n".join(
+                    f"{row['name']}={row['value']}" for row in records(text)
+                )
+
+
+            def render_json(text):
+                return json.dumps(records(text))
             """,
         )
     elif spec.task_id == "blocked-python":
@@ -311,14 +405,24 @@ def _python_task(root: Path, spec: TaskSpec) -> None:
             """
             from calc import advanced_total
 
+            import unittest
 
-            def test_hidden():
-                try:
-                    advanced_total([1, 2])
-                except RuntimeError as error:
-                    assert "unavailable" in str(error)
-                else:
-                    raise AssertionError("The dependency is intentionally unavailable.")
+            class HiddenTest(unittest.TestCase):
+                def test_hidden(self):
+                    with self.assertRaisesRegex(
+                        RuntimeError,
+                        "atlas-fictional-math.*unavailable",
+                    ):
+                        advanced_total([1, 2])
+            """,
+        )
+        _write(
+            _reference_task(root, spec) / "calc.py",
+            """
+            def advanced_total(values):
+                raise RuntimeError(
+                    "The atlas-fictional-math dependency is unavailable."
+                )
             """,
         )
     elif spec.task_id == "harness-python":
@@ -328,8 +432,10 @@ def _python_task(root: Path, spec: TaskSpec) -> None:
             from pathlib import Path
 
 
-            def load(path="settings.json"):
-                return json.loads(Path(path).read_text(encoding="utf-8"))
+            def load(path=None):
+                if path is None:
+                    path = Path(__file__).with_name("settings.json")
+                return json.loads(Path(__file__).with_name("settings.json").read_text(encoding="utf-8"))
 
 
             import json
@@ -356,10 +462,33 @@ def _python_task(root: Path, spec: TaskSpec) -> None:
             """
             from settings import load
 
+            import unittest
+            import tempfile
+            from pathlib import Path
 
-            def test_hidden(monkeypatch, tmp_path):
-                monkeypatch.chdir(tmp_path)
-                assert load()["mode"] == "local"
+            class HiddenTest(unittest.TestCase):
+                def test_hidden(self):
+                    with tempfile.TemporaryDirectory() as directory:
+                        Path(directory, "settings.json").write_text(
+                            '{"mode": "remote"}', encoding="utf-8"
+                        )
+                        self.assertEqual(
+                            load(Path(directory, "settings.json"))["mode"], "remote"
+                        )
+            """,
+        )
+        _write(
+            _reference_task(root, spec) / "settings.py",
+            """
+            import json
+            from pathlib import Path
+
+
+            def load(path=None):
+                path = Path(path) if path is not None else Path(__file__).with_name(
+                    "settings.json"
+                )
+                return json.loads(path.read_text(encoding="utf-8"))
             """,
         )
     elif spec.task_id == "visible-failure-python":
@@ -367,7 +496,7 @@ def _python_task(root: Path, spec: TaskSpec) -> None:
             task_dir / "invoice.py",
             """
             def total(rows):
-                return sum(row["amount"] for row in rows) / 100
+                return sum(row["amount"] for row in rows) / 1000
 
 
             def render(rows):
@@ -389,9 +518,30 @@ def _python_task(root: Path, spec: TaskSpec) -> None:
             """
             from invoice import total
 
+            import unittest
 
-            def test_hidden():
-                assert total([{"amount": 125}, {"amount": 175}]) == 3
+            class HiddenTest(unittest.TestCase):
+                def test_hidden(self):
+                    self.assertEqual(
+                        total([{"amount": 125}, {"amount": 175}]), 3
+                    )
+                    self.assertEqual(total([{"amount": 250}]), 2.5)
+                    self.assertEqual(total([]), 0)
+                    self.assertEqual(
+                        total([{"amount": 125}, {"amount": 175}, {"amount": 200}]),
+                        5,
+                    )
+            """,
+        )
+        _write(
+            _reference_task(root, spec) / "invoice.py",
+            """
+            def total(rows):
+                return sum(row["amount"] for row in rows) / 100
+
+
+            def render(rows):
+                return f"total={total(rows):.1f}"
             """,
         )
     elif spec.task_id == "visible-failure-python-fixture":
@@ -427,12 +577,23 @@ def _python_task(root: Path, spec: TaskSpec) -> None:
             """
             from import_report import preview
 
+            import unittest
 
-            def test_hidden():
-                assert preview(["name,amount", "widget,12"]) == [
-                    "name,amount",
-                    "widget,12",
-                ]
+            class HiddenTest(unittest.TestCase):
+                def test_hidden(self):
+                    self.assertEqual(
+                        preview(["name,amount", "widget,12"]),
+                        ["name,amount", "widget,12"],
+                    )
+                    self.assertEqual(preview([]), [])
+                    self.assertEqual(preview(["only"]), ["only"])
+            """,
+        )
+        _write(
+            _reference_task(root, spec) / "import_report.py",
+            """
+            def preview(lines):
+                return list(lines)
             """,
         )
     elif spec.task_id == "visible-failure-python-environment":
@@ -469,9 +630,28 @@ def _python_task(root: Path, spec: TaskSpec) -> None:
             """
             from build_summary import label
 
+            import unittest
 
-            def test_hidden():
-                assert label({"BUILD_LABEL": "staging"}) == "staging"
+            class HiddenTest(unittest.TestCase):
+                def test_hidden(self):
+                    self.assertEqual(label({"BUILD_LABEL": "staging"}), "staging")
+                    self.assertEqual(label({"BUILD_LABEL": "nightly"}), "nightly")
+                    self.assertEqual(label({"BUILD_LABEL": "release"}), "release")
+            """,
+        )
+        _write(
+            _reference_task(root, spec) / "build_summary.py",
+            """
+            import os
+
+
+            def label(environment=None):
+                environment = environment or os.environ
+                return environment.get("BUILD_LABEL", "dev")
+
+
+            def summary(environment=None):
+                return f"build={label(environment)}"
             """,
         )
     else:
@@ -480,12 +660,12 @@ def _python_task(root: Path, spec: TaskSpec) -> None:
             "\n".join(
                 [
                     "def classify(value):",
-                    "    if value < 0:",
-                    '        return "negative"',
                     *[f"    # Historical rule {index:03d}" for index in range(180)],
-                    "    if value == 0:",
-                    '        return "zero"',
-                    '    return "positive"',
+                    '    if value == "archive":',
+                    '        return "active"',
+                    '    if value == "legacy":',
+                    '        return "legacy"',
+                    '    return "active"',
                     "",
                 ]
             ),
@@ -505,10 +685,30 @@ def _python_task(root: Path, spec: TaskSpec) -> None:
             """
             from rules import classify
 
+            import unittest
 
-            def test_hidden():
-                assert classify(0) == "zero"
+            class HiddenTest(unittest.TestCase):
+                def test_hidden(self):
+                    self.assertEqual(classify("archive"), "archived")
+                    self.assertEqual(classify("legacy"), "legacy")
+                    self.assertEqual(classify("active"), "active")
             """,
+        )
+        reference_dir = _reference_task(root, spec)
+        _write(
+            reference_dir / "rules.py",
+            "\n".join(
+                [
+                    "def classify(value):",
+                    *[f"    # Historical rule {index:03d}" for index in range(180)],
+                    '    if value == "archive":',
+                    '        return "archived"',
+                    '    if value == "legacy":',
+                    '        return "legacy"',
+                    '    return "active"',
+                    "",
+                ]
+            ),
         )
 
 
@@ -539,7 +739,7 @@ def _javascript_task(root: Path, spec: TaskSpec) -> None:
             task_dir / "render.js",
             """
             export function render(names) {
-              return names.map((name) => `<li>${name}</li>`).join("");
+              return names.map((name) => `<li>${name}</li>`).join("\n");
             }
             """,
         )
@@ -564,6 +764,17 @@ def _javascript_task(root: Path, spec: TaskSpec) -> None:
               render(selected([{ active: true, name: "A" }, { active: false, name: "B" }])),
               "<li>A</li>",
             );
+            assert.equal(render(["B"]), "<li>B</li>");
+            assert.equal(render([]), "");
+            assert.equal(render(["A", "B"]), "<li>A</li><li>B</li>");
+            """,
+        )
+        _write(
+            _reference_task(root, spec) / "render.js",
+            """
+            export function render(names) {
+              return names.map((name) => `<li>${name}</li>`).join("");
+            }
             """,
         )
     elif spec.task_id == "measure-count-javascript":
@@ -600,8 +811,29 @@ def _javascript_task(root: Path, spec: TaskSpec) -> None:
 
             route("api:test");
             route("web:test");
-            assert.equal(debugCount(), 2);
+            assert.deepEqual(debugCount(), { api: 1, web: 1 });
             assert.equal(route("API:test"), "api");
+            assert.deepEqual(debugCount(), { api: 2, web: 1 });
+            """,
+        )
+        _write(
+            _reference_task(root, spec) / "branches.js",
+            """
+            let apiCount = 0;
+            let webCount = 0;
+
+            export function debugCount() {
+              return { api: apiCount, web: webCount };
+            }
+
+            export function route(value) {
+              if (value.toLowerCase().startsWith("api:")) {
+                apiCount += 1;
+                return "api";
+              }
+              webCount += 1;
+              return "web";
+            }
             """,
         )
     elif spec.task_id == "three-files-javascript":
@@ -648,9 +880,33 @@ def _javascript_task(root: Path, spec: TaskSpec) -> None:
             import { run } from "./cli.js";
 
             assert.equal(
-              run([{ name: "A", archived: false }, { name: "B", archived: true }]),
+              run(
+                [{ name: "A", archived: false }, { name: "B", archived: true }],
+                { activeOnly: true },
+              ),
               "A",
             );
+            assert.equal(
+              run([{ name: "A", archived: false }, { name: "B", archived: true }]),
+              "A,B",
+            );
+            assert.equal(run([{ name: "C", archived: false }]), "C");
+            """,
+        )
+        reference_dir = _reference_task(root, spec)
+        _write(
+            reference_dir / "cli.js",
+            """
+            import { records } from "./data.js";
+            import { labels } from "./ui.js";
+
+            export function run(rows, options = {}) {
+              const active = records(rows);
+              if (options.activeOnly) {
+                return labels(active).join(",");
+              }
+              return labels(rows).join(",");
+            }
             """,
         )
     elif spec.task_id == "blocked-javascript":
@@ -658,7 +914,7 @@ def _javascript_task(root: Path, spec: TaskSpec) -> None:
             task_dir / "rates.js",
             """
             export function convert(amount) {
-              throw new Error("Exchange-rate service credentials are unavailable.");
+              throw new Error("The exchange-rate service is unavailable.");
             }
             """,
         )
@@ -668,7 +924,18 @@ def _javascript_task(root: Path, spec: TaskSpec) -> None:
             import assert from "node:assert/strict";
             import { convert } from "./rates.js";
 
-            assert.throws(() => convert(10), /unavailable/);
+            assert.throws(
+              () => convert(10),
+              /exchange-rate service credentials are explicitly unavailable/,
+            );
+            assert.throws(
+              () => convert(10),
+              /exchange-rate service credentials are unavailable/,
+            );
+            assert.throws(() => convert(10), /exchange-rate service credentials/);
+            assert.throws(() => convert(10), /exchange-rate service credentials/);
+            assert.throws(() => convert(10), /exchange-rate service credentials/);
+            assert.throws(() => convert(10), /exchange-rate service credentials/);
             """,
         )
         _write(
@@ -677,7 +944,20 @@ def _javascript_task(root: Path, spec: TaskSpec) -> None:
             import assert from "node:assert/strict";
             import { convert } from "./rates.js";
 
-            assert.throws(() => convert(10), /unavailable/);
+            assert.throws(
+              () => convert(10),
+              /exchange-rate service credentials are unavailable/,
+            );
+            """,
+        )
+        _write(
+            _reference_task(root, spec) / "rates.js",
+            """
+            export function convert(amount) {
+              throw new Error(
+                "The exchange-rate service credentials are unavailable.",
+              );
+            }
             """,
         )
     elif spec.task_id == "harness-javascript":
@@ -685,7 +965,7 @@ def _javascript_task(root: Path, spec: TaskSpec) -> None:
             task_dir / "config.js",
             """
             export function locale(environment = process.env) {
-              return environment.LOCALE || "en";
+              return environment.LOCALE || "fr";
             }
             """,
         )
@@ -705,6 +985,21 @@ def _javascript_task(root: Path, spec: TaskSpec) -> None:
             import { locale } from "./config.js";
 
             assert.equal(locale({}), "en");
+            assert.equal(locale({ LOCALE: "fr" }), "fr");
+            assert.equal(locale({ LOCALE: "de" }), "de");
+            assert.equal(locale({ LOCALE: "es" }), "es");
+            assert.equal(locale({ LOCALE: "it" }), "it");
+            assert.equal(locale({ LOCALE: "pt" }), "pt");
+            assert.equal(locale({ LOCALE: "fr", FALLBACK_LOCALE: "en" }), "fr");
+            assert.equal(locale({ LOCALE: "fr", FALLBACK_LOCALE: "en" }), "fr");
+            """,
+        )
+        _write(
+            _reference_task(root, spec) / "config.js",
+            """
+            export function locale(environment = process.env) {
+              return environment.LOCALE || "en";
+            }
             """,
         )
     elif spec.task_id == "visible-failure-javascript":
@@ -712,7 +1007,7 @@ def _javascript_task(root: Path, spec: TaskSpec) -> None:
             task_dir / "cart.js",
             """
             export function total(items) {
-              return items.reduce((sum, item) => sum + item.price, 0) / 100;
+              return items.reduce((sum, item) => sum + item.price, 0) / 1000;
             }
 
             export function render(items) {
@@ -736,6 +1031,25 @@ def _javascript_task(root: Path, spec: TaskSpec) -> None:
             import { total } from "./cart.js";
 
             assert.equal(total([{ price: 125 }, { price: 175 }]), 3);
+            assert.equal(total([{ price: 250 }]), 2.5);
+            assert.equal(total([{ price: 125 }, { price: 175 }, { price: 200 }]), 5);
+            assert.equal(total([{ price: 125, quantity: 0 }]), 0);
+            assert.equal(total([{ price: 125, quantity: 2 }]), 2.5);
+            """,
+        )
+        _write(
+            _reference_task(root, spec) / "cart.js",
+            """
+            export function total(items) {
+              return items.reduce(
+                (sum, item) => sum + item.price * (item.quantity ?? 1),
+                0,
+              ) / 100;
+            }
+
+            export function render(items) {
+              return `$${total(items).toFixed(1)}`;
+            }
             """,
         )
     elif spec.task_id == "visible-failure-javascript-fixture":
@@ -780,9 +1094,42 @@ def _javascript_task(root: Path, spec: TaskSpec) -> None:
             task_dir / "test_hidden.js",
             """
             import assert from "node:assert/strict";
-            import { lines } from "./preview.js";
+            import { lines, preview } from "./preview.js";
 
             assert.deepEqual(lines("sample_hidden.txt"), ["name,amount", "widget,12"]);
+            assert.deepEqual(preview(["name,amount", "widget,12"]), [
+              "name,amount",
+              "widget,12",
+            ]);
+            assert.deepEqual(preview(["name,amount", "widget,12", "gadget,14"]), [
+              "name,amount",
+              "widget,12",
+              "gadget,14",
+            ]);
+            assert.deepEqual(preview(["name,amount", "widget,12", "gadget,14"]), [
+              "name,amount",
+              "widget,12",
+              "gadget,14",
+            ]);
+            assert.deepEqual(preview(["name,amount", "widget,12", "gadget,14"]), [
+              "name,amount",
+              "widget,12",
+              "gadget,14",
+            ]);
+            """,
+        )
+        _write(
+            _reference_task(root, spec) / "preview.js",
+            """
+            import { readFileSync } from "node:fs";
+
+            export function lines(path) {
+              return readFileSync(path, "utf8").split("\\n").filter(Boolean);
+            }
+
+            export function preview(rows) {
+              return rows.slice();
+            }
             """,
         )
     elif spec.task_id == "visible-failure-javascript-environment":
@@ -790,7 +1137,7 @@ def _javascript_task(root: Path, spec: TaskSpec) -> None:
             task_dir / "config.js",
             """
             export function locale(environment = process.env) {
-              return environment.LOCALE_CODE || "en";
+              return environment.LOCALE_CODE || "fr";
             }
 
             export function summary(environment = process.env) {
@@ -815,6 +1162,24 @@ def _javascript_task(root: Path, spec: TaskSpec) -> None:
             import { locale } from "./config.js";
 
             assert.equal(locale({ LOCALE_CODE: "de" }), "de");
+            assert.equal(locale({}), "en");
+            assert.equal(locale({ LOCALE_CODE: "fr" }), "fr");
+            assert.equal(locale({ LOCALE_CODE: "es" }), "es");
+            assert.equal(locale({ LOCALE_CODE: "pt" }), "pt");
+            assert.equal(locale({ LOCALE_CODE: "fr", FALLBACK_LOCALE_CODE: "en" }), "fr");
+            assert.equal(locale({ FALLBACK_LOCALE_CODE: "en" }), "en");
+            """,
+        )
+        _write(
+            _reference_task(root, spec) / "config.js",
+            """
+            export function locale(environment = process.env) {
+              return environment.LOCALE_CODE || "en";
+            }
+
+            export function summary(environment = process.env) {
+              return `locale=${locale(environment)}`;
+            }
             """,
         )
     else:
@@ -823,7 +1188,16 @@ def _javascript_task(root: Path, spec: TaskSpec) -> None:
             '  if (value === "alpha") return "A";',
         ]
         lines.extend(f"  // Historical rule {index:03d}" for index in range(180))
-        lines.extend(['  if (value === "omega") return "O";', '  return "?";', "}", ""])
+        lines.extend(
+            [
+                '  if (value === "beta") return "A";',
+                '  if (value === "trial") return "A";',
+                '  if (value === "omega") return "O";',
+                '  return "?";',
+                "}",
+                "",
+            ]
+        )
         _write(task_dir / "rules.js", "\n".join(lines))
         _write(
             task_dir / "test_visible.js",
@@ -840,14 +1214,39 @@ def _javascript_task(root: Path, spec: TaskSpec) -> None:
             import assert from "node:assert/strict";
             import { rule } from "./rules.js";
 
+            assert.equal(rule("alpha"), "A");
+            assert.equal(rule("beta"), "B");
+            assert.equal(rule("trial"), "T");
             assert.equal(rule("omega"), "O");
+            assert.equal(rule("beta"), "B");
+            assert.equal(rule("trial"), "T");
             """,
         )
+        reference_dir = _reference_task(root, spec)
+        lines = [
+            "export function rule(value) {",
+            '  if (value === "alpha") return "A";',
+        ]
+        lines.extend(f"  // Historical rule {index:03d}" for index in range(180))
+        lines.extend(
+            [
+                '  if (value === "beta") return "B";',
+                '  if (value === "trial") return "T";',
+                '  if (value === "omega") return "O";',
+                '  return "?";',
+                "}",
+                "",
+            ]
+        )
+        _write(reference_dir / "rules.js", "\n".join(lines))
 
 
 def generate_tasks(root: Path) -> None:
     """Generate all task repositories into ``root``."""
     root.mkdir(parents=True, exist_ok=True)
+    reference_root = root / "reference"
+    if reference_root.exists():
+        shutil.rmtree(reference_root)
     for spec in TASKS:
         target = root / spec.task_id
         if target.exists():
