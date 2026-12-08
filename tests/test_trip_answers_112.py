@@ -7,7 +7,9 @@ another provider; citations were left doubled or with a stray separator; a
 note listed a locution as an unverified stop.
 """
 
+import os
 import unittest
+from unittest.mock import patch
 
 from services.orchestrator import redirects, travel_claims
 from services.orchestrator.grounding import WORDING, Grounding, designators
@@ -98,6 +100,10 @@ class DisputedLineTests(unittest.TestCase):
     )
 
     def test_a_line_more_sites_contradict_is_left_out(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.a_line_more_sites_contradict_is_left_out()
+
+    def a_line_more_sites_contradict_is_left_out(self) -> None:
         checked = sydney_like_turn().check(self.answer, "en")
         self.assertNotIn("T2", checked.split("\n\n")[0])
         self.assertIn("Tap on and off with a card.", checked)
@@ -183,6 +189,10 @@ class CitationTests(unittest.TestCase):
 
 class NoteTests(unittest.TestCase):
     def test_a_locution_is_no_stop_and_notes_quote_claims(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.a_locution_is_no_stop_and_notes_quote_claims()
+
+    def a_locution_is_no_stop_and_notes_quote_claims(self) -> None:
         turn = travel_claims.Turn(
             asked=["Paris Bercy pour onze heures"], place="Lorvenne"
         )

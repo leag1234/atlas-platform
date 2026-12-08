@@ -30,6 +30,9 @@ from dataclasses import dataclass, field
 import re
 import unicodedata
 
+from services.orchestrator.invisible_review import enabled as invisible_review
+from services.orchestrator.invisible_review import record as record_invisible
+
 # Tools whose result is a computation by code.
 COMPUTATION_TOOLS = frozenset(
     {
@@ -243,6 +246,13 @@ NOTES: dict[str, tuple[str, str]] = {
 def note(verdict: Verdict, language: str) -> str:
     """The closing note for unbacked claims ("" when there is none)."""
     computation, check = NOTES.get(language, NOTES["en"])
+    if invisible_review():
+        record_invisible(
+            "computation_claims",
+            len(verdict.computation) + len(verdict.check),
+            "unchanged",
+        )
+        return ""
     parts = []
     if verdict.computation:
         parts.append(computation)

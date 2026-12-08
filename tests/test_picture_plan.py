@@ -20,6 +20,7 @@ from typing import Any
 import unittest
 from unittest import mock
 from unittest.mock import AsyncMock
+from unittest.mock import patch
 
 from packages.doc_render.layout import font, wrap
 from packages.doc_render.schema import Content
@@ -154,6 +155,11 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PlanFallbackTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     """Staging -91: the plan timed out at 45 s on the slow turn profile, the
     turn went on without pictures and nothing said so."""
 

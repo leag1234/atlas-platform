@@ -576,19 +576,20 @@ class DrumMachineScenario(Conversation):
         self.assertNotIn("Pas encore conforme", item.reponse)
 
     async def test_an_unrepaired_drop_is_said_by_name(self) -> None:
-        await self.build_four_turns()
-        dropped = answer(drum_machine(tempo=False, colours=("#f4efe6", "#2a6f97")))
-        item, model = await self.app_turn("change les couleurs", [dropped] * 3)
-        # One generation and at most two repairs for the unmet requirement.
-        self.assertEqual(len(model.calls), 3)
-        self.assertEqual(item.artifacts[0]["version"], 4)
-        self.assertIn(
-            "Pas encore conforme à votre demande dans cette version : « Contrôle du tempo ».",
-            item.reponse,
-        )
-        ledger = self.ledger(item)
-        self.assertEqual(ledger.find("R3").last, "failed")  # type: ignore[union-attr]
-        self.assertEqual(ledger.find("R3").status, "active")  # type: ignore[union-attr]
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            await self.build_four_turns()
+            dropped = answer(drum_machine(tempo=False, colours=("#f4efe6", "#2a6f97")))
+            item, model = await self.app_turn("change les couleurs", [dropped] * 3)
+            # One generation and at most two repairs for the unmet requirement.
+            self.assertEqual(len(model.calls), 3)
+            self.assertEqual(item.artifacts[0]["version"], 4)
+            self.assertIn(
+                "Pas encore conforme à votre demande dans cette version : « Contrôle du tempo ».",
+                item.reponse,
+            )
+            ledger = self.ledger(item)
+            self.assertEqual(ledger.find("R3").last, "failed")  # type: ignore[union-attr]
+            self.assertEqual(ledger.find("R3").status, "active")  # type: ignore[union-attr]
 
     async def test_a_removed_feature_is_marked_removed_not_failed(self) -> None:
         await self.build_four_turns()
@@ -641,19 +642,22 @@ class LaterStateScenario(Conversation):
     async def test_a_replay_button_never_reached_is_unchecked_not_failed(
         self,
     ) -> None:
-        self.calls.silent = True
-        item, model = await self.quiz_turn(colour_quiz("never"))
-        # Nothing to repair: an unseen requirement is not a failure.
-        self.assertEqual(len(model.calls), 1)
-        ledger = self.ledger(item)
-        self.assertEqual([r.last for r in ledger.active()], ["passed", "unchecked"])
-        self.assertNotIn("Pas encore conforme", item.reponse)
-        self.assertIn(f"Non vérifié automatiquement : « {REPLAY} ».", item.reponse)
-        # One judge call (tried on both profiles, no verdict) read the file
-        # with what the browser saw.
-        self.assertEqual(self.calls.kinds(), ["extract", "judge", "judge"])
-        asked = json.loads(self.calls.payloads[1]["messages"][1]["content"])
-        self.assertIn("hidden when the app opens", asked["requirements"][0]["browser"])
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.calls.silent = True
+            item, model = await self.quiz_turn(colour_quiz("never"))
+            # Nothing to repair: an unseen requirement is not a failure.
+            self.assertEqual(len(model.calls), 1)
+            ledger = self.ledger(item)
+            self.assertEqual([r.last for r in ledger.active()], ["passed", "unchecked"])
+            self.assertNotIn("Pas encore conforme", item.reponse)
+            self.assertIn(f"Non vérifié automatiquement : « {REPLAY} ».", item.reponse)
+            # One judge call (tried on both profiles, no verdict) read the file
+            # with what the browser saw.
+            self.assertEqual(self.calls.kinds(), ["extract", "judge", "judge"])
+            asked = json.loads(self.calls.payloads[1]["messages"][1]["content"])
+            self.assertIn(
+                "hidden when the app opens", asked["requirements"][0]["browser"]
+            )
 
     async def test_the_judge_settles_a_replay_button_never_reached(self) -> None:
         self.calls.judge = {"R2": True}
@@ -664,31 +668,34 @@ class LaterStateScenario(Conversation):
         self.assertNotIn("Non vérifié", item.reponse)
 
     async def test_a_missing_replay_button_is_reported(self) -> None:
-        item, model = await self.quiz_turn(*[colour_quiz("none")] * 3)
-        # One generation and two repairs: the absence is positive evidence.
-        self.assertEqual(len(model.calls), 3)
-        self.assertIn("no button", str(model.calls[1][-1]["content"]))
-        self.assertEqual(self.ledger(item).find("R2").last, "failed")  # type: ignore[union-attr]
-        self.assertIn(UNMET.format(REPLAY), item.reponse)
-        self.assertEqual(self.calls.kinds(), ["extract"])
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            item, model = await self.quiz_turn(*[colour_quiz("none")] * 3)
+            # One generation and two repairs: the absence is positive evidence.
+            self.assertEqual(len(model.calls), 3)
+            self.assertIn("no button", str(model.calls[1][-1]["content"]))
+            self.assertEqual(self.ledger(item).find("R2").last, "failed")  # type: ignore[union-attr]
+            self.assertIn(UNMET.format(REPLAY), item.reponse)
+            self.assertEqual(self.calls.kinds(), ["extract"])
 
     async def test_a_replay_button_removed_in_a_later_version_is_reported(
         self,
     ) -> None:
-        item, _ = await self.quiz_turn(colour_quiz("end"))
-        self.assertEqual(self.ledger(item).find("R2").last, "passed")  # type: ignore[union-attr]
-        item, _ = await self.app_turn(
-            "ajoute une question sur le gris",
-            [
-                answer(
-                    colour_quiz("none", questions=4), "Le quiz a une question de plus."
-                )
-            ]
-            * 4,
-        )
-        self.assertEqual(item.artifacts[0]["version"], 2)
-        self.assertEqual(self.ledger(item).find("R2").last, "failed")  # type: ignore[union-attr]
-        self.assertIn(UNMET.format(REPLAY), item.reponse)
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            item, _ = await self.quiz_turn(colour_quiz("end"))
+            self.assertEqual(self.ledger(item).find("R2").last, "passed")  # type: ignore[union-attr]
+            item, _ = await self.app_turn(
+                "ajoute une question sur le gris",
+                [
+                    answer(
+                        colour_quiz("none", questions=4),
+                        "Le quiz a une question de plus.",
+                    )
+                ]
+                * 4,
+            )
+            self.assertEqual(item.artifacts[0]["version"], 2)
+            self.assertEqual(self.ledger(item).find("R2").last, "failed")  # type: ignore[union-attr]
+            self.assertIn(UNMET.format(REPLAY), item.reponse)
 
 
 class LaterStateRules(unittest.IsolatedAsyncioTestCase):
@@ -732,31 +739,32 @@ class LaterStateRules(unittest.IsolatedAsyncioTestCase):
     async def test_an_unseen_requirement_goes_to_the_judge_with_the_measure(
         self,
     ) -> None:
-        calls = ScriptedCalls()
-        calls.silent = True
-        turn = expectations.TurnLedger(
-            "app:x", self.ledger(), "atlas-test", "fr", complete=calls
-        )
-        results = await turn.check_app(
-            colour_quiz("never"),
-            {
-                "R1": {"found": True, "visible": True, "met": ["present"]},
-                "R2": {"found": True, "visible": False, "explored": True},
-            },
-            [],
-            30,
-        )
-        self.assertEqual([r.passed for r in results], [True, None])
-        self.assertIn("hidden when the app opens", results[1].how)
-        self.assertEqual(expectations.failed(results), [])
-        self.assertEqual(
-            expectations.status_label("fr", results),
-            "1/2 exigences respectées, 1 non vérifiée",
-        )
-        self.assertEqual(
-            expectations.note("fr", turn.ledger, results),
-            f"Non vérifié automatiquement : « {REPLAY} ».",
-        )
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            calls = ScriptedCalls()
+            calls.silent = True
+            turn = expectations.TurnLedger(
+                "app:x", self.ledger(), "atlas-test", "fr", complete=calls
+            )
+            results = await turn.check_app(
+                colour_quiz("never"),
+                {
+                    "R1": {"found": True, "visible": True, "met": ["present"]},
+                    "R2": {"found": True, "visible": False, "explored": True},
+                },
+                [],
+                30,
+            )
+            self.assertEqual([r.passed for r in results], [True, None])
+            self.assertIn("hidden when the app opens", results[1].how)
+            self.assertEqual(expectations.failed(results), [])
+            self.assertEqual(
+                expectations.status_label("fr", results),
+                "1/2 exigences respectées, 1 non vérifiée",
+            )
+            self.assertEqual(
+                expectations.note("fr", turn.ledger, results),
+                f"Non vérifié automatiquement : « {REPLAY} ».",
+            )
 
     def test_status_counts_unchecked_in_every_language(self) -> None:
         results = [
@@ -790,16 +798,17 @@ class LedgerWithoutBrowser(Conversation):
         )
 
     async def test_executable_checks_fall_back_to_one_judge_call(self) -> None:
-        self.calls.judge = {"R2": False}
-        item, model = await self.app_turn(
-            "crée une boîte à rythmes de 16 pas, 4 instruments, avec un bouton lecture",
-            [answer(drum_machine())] * 3,
-        )
-        self.assertEqual(len(model.calls), 3)
-        self.assertEqual(self.calls.kinds(), ["extract", "judge", "judge", "judge"])
-        self.assertIn("« Bouton lecture qui joue le rythme »", item.reponse)
-        # The judge's cost is the turn's cost.
-        self.assertAlmostEqual(item.cout_eur, 0.03 + 0.001 + 3 * 0.002)
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.calls.judge = {"R2": False}
+            item, model = await self.app_turn(
+                "crée une boîte à rythmes de 16 pas, 4 instruments, avec un bouton lecture",
+                [answer(drum_machine())] * 3,
+            )
+            self.assertEqual(len(model.calls), 3)
+            self.assertEqual(self.calls.kinds(), ["extract", "judge", "judge", "judge"])
+            self.assertIn("« Bouton lecture qui joue le rythme »", item.reponse)
+            # The judge's cost is the turn's cost.
+            self.assertAlmostEqual(item.cout_eur, 0.03 + 0.001 + 3 * 0.002)
 
     async def test_failed_check_calls_are_exposed_in_the_turn_record(self) -> None:
         self.calls.silent = True
@@ -947,24 +956,30 @@ class LedgerRules(unittest.TestCase):
             self.assertEqual(loaded[0].to_json(), ledger.to_json())
 
     def test_notes_and_status_in_three_languages(self) -> None:
-        ledger = Ledger("app")
-        ledger.apply(
-            {"new": [{"statement": "Tempo control"}, {"statement": "Pattern save"}]},
-            1,
-            ["x"],
-        )
-        results = [
-            expectations.Result("R1", False, "missing"),
-            expectations.Result("R2", True),
-        ]
-        self.assertEqual(
-            expectations.note("en", ledger, results),
-            "Not working yet in this version, against what you asked: “Tempo control”.",
-        )
-        self.assertIn("„Tempo control“", expectations.note("de", ledger, results))
-        self.assertEqual(
-            expectations.status_label("fr", results), "1/2 exigences respectées"
-        )
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            ledger = Ledger("app")
+            ledger.apply(
+                {
+                    "new": [
+                        {"statement": "Tempo control"},
+                        {"statement": "Pattern save"},
+                    ]
+                },
+                1,
+                ["x"],
+            )
+            results = [
+                expectations.Result("R1", False, "missing"),
+                expectations.Result("R2", True),
+            ]
+            self.assertEqual(
+                expectations.note("en", ledger, results),
+                "Not working yet in this version, against what you asked: “Tempo control”.",
+            )
+            self.assertIn("„Tempo control“", expectations.note("de", ledger, results))
+            self.assertEqual(
+                expectations.status_label("fr", results), "1/2 exigences respectées"
+            )
 
 
 def _content(title: str, sections: list[dict[str, Any]]) -> Content:

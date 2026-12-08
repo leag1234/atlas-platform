@@ -4,6 +4,9 @@ import re
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
+from services.orchestrator.invisible_review import enabled as invisible_review
+from services.orchestrator.invisible_review import record as record_invisible
+
 from packages import linear_scan
 from services.orchestrator.source_truth import urls
 
@@ -65,7 +68,8 @@ def verified_prices(
         "es": ("precio no verificado", "precio en el momento de la lectura"),
         "it": ("prezzo non verificato", "prezzo al momento della lettura"),
     }
-    missing, timestamp = labels.get(language, labels["en"])
+    missing_label, timestamp = labels.get(language, labels["en"])
+    counts = {"missing": 0}
     lines = []
     for line in text.splitlines():
         # Requiring the link in the same bullet/table row avoids transferring a
@@ -83,7 +87,8 @@ def verified_prices(
         def replace(match: re.Match[str]) -> str:
             value = amount(match)
             if value is None or value not in sources:
-                return missing
+                counts["missing"] += 1
+                return "" if invisible_review() else missing_label
             url, kind = sources[value]
             qualifier = "" if timestamp in line else " (" + timestamp + ")"
             return (
@@ -97,4 +102,7 @@ def verified_prices(
             )
 
         lines.append(MONEYS.sub(replace, line))
+    if invisible_review():
+        record_invisible("shopping_prices", counts["missing"], "removed")
+        return "\n".join(lines)
     return "\n".join(lines)

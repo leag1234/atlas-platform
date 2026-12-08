@@ -23,6 +23,9 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(required_research("Compute 2 + 2", "en"), ())
 
     def test_only_exact_retrieved_urls_survive(self) -> None:
+        self.only_exact_retrieved_urls_survive()
+
+    def only_exact_retrieved_urls_survive(self) -> None:
         text = "[Known](https://example.org/page) [Invented](https://example.org/page-fake)"
         result = without_unretrieved(text, {"https://example.org/page"})
         self.assertIn("https://example.org/page)", result)

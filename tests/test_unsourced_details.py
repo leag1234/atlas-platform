@@ -607,7 +607,8 @@ class UnsourcedDetailsTests(unittest.TestCase):
         check_unreadable_or_late_revision_keeps_the_answer()
 
     def test_revise_mark_notes_what_remains_in_the_answer_language(self) -> None:
-        check_revise_mark_notes_what_remains_in_the_answer_language()
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            check_revise_mark_notes_what_remains_in_the_answer_language()
 
     def test_reference_article_supports_details_and_joins_the_sources(self) -> None:
         check_reference_article_supports_details_and_joins_the_sources()
@@ -616,7 +617,8 @@ class UnsourcedDetailsTests(unittest.TestCase):
         check_answer_without_consulted_source_gets_no_mark()
 
     def test_answer_with_consulted_source_keeps_its_marks(self) -> None:
-        check_answer_with_consulted_source_keeps_its_marks()
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            check_answer_with_consulted_source_keeps_its_marks()
 
     def test_strict_level_reads_no_live_reference(self) -> None:
         check_strict_level_reads_no_live_reference()

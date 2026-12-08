@@ -12,6 +12,8 @@ German, written the way the model wrote them.
 """
 
 import unittest
+import os
+from unittest.mock import patch
 
 from services.orchestrator import journey, route_facts, travel_claims, unsourced_details
 
@@ -50,6 +52,10 @@ def body_and_note(checked: str) -> tuple[str, str]:
 
 class OwnerDefectTests(unittest.TestCase):
     def test_transfer_at_a_stop_the_second_line_does_not_serve(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.transfer_at_a_stop_the_second_line_does_not_serve()
+
+    def transfer_at_a_stop_the_second_line_does_not_serve(self) -> None:
         answer = (
             "Depuis la station Gratte-Ciel (métro ligne A, direction Perrache), "
             "descendez jusqu'à Bellecour, puis prenez la ligne B direction Gare "
@@ -73,6 +79,10 @@ class OwnerDefectTests(unittest.TestCase):
         self.assertEqual(turn.check(right, "fr"), right)
 
     def test_a_train_to_the_city_does_not_stop_at_the_airport(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.a_train_to_the_city_does_not_stop_at_the_airport()
+
+    def a_train_to_the_city_does_not_stop_at_the_airport(self) -> None:
         answer = (
             "Prenez un train direct Lyon Part-Dieu 6 h 38 → Genève 8 h 43. Il vous "
             "dépose directement à la gare Genève Aéroport, située sous le terminal."
@@ -95,6 +105,10 @@ class OwnerDefectTests(unittest.TestCase):
         self.assertEqual(sourced.check(answer, "fr"), answer)
 
     def test_plan_keeps_no_text_about_removed_legs(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.plan_keeps_no_text_about_removed_legs()
+
+    def plan_keeps_no_text_about_removed_legs(self) -> None:
         answer = (
             "The plan, in three legs:\n\n"
             "1. Walk from your position to Marienplatz station (about 6 min).\n"
@@ -118,6 +132,10 @@ class OwnerDefectTests(unittest.TestCase):
         self.assertIn("operator’s journey planner", note)
 
     def test_sourced_legs_stay_in_german(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.sourced_legs_stay_in_german()
+
+    def sourced_legs_stay_in_german(self) -> None:
         answer = (
             "Nehmen Sie am Marienplatz die S8 Richtung Flughafen München. "
             "Steigen Sie am Ostbahnhof in die U5 um. Gute Reise!"
@@ -140,6 +158,10 @@ class OwnerDefectTests(unittest.TestCase):
         self.assertIn("Fahrplanauskunft", note)
 
     def test_a_range_is_read_whole_wherever_a_value_appears(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.a_range_is_read_whole_wherever_a_value_appears()
+
+    def a_range_is_read_whole_wherever_a_value_appears(self) -> None:
         # Staging -98: "20–25 min" was kept in one answer, removed in another:
         # only its upper bound was read, and a source gave "25 min" for
         # another trip.
@@ -156,6 +178,10 @@ class OwnerDefectTests(unittest.TestCase):
         self.assertEqual(sourced.check(answer, "fr"), answer)
 
     def test_a_parenthesis_alone_goes_when_the_sentence_holds(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.a_parenthesis_alone_goes_when_the_sentence_holds()
+
+    def a_parenthesis_alone_goes_when_the_sentence_holds(self) -> None:
         answer = "Allez à Charpennes (ligne B direction Gare d'Oullins), puis marchez."
         turn = turn_with(LINE_A)
         body, _ = body_and_note(turn.check(answer, "fr"))
@@ -164,6 +190,10 @@ class OwnerDefectTests(unittest.TestCase):
 
 class RouteTableTests(unittest.TestCase):
     def test_rows_without_a_source_go_and_sourced_rows_stay(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.rows_without_a_source_go_and_sourced_rows_stay()
+
+    def rows_without_a_source_go_and_sourced_rows_stay(self) -> None:
         answer = (
             "| Line | From → to | Departure |\n|---|---|---|\n"
             "| S8 | Marienplatz → Flughafen München | 07:12 |\n"
@@ -201,6 +231,11 @@ class RouteTableTests(unittest.TestCase):
 
 
 class AnchorTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     def test_lines_in_several_forms_and_languages(self) -> None:
         sources = route_facts.Sources(
             ["Métro M14 jusqu'à Gare de Lyon", "Le RER B dessert Massy", "U-Bahn U3"],

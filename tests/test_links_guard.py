@@ -1,6 +1,7 @@
-"""Owner defect 2026-10-25: empty shop bullets after a piano follow-up."""
+"""Empty shop bullets after a piano follow-up."""
 
 import json
+import os
 import unittest
 from decimal import Decimal
 from unittest.mock import AsyncMock, Mock, patch
@@ -31,25 +32,27 @@ class LinksGuardTests(unittest.TestCase):
         self.assertTrue(hollow(OBSERVED, cleanup(OBSERVED)))
 
     def test_removed_links_empty_sections_and_setext(self) -> None:
-        raw = OBSERVED.replace(
-            "     -\n", "     - [page](https://invalid.example/piano)\n"
-        )
-        self.assertEqual(without_unretrieved(raw, set()), "")
-        self.assertEqual(
-            without_unretrieved(
-                "Thomann :\n[page](https://invalid.example/piano)\n---\n\nUseful explanation.",
-                set(),
-            ),
-            "Useful explanation.",
-        )
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            raw = OBSERVED.replace(
+                "     -\n", "     - [page](https://invalid.example/piano)\n"
+            )
+            self.assertEqual(without_unretrieved(raw, set()), "")
+            self.assertEqual(
+                without_unretrieved(
+                    "Thomann :\n[page](https://invalid.example/piano)\n---\n\nUseful explanation.",
+                    set(),
+                ),
+                "Useful explanation.",
+            )
 
     def test_keep_useful_content_and_code(self) -> None:
-        raw = "## Yamaha\n- Thomann : [page](https://shop.example/piano)\n- Other : [page](https://invalid.example/piano)"
-        answer = without_unretrieved(raw, {"https://shop.example/piano"})
-        self.assertIn("Thomann : [page](https://shop.example/piano)", answer)
-        self.assertNotIn("Other", answer)
-        code = "```python\nlabel = 'Thomann :'\n---\n```"
-        self.assertEqual(cleanup(code), code)
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            raw = "## Yamaha\n- Thomann : [page](https://shop.example/piano)\n- Other : [page](https://invalid.example/piano)"
+            answer = without_unretrieved(raw, {"https://shop.example/piano"})
+            self.assertIn("Thomann : [page](https://shop.example/piano)", answer)
+            self.assertNotIn("Other", answer)
+            code = "```python\nlabel = 'Thomann :'\n---\n```"
+            self.assertEqual(cleanup(code), code)
 
     def test_empty_peer_is_removed_but_valid_label_and_nested_heading_survive(
         self,
@@ -292,26 +295,28 @@ class PriceEvidenceTests(unittest.TestCase):
     def test_prices_are_bound_to_fetched_link_not_snippets_or_other_shops(self) -> None:
         from services.orchestrator.shopping_prices import verified_prices
 
-        text = "- Thomann: [page](https://shop.example/piano) — 499 €\n- Other: [page](https://other.example/piano) — 499 €\n- Invented: [page](https://shop.example/piano) — 299 €"
-        answer = verified_prices(
-            text, {"https://shop.example/piano": "Piano: EUR 499.00"}, "fr"
-        )
-        self.assertIn("499 € (prix au moment de la lecture)", answer)
-        self.assertEqual(answer.count("499"), 1)
-        self.assertNotIn("299", answer)
-        self.assertIn("Other", answer)
-        self.assertIn("prix non vérifié", answer)
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            text = "- Thomann: [page](https://shop.example/piano) — 499 €\n- Other: [page](https://other.example/piano) — 499 €\n- Invented: [page](https://shop.example/piano) — 299 €"
+            answer = verified_prices(
+                text, {"https://shop.example/piano": "Piano: EUR 499.00"}, "fr"
+            )
+            self.assertIn("499 € (prix au moment de la lecture)", answer)
+            self.assertEqual(answer.count("499"), 1)
+            self.assertNotIn("299", answer)
+            self.assertIn("Other", answer)
+            self.assertIn("prix non vérifié", answer)
 
     def test_unlinked_prices_and_locale_formats(self) -> None:
         from services.orchestrator.shopping_prices import verified_prices
 
-        answer = verified_prices(
-            "[page](https://shop.example) 1.299,00 EUR",
-            {"https://shop.example": "€1,299.00"},
-            "de",
-        )
-        self.assertIn("1.299,00 EUR (Preis zum Zeitpunkt des Abrufs)", answer)
-        self.assertNotIn("499", verified_prices("Price: $499", {}, "en"))
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            answer = verified_prices(
+                "[page](https://shop.example) 1.299,00 EUR",
+                {"https://shop.example": "€1,299.00"},
+                "de",
+            )
+            self.assertIn("1.299,00 EUR (Preis zum Zeitpunkt des Abrufs)", answer)
+            self.assertNotIn("499", verified_prices("Price: $499", {}, "en"))
 
 
 class FollowupPipelineTests(unittest.IsolatedAsyncioTestCase):
@@ -356,7 +361,11 @@ class FollowupPipelineTests(unittest.IsolatedAsyncioTestCase):
                 tempfile.TemporaryDirectory() as root,
                 patch.dict(
                     "os.environ",
-                    {"ATLAS_WEB_CACHE": root + "/cache", "ATLAS_TERMINAL_ENABLED": "0"},
+                    {
+                        "ATLAS_WEB_CACHE": root + "/cache",
+                        "ATLAS_TERMINAL_ENABLED": "0",
+                        "ATLAS_INVISIBLE_REVIEW": "off",
+                    },
                 ),
                 patch(
                     "services.orchestrator.chat_pipeline.GatewayModel.connect",

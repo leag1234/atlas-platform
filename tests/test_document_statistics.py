@@ -9,6 +9,7 @@ import base64
 from decimal import Decimal
 import io
 import json
+import os
 from typing import Any
 import unittest
 from unittest.mock import patch
@@ -375,6 +376,11 @@ def facts_of(messages: list[dict[str, Any]]) -> dict[str, Any] | None:
 
 
 class FactsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     def test_terms_read_from_the_question(self) -> None:
         for question, terms in (
             ("Combien de fois le mot « compétitivité » apparaît ?", ["compétitivité"]),

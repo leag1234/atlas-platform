@@ -1,6 +1,7 @@
 """D7 shopping regressions: search retrieval survives blocked shop fetches."""
 
 import json
+import os
 import tempfile
 import unittest
 from typing import cast
@@ -39,6 +40,10 @@ class ShoppingPolicyTests(unittest.TestCase):
         self.assertFalse(page_request("No links please", history))
 
     def test_snippet_price_has_source_and_reading_qualifier(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.snippet_price_has_source_and_reading_qualifier()
+
+    def snippet_price_has_source_and_reading_qualifier(self) -> None:
         url = "https://shop.example/piano"
         text = "- [Shop](" + url + ") — 499 EUR"
         answer = verified_prices(text, {}, "en", {url: "Piano 499 EUR"})
@@ -55,6 +60,10 @@ class ShoppingPolicyTests(unittest.TestCase):
 
 class BlockedShopPipelineTests(unittest.IsolatedAsyncioTestCase):
     async def test_searxng_snippets_remain_usable_when_fetch_is_blocked(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            await self.searxng_snippets_remain_usable_when_fetch_is_blocked()
+
+    async def searxng_snippets_remain_usable_when_fetch_is_blocked(self) -> None:
         first = "https://shop.example/yamaha-p145"
         second = "https://other.example/yamaha-p145"
         results = parse_results(

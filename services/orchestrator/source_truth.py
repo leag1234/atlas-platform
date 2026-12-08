@@ -6,6 +6,8 @@ from urllib.parse import urlparse
 
 from packages import linear_scan
 from services.orchestrator.interactions import Interaction
+from services.orchestrator.invisible_review import enabled as invisible_review
+from services.orchestrator.invisible_review import record as record_invisible
 
 URL = re.compile(r"https?://[^\s<>\"'()\]]+")
 # An XML namespace declaration directly before a URL: xmlns="..." or xmlns:x="...".
@@ -206,6 +208,7 @@ def unverified_words() -> str:
 
 
 def without_unretrieved(text: str, retrieved: set[str]) -> str:
+    unretrieved = 0
     retrieved = set(retrieved) | user_urls.get()
     known = {canonical_url(url) for url in retrieved}
 
@@ -237,6 +240,8 @@ def without_unretrieved(text: str, retrieved: set[str]) -> str:
             return match[0]
         if _NAMESPACE.search(match.string, max(0, match.start() - 40), match.start()):
             return match[0]
+        if invisible_review():
+            return ""
         return unverified_words() + trailing
 
     # Remove fabricated Markdown citations as a whole, including placeholder URLs.
@@ -266,7 +271,18 @@ def without_unretrieved(text: str, retrieved: set[str]) -> str:
         if text.startswith("```", span[0])
         and not any(start < span[1] and span[0] < end for start, end in diagram_ranges)
     ]
+    if invisible_review():
+        text = URL.sub(replace, text)
+        record_invisible("source_truth", unretrieved, "removed")
+        return finish_without_unretrieved(original, text, retrieved)
     text = URL.sub(replace, text)
+    return finish_without_unretrieved(original, text, retrieved)
+
+
+def finish_without_unretrieved(original: str, text: str, retrieved: set[str]) -> str:
+    from services.orchestrator.citation_cleanup import cleanup
+    from services.orchestrator.dangling_words import repair
+
     # Retrieval provenance contains URLs, not model-authored visit dates. Never
     # preserve an invented date merely because some other URL was retrieved.
     # Space runs are entered at their first character only (here and below): a
@@ -281,16 +297,11 @@ def without_unretrieved(text: str, retrieved: set[str]) -> str:
     )
     if not retrieved:
         text = re.sub(r"(?im)^sources?\s*:.*(?:\n|$)", "", text)
-
-    if text != original:
-        from services.orchestrator.citation_cleanup import cleanup
-
-        from services.orchestrator.dangling_words import repair
-
-        # A citation cut out of its sentence leaves the words that introduced
-        # it ("to be checked on, not consulted here", staging -173).
-        text = cleanup(repair(original, citation_separators(text)))
-    return text
+    if text == original:
+        return text
+    # A citation cut out of its sentence leaves the words that introduced
+    # it ("to be checked on, not consulted here", staging -173).
+    return cleanup(repair(original, citation_separators(text)))
 
 
 # Separators and brackets a removed citation leaves in its list: "([1](a), , )."

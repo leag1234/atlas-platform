@@ -187,9 +187,12 @@ def docx(text: str) -> bytes:
 
 class DeliverableTest(unittest.TestCase):
     def setUp(self) -> None:
-        patcher = patch.dict(os.environ, {"ATLAS_UNSOURCED_DETAILS": "revise_mark"})
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        environment = patch.dict(
+            os.environ,
+            {"ATLAS_INVISIBLE_REVIEW": "off", "ATLAS_UNSOURCED_DETAILS": "revise_mark"},
+        )
+        environment.start()
+        self.addCleanup(environment.stop)
 
     def gaps(self, raw: bytes, suffix: str, evidence: list[str]) -> list[str]:
         sources = document_quotes.Sources()
@@ -317,12 +320,15 @@ class SourcedComputedTest(unittest.TestCase):
 
 
 class RefusalBudgetTest(unittest.TestCase):
-    """A turn refuses its file at most once, whichever check finds the gaps."""
-
     def setUp(self) -> None:
-        patcher = patch.dict(os.environ, {"ATLAS_UNSOURCED_DETAILS": "revise_mark"})
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        """A turn refuses its file at most once, whichever check finds the gaps."""
+
+        environment = patch.dict(
+            os.environ,
+            {"ATLAS_INVISIBLE_REVIEW": "off", "ATLAS_UNSOURCED_DETAILS": "revise_mark"},
+        )
+        environment.start()
+        self.addCleanup(environment.stop)
 
     def ledger_turn(self) -> Any:
         from services.orchestrator import expectations
@@ -403,9 +409,12 @@ def turn(answer: str, document: str) -> tuple[Any, Any, document_quotes.Sources]
 
 class DocumentTurnTest(unittest.TestCase):
     def setUp(self) -> None:
-        patcher = patch.dict(os.environ, {"ATLAS_UNSOURCED_DETAILS": "revise_mark"})
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        environment = patch.dict(
+            os.environ,
+            {"ATLAS_INVISIBLE_REVIEW": "off", "ATLAS_UNSOURCED_DETAILS": "revise_mark"},
+        )
+        environment.start()
+        self.addCleanup(environment.stop)
 
     def test_a_writing_decision_skips_the_streamed_note(self) -> None:
         request, item, sources = turn(WRONG_RECEIPT["fr"], NOTES["fr"])

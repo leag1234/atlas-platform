@@ -366,7 +366,10 @@ class MechanicalDrawingTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             tempfile.TemporaryDirectory() as root,
-            patch.dict(os.environ, {"ATLAS_INTERACTION_DIR": root}),
+            patch.dict(
+                os.environ,
+                {"ATLAS_INTERACTION_DIR": root, "ATLAS_INVISIBLE_REVIEW": "off"},
+            ),
             patch("services.orchestrator.chat_api.process", side_effect=finish),
             patch(
                 "services.orchestrator.image_tool.find_drawing",
@@ -640,7 +643,13 @@ class MechanicalFixThreeTests(unittest.TestCase):
                 with (
                     self.subTest(stream=stream, question=question),
                     tempfile.TemporaryDirectory() as root,
-                    patch.dict(os.environ, {"ATLAS_INTERACTION_DIR": root}),
+                    patch.dict(
+                        os.environ,
+                        {
+                            "ATLAS_INTERACTION_DIR": root,
+                            "ATLAS_INVISIBLE_REVIEW": "off",
+                        },
+                    ),
                     patch(
                         "services.orchestrator.chat_pipeline._process",
                         side_effect=finish,

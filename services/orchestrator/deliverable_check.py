@@ -64,6 +64,9 @@ import re
 import time
 from typing import Any
 
+from services.orchestrator.invisible_review import enabled as invisible_review
+from services.orchestrator.invisible_review import record as record_invisible
+
 from packages.doc_render import emoji
 from services.orchestrator import own_facts
 
@@ -1731,6 +1734,9 @@ def decide(tools: Any, outcome: Outcome) -> str:
     _log_decision(outcome, refused=False)
     said = announced(outcome)
     if not said:
+        return outcome.changed
+    if invisible_review():
+        record_invisible("deliverable_check", len(said), "unchanged")
         return outcome.changed
     return " ".join(filter(None, (NOTE.format(gaps=joined(said)), outcome.changed)))
 

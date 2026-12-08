@@ -12,9 +12,11 @@ Fictional requests in five languages; no model is called.
 from __future__ import annotations
 
 import json
+import os
 import unittest
 from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from packages.doc_render.schema import Content
 from services.orchestrator import deliverable_check, derived_values, own_facts
@@ -143,6 +145,11 @@ EN_LINES = """# Paint order
 
 
 class PlaceholderGapTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     def test_placeholders_for_computable_values_are_a_gap(self) -> None:
         gaps = deliverable_check.computed_placeholder_gaps(
             tools_for(ES_REQUEST), content_of(ES_TABLE)

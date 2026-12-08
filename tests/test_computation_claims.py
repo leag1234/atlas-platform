@@ -4,6 +4,7 @@ Fictional answers only.
 """
 
 import asyncio
+import os
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +15,11 @@ from services.orchestrator.interactions import Interaction
 
 
 class ClaimTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     def test_computation_claims_without_a_computation_tool(self) -> None:
         for answer in (
             # The staging -165 answer, with fictional numbers.
@@ -93,6 +99,11 @@ class ClaimTests(unittest.TestCase):
 
 
 class PipelineTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     def run_answer(self, answer: str, tools: tuple[str, ...] = ()) -> Interaction:
         async def answered(request: ChatRequest, item: Interaction) -> None:
             computation_claims.record(tools)

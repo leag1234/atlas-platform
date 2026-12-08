@@ -56,6 +56,9 @@ from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from services.orchestrator.invisible_review import enabled as invisible_review
+from services.orchestrator.invisible_review import record as record_invisible
+
 from packages import addressing
 
 
@@ -2425,6 +2428,9 @@ def note(
     unchecked = [
         by_id[r.id].statement for r in results if r.passed is None and r.id in by_id
     ]
+    if invisible_review():
+        record_invisible("expectations", len(unmet) + len(unchecked), "unchanged")
+        return ""
     parts = []
     if unmet:
         # In the conversation's register (packages.addressing).

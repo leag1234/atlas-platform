@@ -371,6 +371,11 @@ class GermanTests(unittest.TestCase):
 
 
 class ScopeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     def test_no_document_no_check(self) -> None:
         answer = 'The article states: "nothing here is from any document at all".'
         held = Sources()
@@ -460,6 +465,11 @@ class PageScanCostTests(unittest.TestCase):
 
 
 class DeliveryTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     async def run_turn(self, mode: str) -> tuple[Interaction, list[str], list[str]]:
         answer = (
             "Le contrat stipule : « Tout retard entraîne une pénalité égale à deux fois "

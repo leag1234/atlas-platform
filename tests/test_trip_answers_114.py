@@ -7,6 +7,8 @@ train's running days.
 """
 
 import unittest
+import os
+from unittest.mock import patch
 
 from services.orchestrator import redirects, travel_claims
 
@@ -21,6 +23,11 @@ def turn(asked: str, place: str, language: str, text: str) -> travel_claims.Turn
 
 
 class OpeningTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     def test_a_value_left_out_keeps_the_restated_request(self) -> None:
         checked = turn(
             "Je dois être demain à Orlen Gare de Valmont vers midi trente, depuis chez moi",

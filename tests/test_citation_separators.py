@@ -2,6 +2,8 @@
 
 import time
 import unittest
+import os
+from unittest.mock import patch
 
 from services.orchestrator.source_truth import (
     citation_separators,
@@ -22,6 +24,11 @@ def rendered(text: str) -> str:
 
 
 class CitationSeparatorTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     def test_removed_citations_leave_no_separator(self) -> None:
         link = f"[1]({KEPT})"
         cases = [
