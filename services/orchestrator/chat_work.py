@@ -746,6 +746,12 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - any Work failure falls back to the chat
+            from services.orchestrator.loop import OwnedServerAnswer
+
+            if isinstance(exc, OwnedServerAnswer):
+                # The owned server's named answer is the turn's answer, never
+                # retried nor explained as a Work failure (staging 2026-12-08).
+                raise
             failure = type(exc).__name__
             failure_detail = " ".join(str(exc).split())[:160]
             from services.orchestrator.model import GatewayError

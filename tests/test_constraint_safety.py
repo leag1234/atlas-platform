@@ -42,6 +42,7 @@ class Gateway:
         "read": "FORM and exact CONTENT",
         "verify": "You check a reply",
         "repair": "You correct a reply",
+        "confirm": "another reader found",
     }
 
     def __init__(self, **replies: Any) -> None:
@@ -50,6 +51,11 @@ class Gateway:
 
     async def __call__(self, payload: dict[str, Any], seconds: float) -> dict[str, Any]:
         system = payload["messages"][0]["content"]
+        if "another reader found" in system and "confirm" not in self.replies:
+            # A second reading that agrees with the first (the person asked for it).
+            sent = json.loads(payload["messages"][1]["content"])
+            ids = [item["id"] for item in sent.get("constraints", [])]
+            return {"text": json.dumps({"confirmed": ids}), "cost_eur": "0.0001"}
         for name, marker in self.MARKERS.items():
             if marker in system:
                 self.payloads.append((name, payload))
@@ -767,3 +773,107 @@ class PartsView(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SecondReading(ModelProfile):
+    """A constraint only a model read is acted on and said only when a second
+    reading of the message confirms it (staging 2026-12-08: a small owned model
+    read the text to rephrase as text the reply had to contain, and the closing
+    sentence said the reply did not meet the request)."""
+
+    CASES = (
+        (
+            "fr",
+            "Reformule plus poliment : « Rends-moi le carnet de bord avant jeudi, sinon on sera en retard. »",
+            "Pourrais-tu me rendre le carnet de bord avant jeudi ? Cela nous éviterait un retard.",
+        ),
+        (
+            "en",
+            "Translate into German: 'The ferry to the island leaves at noon.'",
+            "Die Fähre zur Insel fährt mittags ab.",
+        ),
+        (
+            "es",
+            "Resume en una frase: «El faro de la isla Brava se apagó dos noches por una avería eléctrica.»",
+            "El faro de la isla Brava estuvo apagado dos noches por una avería.",
+        ),
+    )
+
+    def read_material(self, person: str) -> list[dict[str, Any]]:
+        quoted = person.split(":", 1)[1].strip().strip("«»'\" ")
+        return [
+            {
+                "kind": "contains",
+                "scope": "answer",
+                "quote": quoted[:40],
+                "statement": "contains the given text",
+                "text": quoted,
+            },
+        ]
+
+    def test_unconfirmed_material_is_neither_repaired_nor_said(self) -> None:
+        for language, person, reply in self.CASES:
+            with self.subTest(language=language):
+                gateway = Gateway(
+                    read={"constraints": self.read_material(person)},
+                    confirm={"confirmed": []},
+                )
+                outcome = run(
+                    pipeline.enforce(
+                        [("user", person)],
+                        reply,
+                        language=language,
+                        complete=gateway,
+                        run_mode="full",
+                    )
+                )
+                self.assertEqual(outcome.note, "")
+                self.assertEqual(outcome.answer, reply)
+                self.assertEqual(len(outcome.unconfirmed), 1)
+                self.assertNotIn("repair", [kind for kind, _ in gateway.payloads])
+                self.assertIn('"unconfirmed": 1', outcome.log_line())
+
+    def test_a_failed_second_reading_claims_nothing(self) -> None:
+        language, person, reply = self.CASES[0]
+        gateway = Gateway(
+            read={"constraints": self.read_material(person)}, confirm="not json"
+        )
+        outcome = run(
+            pipeline.enforce(
+                [("user", person)],
+                reply,
+                language=language,
+                complete=gateway,
+                run_mode="full",
+            )
+        )
+        self.assertEqual(outcome.note, "")
+        self.assertEqual(outcome.answer, reply)
+
+    def test_a_confirmed_constraint_is_still_said(self) -> None:
+        person = 'Write two lines about the harbour and end with "Fair winds".'
+        reply = "The harbour wakes early.\nGulls circle the cranes."
+        read = [
+            {
+                "kind": "contains",
+                "scope": "answer",
+                "quote": 'end with "Fair winds"',
+                "statement": "contains Fair winds",
+                "text": "Fair winds",
+            }
+        ]
+        gateway = Gateway(read={"constraints": read}, repair={"answer": reply})
+        outcome = run(
+            pipeline.enforce(
+                [("user", person)],
+                reply,
+                language="en",
+                complete=gateway,
+                run_mode="full",
+            )
+        )
+        self.assertEqual(outcome.unconfirmed, [])
+        self.assertIn("Fair winds", outcome.note)
+
+    def test_the_reading_rule_names_material(self) -> None:
+        self.assertIn("is material, never", verify.READ_SYSTEM)

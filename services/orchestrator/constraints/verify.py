@@ -65,7 +65,10 @@ condition in a few words, in the person's language; otherwise omit it
 
 Rules: one item per constraint; only what the person asked, never good \
 practice; nothing about facts or quality; a change request like "change only \
-X" is not a constraint on the reply; earlier messages count only for \
+X" is not a constraint on the reply; text the person gives to work on (to \
+rephrase, translate, summarise, correct or extract from) is material, never \
+text the reply must contain, and the instruction itself is never content of \
+the reply; earlier messages count only for \
 constraints that still apply to the reply being written now. "items" counts \
 list items only; "paragraphs" (with count and relation) counts paragraphs. \
 "excludes" is only for a word or phrase the person forbids as such ("without \
@@ -89,6 +92,19 @@ Return JSON {"results": [{"id": "...", "met": true|false, "evidence": "..."}]}.
 the passage that breaks the constraint, or the passage where the missing part \
 should be; for met=true the passage that fulfils it. Never paraphrase the \
 evidence. If you cannot quote evidence, omit that constraint."""
+
+CONFIRM_TOKENS = 300
+
+CONFIRM_SYSTEM = """You read a person's last message and decide, for each \
+constraint another reader found, whether the person really asked for it about \
+the reply being written now. Text the person gives to work on (to rephrase, \
+translate, summarise, correct or extract from) is material, not text the reply \
+must contain; the instruction itself is not content of the reply.
+
+Input JSON: "message" (the person's last message) and "constraints" (id, \
+statement, the person's words).
+Return JSON {"confirmed": ["<id>", ...]} listing only the ids the person \
+really asked for."""
 
 REPAIR_SYSTEM = """You correct a reply so that it meets the person's \
 constraints listed under "failed", each with what a checker found.
@@ -213,6 +229,34 @@ def parse_verdicts(
             continue
         verdicts[str(entry["id"])] = Result(str(entry["id"]), met, evidence, "model")
     return verdicts
+
+
+def confirm_messages(message: str, items: Sequence[Constraint]) -> list[dict[str, Any]]:
+    data = {
+        "message": message[:MESSAGE_CHARACTERS],
+        "constraints": [
+            {"id": item.id, "statement": item.label(), "person": item.quote}
+            for item in items
+        ],
+    }
+    return [
+        {"role": "system", "content": CONFIRM_SYSTEM},
+        {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
+    ]
+
+
+def parse_confirmed(reply: str, items: Sequence[Constraint]) -> set[str] | None:
+    from packages.model_json import object_content
+
+    try:
+        value = object_content(reply)
+    except ValueError:
+        return None
+    confirmed = value.get("confirmed")
+    if not isinstance(confirmed, list):
+        return None
+    ids = {item.id for item in items}
+    return {str(entry) for entry in confirmed if str(entry) in ids}
 
 
 def repair_messages(

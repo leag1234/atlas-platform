@@ -515,6 +515,11 @@ class Fake:
     async def __call__(self, payload: dict[str, Any], seconds: float) -> dict[str, Any]:
         self.payloads.append(payload)
         system = payload["messages"][0]["content"]
+        if "another reader found" in system:
+            # A second reading that agrees with the first (the person asked for it).
+            sent = json.loads(payload["messages"][1]["content"])
+            ids = [item["id"] for item in sent.get("constraints", [])]
+            return {"text": json.dumps({"confirmed": ids}), "cost_eur": "0.0001"}
         for marker, reply in self.replies.items():
             if marker in system:
                 return {
