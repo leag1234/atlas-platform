@@ -9,6 +9,8 @@ Streets are fictional; source sentences are made up.
 """
 
 import unittest
+import os
+from unittest.mock import patch
 
 from services.orchestrator import travel_claims, travel_rebuild
 
@@ -68,6 +70,10 @@ class WorkedOutTimeTests(unittest.TestCase):
     )
 
     def test_a_time_worked_out_from_a_removed_duration_goes(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.a_time_worked_out_from_a_removed_duration_goes()
+
+    def a_time_worked_out_from_a_removed_duration_goes(self) -> None:
         # A page gives an unrelated 09:30: no source of the latest departure.
         checked = berlin(
             (BOARD, "Departures Munich Hbf: 09:30 RE 4012 to Nuremberg.")
@@ -81,6 +87,10 @@ class WorkedOutTimeTests(unittest.TestCase):
         )
 
     def test_the_deadline_does_not_source_the_duration(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.the_deadline_does_not_source_the_duration()
+
+    def the_deadline_does_not_source_the_duration(self) -> None:
         # Same paragraph: 14:00 - 09:30 = 4 h 30 is no sourced arithmetic.
         checked = berlin((BOARD, "Departures Munich Hbf: 09:30 RE 4012.")).check(
             f"{self.LEG} The ride takes 4h to 4h30m. {self.LATEST}", "en"
@@ -175,6 +185,10 @@ class LateDepartureTests(unittest.TestCase):
     )
 
     def test_a_departure_arriving_after_the_deadline_goes(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.a_departure_arriving_after_the_deadline_goes()
+
+    def a_departure_arriving_after_the_deadline_goes(self) -> None:
         checked = madrid(SPANISH_TIMES).check(f"{self.EARLY} {self.LATE}", "es")
         self.assertIn("5:50 h y llega a Barcelona a las 8:55 h", checked)
         self.assertNotIn("También hay opciones", checked)
@@ -203,6 +217,10 @@ class LateDepartureTests(unittest.TestCase):
         self.assertEqual(madrid(SPANISH_TIMES).check(answer, "es"), answer)
 
     def test_a_late_row_of_a_timetable_goes(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.a_late_row_of_a_timetable_goes()
+
+    def a_late_row_of_a_timetable_goes(self) -> None:
         answer = (
             "| Tren | Salida | Llegada |\n"
             "|---|---|---|\n"
@@ -218,6 +236,10 @@ class LateDepartureTests(unittest.TestCase):
         self.assertIn("13:42 → 16:44", checked)
 
     def test_a_departure_and_its_duration_give_the_arrival(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.a_departure_and_its_duration_give_the_arrival()
+
+    def a_departure_and_its_duration_give_the_arrival(self) -> None:
         answer = (
             f"{self.EARLY} El tren 6123 sale a las 13:42 de Madrid, con una "
             f"duración de 3 horas y 2 minutos ([rail]({RAIL}))."
@@ -250,6 +272,10 @@ def lyon(*texts: str) -> travel_claims.Turn:
 
 class DirectionTests(unittest.TestCase):
     def test_a_direction_no_page_gives_for_the_leg_goes(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.a_direction_no_page_gives_for_the_leg_goes()
+
+    def a_direction_no_page_gives_for_the_leg_goes(self) -> None:
         answer = (
             "1. **Métro ligne A** depuis la station **Gratte-Ciel** en direction "
             f"de **Vaulx-en-Velin La Soie** ([TCL]({METRO})).\n"
@@ -267,6 +293,10 @@ class DirectionTests(unittest.TestCase):
         self.assertIn("“en direction de Vaulx-en-Velin La Soie”", checked)
 
     def test_the_stop_list_gives_the_direction_of_the_leg(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.the_stop_list_gives_the_direction_of_the_leg()
+
+    def the_stop_list_gives_the_direction_of_the_leg(self) -> None:
         # From Gratte-Ciel to Charpennes, line A runs towards Perrache.
         right = (
             "Depuis Gratte-Ciel, prenez la ligne A direction Perrache jusqu'à "

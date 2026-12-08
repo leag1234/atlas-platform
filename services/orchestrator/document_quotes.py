@@ -56,6 +56,9 @@ import re
 import unicodedata
 from bisect import bisect_right
 
+from services.orchestrator.invisible_review import enabled as invisible_review
+from services.orchestrator.invisible_review import record as record_invisible
+
 LOGGER = logging.getLogger(__name__)
 
 # Characters of document text kept per turn (all sources together).
@@ -926,7 +929,7 @@ def rewriter(sources: Sources, language: str, question: str) -> Rewriter:
         sources,
         language=language,
         asked=asked_for_quotes(question),
-        mark=mode() == "mark",
+        mark=mode() == "mark" and not invisible_review(),
     )
 
 
@@ -936,6 +939,9 @@ def checked(
     """The complete answer with its quotations checked, and the counts."""
     pass_ = rewriter(sources, language, question)
     text = pass_.feed(answer) + pass_.finish()
+    counts = pass_.report()
+    if invisible_review() and counts.get("not_found"):
+        record_invisible("document_quotes", counts["not_found"], "unchanged")
     return text, pass_.report()
 
 

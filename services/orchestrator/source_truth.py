@@ -6,6 +6,8 @@ from urllib.parse import urlparse
 
 from packages import linear_scan
 from services.orchestrator.interactions import Interaction
+from services.orchestrator.invisible_review import enabled as invisible_review
+from services.orchestrator.invisible_review import record as record_invisible
 
 URL = re.compile(r"https?://[^\s<>\"'()\]]+")
 # An XML namespace declaration directly before a URL: xmlns="..." or xmlns:x="...".
@@ -206,6 +208,7 @@ def unverified_words() -> str:
 
 
 def without_unretrieved(text: str, retrieved: set[str]) -> str:
+    unretrieved = 0
     retrieved = set(retrieved) | user_urls.get()
     known = {canonical_url(url) for url in retrieved}
 
@@ -266,6 +269,12 @@ def without_unretrieved(text: str, retrieved: set[str]) -> str:
         if text.startswith("```", span[0])
         and not any(start < span[1] and span[0] < end for start, end in diagram_ranges)
     ]
+    if invisible_review():
+        unretrieved = sum(
+            not fetched(match[0].rstrip(".,;:)]}>'\"")) for match in URL.finditer(text)
+        )
+        record_invisible("source_truth", unretrieved, "unchanged")
+        return text
     text = URL.sub(replace, text)
     # Retrieval provenance contains URLs, not model-authored visit dates. Never
     # preserve an invented date merely because some other URL was retrieved.

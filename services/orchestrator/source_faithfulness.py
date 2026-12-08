@@ -137,6 +137,8 @@ from typing import Any, Awaitable, Callable
 
 from packages import privacy
 from services.orchestrator import page_refs, scoped_claims
+from services.orchestrator.invisible_review import enabled as invisible_review
+from services.orchestrator.invisible_review import record as record_invisible
 
 LOGGER = logging.getLogger(__name__)
 
@@ -1299,6 +1301,9 @@ async def review(
     if len(source.text) > SOURCE_LIMIT:
         report.outcome = "skipped:source_too_long"
         if found and report.mode == "on":
+            if invisible_review():
+                record_invisible("source_faithfulness_hints", len(found), "unchanged")
+                return done("")
             return done("", answer, note(found, language, judged=False))
         return done("")
     if judge_profile is None or _left(deadline) < MIN_SECONDS:
@@ -1324,6 +1329,9 @@ async def review(
         report.unmeasured += failure.unmeasured
         report.outcome = "failed:" + failure.code
         if found and report.mode == "on":
+            if invisible_review():
+                record_invisible("source_faithfulness_hints", len(found), "unchanged")
+                return done("")
             return done("", answer, note(found, language, judged=False))
         return done("")
     verdict.findings = [
@@ -1390,6 +1398,9 @@ async def review(
     final = text + ("\n\n" + separator + footer if separator else "")
     if not remaining:
         return done("revised", final)
+    if invisible_review():
+        record_invisible("source_faithfulness", len(remaining), "unchanged")
+        return done("suppressed", final)
     addition = note([statement(text, f) for f in remaining], language)
     outcome = "revised_noted" if text != body else "noted"
     return done(outcome, final, addition)

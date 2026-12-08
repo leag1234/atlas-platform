@@ -139,6 +139,11 @@ def review(
 
 
 class AnchoredClaimsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     def test_oracle_answers_pass_in_three_languages(self) -> None:
         for language, answer in ORACLES.items():
             with self.subTest(language=language):
@@ -343,6 +348,11 @@ STREAMED = {
 class StreamedAnswerTests(unittest.IsolatedAsyncioTestCase):
     """A turn that streams gets the code check after it ends, and a note if needed."""
 
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     async def turn(
         self,
         question: str,
@@ -515,6 +525,11 @@ class StreamedAnswerTests(unittest.IsolatedAsyncioTestCase):
 
 
 class StreamedNoteTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     def test_note_names_at_most_eight_details(self) -> None:
         answer = " ".join(
             f"Brelune opened shop {number} in {1900 + number}." for number in range(12)

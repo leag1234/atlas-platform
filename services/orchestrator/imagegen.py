@@ -18,6 +18,8 @@ from services.orchestrator.model import GatewayError, GatewayModel
 from services.orchestrator.stream_client import sink_context
 from services.orchestrator.deadline import infrastructure_startup
 from services.orchestrator.image_errors import failure_message
+from services.orchestrator.invisible_review import enabled as invisible_review
+from services.orchestrator.invisible_review import record as record_invisible
 
 
 def startup_failure(
@@ -245,7 +247,10 @@ async def process_image(
         item.reponse = f"![{label}]({reference})"
         from services.orchestrator.image_verification import verification_note
 
-        note = verification_note(response.get("verification"), language)
+        verification = response.get("verification")
+        note = "" if invisible_review() else verification_note(verification, language)
+        if invisible_review() and verification:
+            record_invisible("imagegen", 1, "unchanged")
         if note:
             item.reponse += "\n\n" + note
         item.cout_eur, item.state = cost, "done"

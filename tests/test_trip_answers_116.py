@@ -12,6 +12,7 @@ Streets are fictional; source sentences are short timetable facts.
 """
 
 import unittest
+import os
 from unittest.mock import AsyncMock, patch
 
 from services.orchestrator import route_facts, travel_claims, travel_rebuild
@@ -75,6 +76,10 @@ def body(answer: str) -> str:
 
 class SydneyTests(unittest.TestCase):
     def test_only_the_unwritten_direct_goes(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.only_the_unwritten_direct_goes()
+
+    def only_the_unwritten_direct_goes(self) -> None:
         trip = turn(
             SYDNEY_ASKED,
             SYDNEY_PLACE,
@@ -96,6 +101,10 @@ class SydneyTests(unittest.TestCase):
         )
 
     def test_a_closing_clause_no_page_gives_goes_with_it(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.a_closing_clause_no_page_gives_goes_with_it()
+
+    def a_closing_clause_no_page_gives_goes_with_it(self) -> None:
         trip = turn(
             SYDNEY_ASKED,
             SYDNEY_PLACE,
@@ -111,6 +120,10 @@ class SydneyTests(unittest.TestCase):
         self.assertIn("“stopping at both the Domestic and International", checked)
 
     def test_a_line_no_page_gives_still_takes_its_sentence(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.a_line_no_page_gives_still_takes_its_sentence()
+
+    def a_line_no_page_gives_still_takes_its_sentence(self) -> None:
         trip = turn(
             SYDNEY_ASKED,
             SYDNEY_PLACE,
@@ -156,6 +169,10 @@ class MadridTests(unittest.TestCase):
     def test_a_service_written_with_its_train_number_sources_the_service(
         self,
     ) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.a_service_written_with_its_train_number_sources_the_service()
+
+    def a_service_written_with_its_train_number_sources_the_service(self) -> None:
         trip = turn(
             MADRID_ASKED,
             MADRID_PLACE,

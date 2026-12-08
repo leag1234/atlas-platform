@@ -133,6 +133,11 @@ class FactsTests(unittest.TestCase):
 
 
 class ReviewTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     async def test_recorded_replies_find_the_gaps_and_only_them(self) -> None:
         for name, case in RECORDED.items():
             for route in ("page", "text"):
@@ -244,6 +249,11 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PendingPictureTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     def test_pictures_the_turn_could_not_draw_are_said_not_refused(self) -> None:
         # No repair is possible in this turn: the file is published and the
         # answer says what is missing (work_pictures.py names the items).

@@ -105,6 +105,11 @@ def published() -> Iterator[AsyncMock]:
 
 
 class TurnTimeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     def test_the_loop_records_the_turn_end_and_the_writing_time(self) -> None:
         tools = SimpleNamespace()
         loop.turn_time(tools, 90.0, 41.5)
@@ -177,6 +182,9 @@ class PublicationTests(unittest.IsolatedAsyncioTestCase):
         environment = patch.dict(os.environ, {"ATLAS_DATA_DIR": directory.name})
         environment.start()
         self.addCleanup(environment.stop)
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
 
     async def test_the_two_checks_run_side_by_side(self) -> None:
         events: list[str] = []

@@ -22,6 +22,11 @@ from test_code_mode import FakeModel, LocalWorkspace
 
 
 class VerificationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     def test_recognized_and_explicit_commands_not_echoed_words(self) -> None:
         tracker = Verification(
             explicit=explicit_tests(
@@ -141,6 +146,11 @@ class VerificationTests(unittest.TestCase):
 
 
 class WorkVerificationTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     async def asyncSetUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)

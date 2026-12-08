@@ -1,6 +1,7 @@
 """M26 citation provenance and mutable product facts, including terse requests."""
 
 import unittest
+from unittest.mock import patch
 from services.orchestrator.search_policy import required_research
 from services.orchestrator.source_truth import without_unretrieved
 
@@ -23,6 +24,10 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(required_research("Compute 2 + 2", "en"), ())
 
     def test_only_exact_retrieved_urls_survive(self) -> None:
+        with patch.dict("os.environ", {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.only_exact_retrieved_urls_survive()
+
+    def only_exact_retrieved_urls_survive(self) -> None:
         text = "[Known](https://example.org/page) [Invented](https://example.org/page-fake)"
         result = without_unretrieved(text, {"https://example.org/page"})
         self.assertIn("https://example.org/page)", result)

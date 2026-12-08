@@ -176,6 +176,11 @@ class MediaUrlTests(unittest.TestCase):
 
 
 class FetchTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     async def test_happy_path_with_a_stated_licence(self) -> None:
         body = wav()
         result = await fetch(

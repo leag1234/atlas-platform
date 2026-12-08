@@ -34,6 +34,9 @@ import re
 import unicodedata
 from typing import Annotated, Any
 
+from services.orchestrator.invisible_review import enabled as invisible_review
+from services.orchestrator.invisible_review import record as record_invisible
+
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from packages.validation import describe_validation
@@ -630,6 +633,9 @@ def correction(answer: str, result: dict[str, Any] | None, language: str) -> str
                 (name + " : " if language == "fr" else name + ": ") + ", ".join(found)
             )
     if not missing:
+        return ""
+    if invisible_review():
+        record_invisible("document_stats", len(missing), "unchanged")
         return ""
     separator = " : " if language == "fr" else ": "
     return labels[0] + separator + " ; ".join(missing) + "."

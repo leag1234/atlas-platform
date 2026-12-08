@@ -354,6 +354,10 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual((text, addition, report.outcome), (answer, "", "clean"))
 
     def test_an_invented_claim_attributed_to_the_document_is_flagged(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.an_invented_claim_attributed_to_the_document_is_flagged()
+
+    def an_invented_claim_attributed_to_the_document_is_flagged(self) -> None:
         answer = (
             "A design brief states the goals and constraints for a project. "
             "The document says the bridge was designed in 2018. "
@@ -394,6 +398,10 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(calls.payloads[0]["profile"], "atlas-judge")
 
     def test_a_rewrite_that_times_out_leaves_the_note(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.a_rewrite_that_times_out_leaves_the_note()
+
+    def a_rewrite_that_times_out_leaves_the_note(self) -> None:
         from services.orchestrator.model import failure_of
 
         expired = failure_of(504, {"code": "timeout", "reserved_eur": "0.003"})
@@ -433,6 +441,12 @@ class ReviewTests(unittest.TestCase):
     def test_what_the_rewrite_leaves_unsupported_is_noted_in_the_answer_language(
         self,
     ) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.what_the_rewrite_leaves_unsupported_is_noted_in_the_answer_language()
+
+    def what_the_rewrite_leaves_unsupported_is_noted_in_the_answer_language(
+        self,
+    ) -> None:
         calls = Calls(
             CAUGHT, {"text": json.dumps({"1": FLAGGED}), "cost_eur": "0"}, CAUGHT
         )
@@ -444,6 +458,10 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(report.findings_after, 1)
 
     def test_a_streamed_answer_is_not_rewritten_and_gets_the_note(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.a_streamed_answer_is_not_rewritten_and_gets_the_note()
+
+    def a_streamed_answer_is_not_rewritten_and_gets_the_note(self) -> None:
         calls = Calls(CAUGHT)
         text, addition, report = review(CAUSAL, calls, streamed=True)
         self.assertEqual(text, CAUSAL)
@@ -457,6 +475,12 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(report.outcome, "noted")
 
     def test_atlas_own_links_and_link_targets_are_never_named_in_a_note(
+        self,
+    ) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.atlas_own_links_and_link_targets_are_never_named_in_a_note()
+
+    def atlas_own_links_and_link_targets_are_never_named_in_a_note(
         self,
     ) -> None:
         # Staging 2026-11-20: a note quoted an app footer, its internal URL cut.
@@ -485,6 +509,10 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(report.findings, 2)
 
     def test_a_rewrite_that_adds_a_link_is_not_kept(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.a_rewrite_that_adds_a_link_is_not_kept()
+
+    def a_rewrite_that_adds_a_link_is_not_kept(self) -> None:
         added = FLAGGED + " See https://example.org/bridge."
         calls = Calls(CAUGHT, {"text": json.dumps({"1": added}), "cost_eur": "0"})
         text, addition, report = review(CAUSAL, calls)
@@ -555,6 +583,10 @@ class ReviewTests(unittest.TestCase):
         )
 
     def test_a_failed_judge_still_says_what_code_did_not_find(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.a_failed_judge_still_says_what_code_did_not_find()
+
+    def a_failed_judge_still_says_what_code_did_not_find(self) -> None:
         answer = FAITHFUL + " It cost 15 million euros."
         text, addition, report = review(answer, Calls(TimeoutError()))
         self.assertEqual(text, answer)
@@ -582,6 +614,10 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(calls.payloads, [])
 
     def test_too_little_time_for_a_repair_gives_the_note_instead(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.too_little_time_for_a_repair_gives_the_note_instead()
+
+    def too_little_time_for_a_repair_gives_the_note_instead(self) -> None:
         calls = Calls(CAUGHT)
         _, addition, report = review(CAUSAL, calls, seconds=40)
         self.assertEqual(report.rewrite, "skipped:deadline")
@@ -671,6 +707,12 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_streamed_answer_gets_the_note_in_the_stream_and_the_stored_answer(
         self,
     ) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            await self.a_streamed_answer_gets_the_note_in_the_stream_and_the_stored_answer()
+
+    async def a_streamed_answer_gets_the_note_in_the_stream_and_the_stored_answer(
+        self,
+    ) -> None:
         item, sent = await self.turn(Calls(CAUGHT), atlas_ui=True)
         self.assertEqual("".join(sent[:-1]), CAUSAL)
         self.assertTrue(
@@ -709,6 +751,10 @@ class DeliverableTests(unittest.IsolatedAsyncioTestCase):
     """A Work file derived from a provided source: unsupported statements are gaps."""
 
     async def test_unsupported_statements_of_a_file_are_refused_once(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            await self.unsupported_statements_of_a_file_are_refused_once()
+
+    async def unsupported_statements_of_a_file_are_refused_once(self) -> None:
         from services.orchestrator import deliverable_check
 
         model = SimpleNamespace(

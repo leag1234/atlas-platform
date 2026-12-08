@@ -1,5 +1,8 @@
 """Owner defects observed 2026-10-23; parser, delivery and provenance regressions."""
 
+import os
+from unittest.mock import patch
+
 import unittest
 
 from services.orchestrator.appearance import extract_svg
@@ -10,6 +13,11 @@ DIAGRAM, EXPLANATION = delivery.DIAGRAM, delivery.EXPLANATION
 
 
 class DiagramReliabilityTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     def test_observed_flowchart_and_valid_sequence_survive_json_and_sse(self) -> None:
         broken = "```mermaid\nflowchart LR\nHeat[🔥 Chaleur] --> PowerPiston[Piston Moteur\\n(Transmet la force)]\n```"
         sequence = "```mermaid\nsequenceDiagram\nA->>B: Heat\n```"

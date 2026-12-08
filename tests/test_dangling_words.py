@@ -1,7 +1,9 @@
 """A removed source never leaves the words that introduced it (staging -173)."""
 
 import time
+import os
 import unittest
+from unittest.mock import patch
 
 from services.orchestrator.dangling_words import repair
 from services.orchestrator.source_truth import (
@@ -21,6 +23,11 @@ def rendered(text: str, retrieved: frozenset[str] = frozenset()) -> str:
 
 
 class RealShapeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     def test_staging_173_sentence_reads_whole(self) -> None:
         text = (
             f"D'après mes connaissances (à vérifier sur [docs.example]({GONE}), "
@@ -174,6 +181,11 @@ class LinearTimeTests(unittest.TestCase):
 
 
 class SeparatorRunTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     """Staging -176: "« ... » — :" left before a link once its label went."""
 
     def test_staging_176_dash_and_colon(self) -> None:

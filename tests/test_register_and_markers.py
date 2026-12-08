@@ -291,6 +291,11 @@ class SentenceTests(unittest.TestCase):
 
 
 class MarkerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     def test_bracketed_markers_and_tool_names_are_removed(self) -> None:
         answer = (
             "- drapeau.png ([unverified source] SVG converti en image PNG)\n"

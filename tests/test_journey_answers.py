@@ -254,6 +254,10 @@ class TravelClaimsTests(unittest.TestCase):
         return checked
 
     def test_owner_defect_invented_walk_is_left_out_whole(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.owner_defect_invented_walk_is_left_out_whole()
+
+    def owner_defect_invented_walk_is_left_out_whole(self) -> None:
         answer = (
             f"Votre position, {STREET}, est à environ 18 minutes de marche du quai. "
             "Le TER 3105 part à 9h12 et arrive à 11h52."
@@ -275,6 +279,10 @@ class TravelClaimsTests(unittest.TestCase):
         self.assertNotIn("non vérifiée)", checked)
 
     def test_invented_rows_go_and_sourced_rows_stay(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.invented_rows_go_and_sourced_rows_stay()
+
+    def invented_rows_go_and_sourced_rows_stay(self) -> None:
         answer = (
             "| Train | Départ | Arrivée |\n|---|---|---|\n"
             "| TER 3105 | 09:12 | 11:52 |\n| Correspondance | ~10h05 | 12h00 |\n\n"
@@ -290,6 +298,10 @@ class TravelClaimsTests(unittest.TestCase):
         self.assertIn("“Correspondance: ~10h05”, “Correspondance: 12h00”", note)
 
     def test_a_table_left_with_no_row_goes(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.a_table_left_with_no_row_goes()
+
+    def a_table_left_with_no_row_goes(self) -> None:
         answer = (
             "Voici les trains :\n\n| Départ | Arrivée |\n|---|---|\n"
             "| ~8h00 | ~10h30 |\n| ~9h00 | ~11h30 |\n\nVérifiez sur le site du transporteur."
@@ -299,6 +311,10 @@ class TravelClaimsTests(unittest.TestCase):
         self.assertIn("Vérifiez sur le site du transporteur.", checked)
 
     def test_ranges_are_one_value_and_never_half_marked(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.ranges_are_one_value_and_never_half_marked()
+
+    def ranges_are_one_value_and_never_half_marked(self) -> None:
         turn = turn_with()
         for answer, values in (
             (
@@ -316,6 +332,10 @@ class TravelClaimsTests(unittest.TestCase):
                 self.assertNotIn("(", checked)
 
     def test_parenthesis_holding_the_value_goes_alone(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.parenthesis_holding_the_value_goes_alone()
+
+    def parenthesis_holding_the_value_goes_alone(self) -> None:
         answer = (
             "Descendez à Gratte-Ciel (à 1 min à pied de la rue Fictive), puis "
             "prenez le bus 37 vers la gare. Le bus est indiqué sur le site du réseau."
@@ -346,6 +366,10 @@ class TravelClaimsTests(unittest.TestCase):
         self.assertTrue(checked.startswith("Gardez une marge."), checked)
 
     def test_note_goes_before_the_folded_source_list(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.note_goes_before_the_folded_source_list()
+
+    def note_goes_before_the_folded_source_list(self) -> None:
         answer = "La gare est à 2 km. Bon voyage.\n\n<details>\n<summary>Sources</summary>\n</details>"
         checked = turn_with().check(answer, "fr")
         before, after = checked.split("<details>")
@@ -436,6 +460,10 @@ class TravelClaimsTests(unittest.TestCase):
         self.assertEqual(turn.check("Cuire 10 minutes.", "fr"), "Cuire 10 minutes.")
 
     def test_note_language_follows_the_answer(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.note_language_follows_the_answer()
+
+    def note_language_follows_the_answer(self) -> None:
         turn = turn_with()
         for language, word in (
             ("en", "Not verified"),

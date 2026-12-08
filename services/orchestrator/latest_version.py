@@ -38,6 +38,9 @@ from dataclasses import dataclass
 import re
 from urllib.parse import urlsplit
 
+from services.orchestrator.invisible_review import enabled as invisible_review
+from services.orchestrator.invisible_review import record as record_invisible
+
 from services.orchestrator.search_freshness import STOP, fold
 
 # "latest", "current", "newest", "most recent", in the five answer languages.
@@ -371,6 +374,9 @@ def note(
     if any(version.number == best.number for version in named):
         return ""
     if not _newer(best.number, named[0].number):
+        return ""
+    if invisible_review():
+        record_invisible("latest_version", 1, "unchanged")
         return ""
     template = _NOTES.get(language, _NOTES["en"])
     return template.format(

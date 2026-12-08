@@ -143,6 +143,11 @@ class RankingTests(unittest.TestCase):
 
 
 class HintAndNoteTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     def test_hint_names_the_newest_and_its_page(self) -> None:
         hint = lv.hint(QUESTIONS["en"], BOTH)
         assert hint is not None
@@ -183,6 +188,11 @@ class HintAndNoteTests(unittest.TestCase):
 
 
 class PipelineTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     async def test_search_results_are_ranked_and_the_fetch_is_hinted(self) -> None:
         search = {
             "data": {

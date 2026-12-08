@@ -576,6 +576,10 @@ class AnswerTest(Base):
         self.assertEqual(data["source_urls"][0], "https://transitous.org/sources/")
 
     def test_answer_keeps_the_plan_and_loses_an_invented_direction(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.answer_keeps_the_plan_and_loses_an_invented_direction()
+
+    def answer_keeps_the_plan_and_loses_an_invented_direction(self) -> None:
         turn, data = self.planned_turn()
         answer = (
             data["rendered"]
@@ -729,6 +733,10 @@ class AnswerFactsTest(Base):
         self.assertNotIn("Not verified", checked)
 
     def test_after_a_plan_the_note_never_says_atlas_computes_no_route(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.after_a_plan_the_note_never_says_atlas_computes_no_route()
+
+    def after_a_plan_the_note_never_says_atlas_computes_no_route(self) -> None:
         turn, data = self.depart_turn()
         answer = (
             data["rendered"]
@@ -746,6 +754,10 @@ class AnswerFactsTest(Base):
                 self.assertNotIn("ne calcule pas encore", checked)
 
     def test_without_a_planner_the_note_still_says_so(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.without_a_planner_the_note_still_says_so()
+
+    def without_a_planner_the_note_still_says_so(self) -> None:
         turn = travel_claims.Turn(active=True, asked=["train to Boston?"])
         with patch.dict(os.environ, {"ATLAS_TRANSIT": "0"}):
             checked = turn.check("Take the Red Line towards Alewife at 12:10.", "en")
@@ -754,6 +766,10 @@ class AnswerFactsTest(Base):
     def test_a_planner_without_a_plan_never_says_atlas_computes_no_route(
         self,
     ) -> None:
+        with patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.a_planner_without_a_plan_never_says_atlas_computes_no_route()
+
+    def a_planner_without_a_plan_never_says_atlas_computes_no_route(self) -> None:
         # Staging -129 (Sydney): the planner found nothing and the note said
         # "Atlas does not compute routes yet".
         turn = travel_claims.Turn(active=True, asked=["train to the airport?"])

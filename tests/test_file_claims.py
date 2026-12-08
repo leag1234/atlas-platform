@@ -8,9 +8,11 @@ not have goes, with one code-written line of the measured figures instead.
 from __future__ import annotations
 
 from pathlib import Path
+import os
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from packages.doc_render import render
 from packages.doc_render.figures import measure
@@ -242,6 +244,11 @@ class HeldToFileTests(unittest.TestCase):
 
 
 class UnmetTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     def ledger(self, measured: bool) -> SimpleNamespace:
         from services.orchestrator import expectations
 

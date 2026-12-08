@@ -11,6 +11,8 @@ test becomes another day than the trip once that day has come (CI of
 """
 
 import unittest
+import os
+from unittest.mock import patch
 
 from services.orchestrator import travel_claims
 
@@ -23,6 +25,11 @@ def turn(asked: str, place: str, language: str, text: str) -> travel_claims.Turn
 
 
 class OpeningTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {"ATLAS_INVISIBLE_REVIEW": "off"})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
     def test_the_request_restated_still_opens_the_answer(self) -> None:
         checked = turn(
             "je dois etre a l'aeroport de Valmorel demain a 9h depuis chez moi",

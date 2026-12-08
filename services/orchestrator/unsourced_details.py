@@ -114,6 +114,8 @@ from packages import privacy
 from packages.ports import atlas_ports
 from services.orchestrator import dangling_words, encyclopedia, reference_fetch
 from services.orchestrator.dictation_cleanup import fast_profile
+from services.orchestrator.invisible_review import enabled as invisible_review
+from services.orchestrator.invisible_review import record as record_invisible
 from services.orchestrator.link_requests import own_words
 from services.orchestrator.grounding import STOP as STOP_WORDS
 from services.orchestrator.grounding import (
@@ -1595,9 +1597,9 @@ INSTRUCTION = (
     "For each listed detail: if an excerpt states the correct value, use the "
     "excerpt's value; otherwise remove the detail, or the part of the sentence that "
     "only exists to state it, so the sentence stays correct, natural and in its "
-    "language. When the sentence would lose its point without the detail, you may "
-    "instead keep it and write the MARKER right after it, so the person sees it "
-    "is not verified. Never add a name, date, number or title that is not already "
+    "language. When the sentence would lose its point without the detail, rewrite "
+    "the whole sentence to state the uncertainty in the answer's own words, or "
+    "remove the sentence. Never add a name, date, number or title that is not already "
     "in the sentence or in the excerpts. Keep the sentence's markdown (list marker, bold, "
     "links, citation markers) and every other word. If nothing correct remains, "
     "return an empty string for it.\n"
@@ -1713,6 +1715,7 @@ async def _revise(
     a quoted span names a work or a single capitalised word is a proper name.
     """
     direct = [detail for detail in details if not detail.borderline]
+    marker_allowed = not invisible_review()
     candidates = _targets([detail for detail in details if detail.borderline])
     targets = [
         (start, min(end, len(body)), texts)
@@ -1730,8 +1733,9 @@ async def _revise(
             + "; ".join(texts)
             for number, (start, end, texts) in enumerate(candidates, start=1)
         )
+    marker_line = f"MARKER: {marker(language)}\n\n" if marker_allowed else "\n"
     content = (
-        f"LANGUAGE: {language}\nMARKER: {marker(language)}\n\nSENTENCES:\n{numbered}\n\n"
+        f"LANGUAGE: {language}\n{marker_line}SENTENCES:\n{numbered}\n\n"
         f"SOURCE EXCERPTS:\n{excerpts(body, details, passages) or '(none)'}"
     )
     payload: dict[str, object] = {
@@ -2185,10 +2189,14 @@ def streamed_check(
         report.kinds[detail.kind] = report.kinds.get(detail.kind, 0) + 1
     note = ""
     if found:
-        template = STREAM_NOTE.get(language, STREAM_NOTE["en"])
-        note = "*" + template.format(details=_listed(found)) + "*"
-        report.marked = 1
-        report.revised = "noted"
+        if invisible_review():
+            report.revised = "suppressed"
+            record_invisible("unsourced_details_stream", len(found), "unchanged")
+        else:
+            template = STREAM_NOTE.get(language, STREAM_NOTE["en"])
+            note = "*" + template.format(details=_listed(found)) + "*"
+            report.marked = 1
+            report.revised = "noted"
     else:
         report.revised = "skipped:none"
     report.seconds = report.match_seconds = time.monotonic() - started
@@ -2290,7 +2298,13 @@ async def review(
     if len(found) > max(3, UNCOVERED_SHARE * report.details):
         report.revised = "skipped:uncovered"
         final = answer
-        if consulted and report.mode in {"mark", "revise_mark"}:
+        if invisible_review():
+            record_invisible("unsourced_details_uncovered", len(found), "unchanged")
+        if (
+            consulted
+            and report.mode in {"mark", "revise_mark"}
+            and not invisible_review()
+        ):
             # Not rewritten (most of it would go), never presented as sourced.
             final, report.marked = uncovered_note(answer, found, language)
         report.seconds = time.monotonic() - started
@@ -2333,7 +2347,12 @@ async def review(
                 report.unsupported_after = len(after)
     elif not found:
         report.revised = "skipped:none"
-    if consulted and remaining and report.mode in {"mark", "revise_mark"}:
+    if (
+        consulted
+        and remaining
+        and report.mode in {"mark", "revise_mark"}
+        and not invisible_review()
+    ):
         final, report.marked = mark(final, remaining, language)
     final = with_sources(final, report.reference_urls)
     report.seconds = time.monotonic() - started

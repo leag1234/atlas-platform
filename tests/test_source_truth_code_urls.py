@@ -2,6 +2,7 @@
 an SVG logo's xmlns became "[unverified source]" and the copied file broke)."""
 
 import unittest
+from unittest.mock import patch
 
 from services.orchestrator.source_truth import without_unretrieved
 
@@ -30,18 +31,30 @@ class CodeUrlTests(unittest.TestCase):
         self.assertIn("http://www.w3.org/2000/svg", without_unretrieved(text, set()))
 
     def test_unretrieved_citation_in_prose_is_still_removed(self) -> None:
+        with patch.dict("os.environ", {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.unretrieved_citation_in_prose_is_still_removed()
+
+    def unretrieved_citation_in_prose_is_still_removed(self) -> None:
         text = SVG + "\nSource: https://invented.example/logo-history\n"
         cleaned = without_unretrieved(text, set())
         self.assertNotIn("https://invented.example/logo-history", cleaned)
         self.assertIn('xmlns="http://www.w3.org/2000/svg"', cleaned)
 
     def test_inline_code_citation_stays_under_the_guard(self) -> None:
+        with patch.dict("os.environ", {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.inline_code_citation_stays_under_the_guard()
+
+    def inline_code_citation_stays_under_the_guard(self) -> None:
         cleaned = without_unretrieved(
             "See `https://invented.example/page` for details.", set()
         )
         self.assertNotIn("https://invented.example/page", cleaned)
 
     def test_mermaid_behaviour_is_unchanged(self) -> None:
+        with patch.dict("os.environ", {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.mermaid_behaviour_is_unchanged()
+
+    def mermaid_behaviour_is_unchanged(self) -> None:
         text = "```mermaid\nflowchart LR\n  A[https://invented.example/x] --> B\n```\n"
         cleaned = without_unretrieved(text, set())
         self.assertNotIn("https://invented.example/x", cleaned)
@@ -69,6 +82,10 @@ class CanonicalUrlTests(unittest.TestCase):
                 )
 
     def test_another_page_of_the_same_site_is_still_removed(self) -> None:
+        with patch.dict("os.environ", {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.another_page_of_the_same_site_is_still_removed()
+
+    def another_page_of_the_same_site_is_still_removed(self) -> None:
         cleaned = without_unretrieved(
             "See https://www.python.org/downloads/release/python-3152/ today.",
             {"https://www.python.org/downloads"},
@@ -78,6 +95,10 @@ class CanonicalUrlTests(unittest.TestCase):
 
 class InvalidAddressTests(unittest.TestCase):
     def test_addresses_the_parser_refuses_do_not_break_the_answer(self) -> None:
+        with patch.dict("os.environ", {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.addresses_the_parser_refuses_do_not_break_the_answer()
+
+    def addresses_the_parser_refuses_do_not_break_the_answer(self) -> None:
         for cited in (
             "https://[bad/x",
             "https://example.com:abc/x",
@@ -93,6 +114,10 @@ class InvalidAddressTests(unittest.TestCase):
 
 class BareLabelTests(unittest.TestCase):
     def test_a_source_label_left_empty_is_dropped(self) -> None:
+        with patch.dict("os.environ", {"ATLAS_INVISIBLE_REVIEW": "off"}):
+            self.a_source_label_left_empty_is_dropped()
+
+    def a_source_label_left_empty_is_dropped(self) -> None:
         # Staging battery 2026-11-12: "**Source officielle :**" stayed empty
         # after its unretrieved link was removed.
         text = (

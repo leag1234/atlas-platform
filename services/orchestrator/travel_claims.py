@@ -41,6 +41,8 @@ from urllib.parse import urlsplit
 from packages import addressing
 from services.orchestrator import redirects, route_facts
 from services.orchestrator.grounding import Grounding, normalized
+from services.orchestrator.invisible_review import enabled as invisible_review
+from services.orchestrator.invisible_review import record as record_invisible
 from services.orchestrator.location import Position
 
 # "price" is a fare or fee; "route" is a sentence, a parenthesis or a table
@@ -2280,6 +2282,7 @@ class Turn:
     started: float = field(default_factory=time.monotonic, repr=False)
     held: bool = False
     marked: int = 0
+    suppressed: int = 0
     # The texts read, each with the page it came from (travel_rebuild).
     linked: list[tuple[str, str]] = field(default_factory=list, repr=False)
     # Pages read that are about another place than the trip's (page keys,
@@ -2879,6 +2882,8 @@ class Turn:
 
     def left_out(self, body: str, found: Findings, language: str) -> str:
         """The body without what ``found`` holds, and one note."""
+        if invisible_review():
+            return self.kept(body, found)
         return "\n\n".join(
             part for part in (self.kept(body, found), found.note(language)) if part
         )
@@ -2892,13 +2897,23 @@ class Turn:
         if not found:
             return answer
         self.marked = len(found)
+        if invisible_review():
+            self.suppressed = len(found)
+            record_invisible("travel_claims", len(found), "removed")
+        else:
+            self.suppressed = 0
         answer = self.left_out(body, found, language)
         if fold:
             answer += "\n\n" + fold + footer
         return answer.rstrip()
 
     def metadata(self) -> dict[str, Any]:
-        return {"active": self.active, "marked": self.marked, "held": self.held}
+        return {
+            "active": self.active,
+            "marked": self.marked,
+            "held": self.held,
+            "suppressed": self.suppressed,
+        }
 
 
 current: ContextVar[Turn | None] = ContextVar("travel_claims", default=None)
