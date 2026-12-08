@@ -206,6 +206,9 @@ TRANSIENT_ERRORS = frozenset(
 CLOSABLE_STOPS = frozenset(
     {"loop_detected", "tool_calls", "search_limit", "fetch_limit"}
 )
+REPEATED_FAILURE_MARK = (
+    CLOSED_PREFIX + " a step kept failing, so no more steps can be run."
+)
 
 
 def repeated_call_result(previous: Mapping[str, object] | None) -> dict[str, object]:
@@ -251,10 +254,34 @@ def loop_closing_instruction(language: str) -> str:
     )
 
 
+def repeated_failure_closing_instruction(language: str) -> str:
+    """The instruction of the closing call when a Work step kept failing."""
+    return (
+        REPEATED_FAILURE_MARK + "\n"
+        "No tool is available for the rest of this turn. Rules for the answer "
+        "you write now:\n"
+        "1. Write the final answer for the user from the results already "
+        "obtained in this conversation when they are relevant, and from your "
+        "own knowledge where they are silent.\n"
+        "2. Say in one short sentence that a step kept failing, then say what "
+        "could still be answered. Do not invent it. Never call this an outage, "
+        "a quota or an error.\n"
+        "3. Do not recount what was tried: no attempts, no tool names. Do not "
+        "describe your plan, and never announce what you are going to write: "
+        "write the answer itself.\n"
+        "4. Give no source name, link or consultation date that was not "
+        "retrieved in this conversation." + answer_instruction(language)
+    )
+
+
 def stop_closing_instruction(
     reason: str, counts: Mapping[str, int], language: str
 ) -> str:
     """The closing instruction for a stop of CLOSABLE_STOPS."""
+    from services.orchestrator.tool_failures import STOP_REASON
+
+    if reason == STOP_REASON:
+        return repeated_failure_closing_instruction(language)
     if reason in STEP_LIMITS:
         return step_closing_instruction(reason, counts, language)
     return loop_closing_instruction(language)

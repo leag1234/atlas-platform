@@ -377,6 +377,8 @@ def failed_search_answer(code: str, detail: str, language: str) -> str:
 
 
 def unavailable(question: str, language: str) -> str:
+    from services.orchestrator.visual_copy import copy
+
     labels = {
         "fr": "Je n’ai pas pu récupérer de liens vérifiés. Termes à rechercher :",
         "de": "Ich konnte keine verifizierten Links abrufen. Suchbegriffe:",
@@ -384,6 +386,12 @@ def unavailable(question: str, language: str) -> str:
         "es": "No pude obtener enlaces verificados. Términos de búsqueda:",
         "it": "Non ho potuto recuperare link verificati. Termini di ricerca:",
     }
-    terms = re.sub(r"[\n\r`<>#*\[\]]", " ", question)
-    terms = re.sub(r"https?://\S+", "", terms)
-    return labels.get(language, labels["en"]) + "\n\n" + terms[:500].strip()
+    action = copy(language, "link_action")
+    from services.orchestrator.degraded_answers import degraded_answers_enabled
+
+    if not degraded_answers_enabled():
+        terms = re.sub(r"[\n\r`<>#*\[\]]", " ", question)
+        terms = re.sub(r"https?://\S+", "", terms)
+        return labels.get(language, labels["en"]) + "\n\n" + terms[:500].strip()
+    label = labels.get(language, labels["en"])
+    return label.split(". ", 1)[0] + ". " + action

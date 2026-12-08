@@ -1,6 +1,7 @@
 """Owner 2026-10-21: generation/search boundary and localized QR categories."""
 
 import json
+import os
 import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -25,12 +26,13 @@ class ContinuationTests(unittest.IsolatedAsyncioTestCase):
         for question, expected in cases:
             with (
                 self.subTest(question=question),
-                patch.dict("os.environ", {"ATLAS_STABLE": "0"}),
+                patch.dict("os.environ", {"ATLAS_STABLE": "0", "ATLAS_DEV_GPU": "1"}),
                 patch(
                     "services.orchestrator.chat_pipeline.process_image", new=AsyncMock()
                 ) as generate,
                 patch(
-                    "services.orchestrator.capability_strategy.finish", new=AsyncMock()
+                    "services.orchestrator.capability_strategy.finish",
+                    new=AsyncMock(return_value=None),
                 ) as visual,
                 patch(
                     "services.orchestrator.chat_pipeline.GatewayModel.connect",
@@ -118,6 +120,44 @@ class ContinuationTests(unittest.IsolatedAsyncioTestCase):
                         self.assertNotIn("Payload:", item.reponse)
 
     async def test_localized_partial_results_and_errors(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_DEGRADED_ANSWERS": "off"}):
+            for language in ("fr", "en", "de", "es", "it"):
+                request = ChatRequest.model_validate(
+                    {
+                        "messages": [
+                            {"role": "user", "content": "Find cat photos online"}
+                        ],
+                        "lang": language,
+                    }
+                )
+                for output, expected in (
+                    (
+                        {"data": {"markdown": "", "found": 1, "requested": 5}},
+                        copy(language, "partial").format(found=1, requested=5),
+                    ),
+                    (
+                        {
+                            "error": "quota_exceeded",
+                            "provider": "serpapi",
+                            "provider_status": 429,
+                        },
+                        copy(language, "quota") + " (serpapi HTTP 429)",
+                    ),
+                    ({"error": "visual_request_timeout"}, copy(language, "timeout")),
+                    (
+                        {"error": "invalid_arguments", "message": "English diagnostic"},
+                        copy(language, "invalid"),
+                    ),
+                ):
+                    with patch(
+                        "services.orchestrator.chat_pipeline.ChatTools.execute",
+                        new=AsyncMock(return_value=output),
+                    ):
+                        item = Interaction()
+                        await finish(request, item, (Call("test", "web_images", "{}"),))
+                        self.assertEqual(item.reponse.strip(), expected)
+
+    async def test_invalid_arguments_do_not_finalize_in_degraded_mode(self) -> None:
         for language in ("fr", "en", "de", "es", "it"):
             request = ChatRequest.model_validate(
                 {
@@ -144,13 +184,15 @@ class ContinuationTests(unittest.IsolatedAsyncioTestCase):
                     copy(language, "invalid"),
                 ),
             ):
+                if output.get("error") != "invalid_arguments":
+                    continue
                 with patch(
                     "services.orchestrator.chat_pipeline.ChatTools.execute",
                     new=AsyncMock(return_value=output),
                 ):
                     item = Interaction()
                     await finish(request, item, (Call("test", "web_images", "{}"),))
-                    self.assertEqual(item.reponse.strip(), expected)
+                    self.assertEqual(item.reponse, "")
 
     def test_tool_level_localization_and_precise_count(self) -> None:
         with (

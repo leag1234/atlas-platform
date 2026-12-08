@@ -2614,11 +2614,19 @@ async def _process(
         finish as finish_visual,
     )
 
+    visual_degraded: dict[str, object] | None = None
+    visual_calls: tuple[Call, ...] | None = None
     if not request.continuation and not request.has_attachments:
         visual_calls = strategy(request.user_text)
         if visual_calls and artifact_intent is None:
-            await finish_visual(request, item, visual_calls)
-            return
+            visual_failure = await finish_visual(request, item, visual_calls)
+            if visual_failure is None:
+                return
+            if (
+                isinstance(visual_failure, dict)
+                and visual_failure.get("error") == "invalid_arguments"
+            ):
+                visual_degraded = visual_failure
     drawing = (
         not request.continuation
         and not request.has_attachments
@@ -2719,6 +2727,8 @@ async def _process(
     # (Strict): the turn answers from the tools it has, never a search refusal.
     if request.continuation or appearance or not privacy.tool_allowed("web_search"):
         discovery = ()
+    if visual_degraded is not None:
+        discovery = (*discovery, *(visual_calls or ()))
     image_context: str | None = None
     image_cost = Decimal(0)
     # The device-timings heuristic (short question with a capitalised token) must not
@@ -3281,6 +3291,11 @@ async def _process(
             final_messages=constraint_messages,
             retry_web=True,
             initial_calls=discovery,
+            initial_tool_results=(
+                {call.id: visual_degraded for call in visual_calls or ()}
+                if visual_degraded is not None
+                else None
+            ),
             terminal_tools=(
                 frozenset({"generate_image"}) if not followup else frozenset()
             ),

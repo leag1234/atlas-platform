@@ -17,6 +17,7 @@ from services.orchestrator.closing import (
     TRANSIENT_ERRORS,
 )
 from services.orchestrator.code_verification import VerificationStatus
+from services.orchestrator.degraded_answers import degraded_answers_enabled
 from services.orchestrator.deadline import recovery_seconds
 from services.orchestrator.tool_failures import (
     SAME_FAILURE_STOP,
@@ -47,7 +48,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal, Protocol, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from packages.validation import describe_validation
@@ -350,6 +351,7 @@ async def run(
     final_only: bool = False,
     before_final: Callable[[list[str]], str | None] | None = None,
     after_tools: Callable[[list[tuple[str, Message]]], str | None] | None = None,
+    initial_tool_results: dict[str, Message] | None = None,
 ) -> Result:
     result = CodeResult() if limits.code_mode else Result()
     deadline = clock() + limits.wall_clock
@@ -410,6 +412,7 @@ async def run(
     closed = False
     protocol_recovered = False
     links_recovered = False
+    links_degraded = False
     retrieved: set[str] = set()
     tool_urls: set[str] = set()
     answer_parts: list[str] = []
@@ -573,7 +576,11 @@ async def run(
         )
         text = (
             await closing_answer(reason)
-            if reason in CLOSABLE_STOPS and not closed
+            if (
+                reason in CLOSABLE_STOPS
+                or (degraded_answers_enabled() and reason == STOP_REASON)
+            )
+            and not closed
             else None
         )
         logging.getLogger(__name__).warning(
@@ -889,15 +896,39 @@ async def run(
                                 {"role": "system", "content": instruction()}
                             )
                             continue
-                        complete_text = unavailable(
-                            fallback_terms(
-                                query.question,
-                                tuple(
-                                    str(m.get("content", "")) for m in (history or [])
+                        if degraded_answers_enabled() and not links_degraded:
+                            links_degraded = True
+                            messages.append(
+                                {
+                                    "role": "user",
+                                    "content": (
+                                        unavailable(
+                                            fallback_terms(
+                                                query.question,
+                                                tuple(
+                                                    str(m.get("content", ""))
+                                                    for m in (history or [])
+                                                ),
+                                            ),
+                                            query.lang,
+                                        )
+                                        + " Answer the request from what this turn "
+                                        "has, and say that fact once."
+                                    ),
+                                }
+                            )
+                            continue
+                        if not degraded_answers_enabled():
+                            complete_text = unavailable(
+                                fallback_terms(
+                                    query.question,
+                                    tuple(
+                                        str(m.get("content", ""))
+                                        for m in (history or [])
+                                    ),
                                 ),
-                            ),
-                            query.lang,
-                        )
+                                query.lang,
+                            )
                     result.text, result.state = complete_text, "done"
                     return result
             # Browser rendering retains interrupted prose. API clients receive
@@ -1240,19 +1271,25 @@ async def run(
                 result.tool_calls += 1
                 counts["web_search" if call.name == "web_images" else call.name] += 1
                 tool_started = clock()
-                output = await invoke(
-                    references.reopen(call)
-                    if references is not None and call.name == "reopen_result"
-                    else tools.execute(
-                        call,
-                        min(
-                            (LONG_TOOL_SECONDS.get(call.name, 125))
-                            if limits.code_mode
-                            else 15,
-                            remaining(),
+                if initial_tool_results is not None and call.id in initial_tool_results:
+                    output: Message = initial_tool_results.pop(call.id)
+                else:
+                    output = cast(
+                        Message,
+                        await invoke(
+                            references.reopen(call)
+                            if references is not None and call.name == "reopen_result"
+                            else tools.execute(
+                                call,
+                                min(
+                                    (LONG_TOOL_SECONDS.get(call.name, 125))
+                                    if limits.code_mode
+                                    else 15,
+                                    remaining(),
+                                ),
+                            )
                         ),
                     )
-                )
                 if not isinstance(output, dict):
                     raise ValueError("invalid_tool_response")
                 if limits.code_mode:
