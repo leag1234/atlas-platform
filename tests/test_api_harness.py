@@ -302,3 +302,17 @@ class AtlasCodeNgHarnessTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NgReachableTests(unittest.TestCase):
+    def test_the_public_name_keeps_the_harness_and_routes_to_atlas_code(self) -> None:
+        import api_routing
+
+        from services.orchestrator import api_harness
+
+        selected = api_routing.select_public_model("atlas-code-ng")
+        self.assertTrue(api_harness.active(selected))
+        self.assertEqual(api_routing.tier(selected, "high")[0], "atlas-code")
+        self.assertFalse(
+            api_harness.active(api_routing.select_public_model("atlas-code"))
+        )
