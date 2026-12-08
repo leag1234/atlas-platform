@@ -32,21 +32,39 @@ def _run_hidden_tests(directory: Path, language: str) -> bool:
     return result.returncode == 0
 
 
-def _write_profile(path: Path, base_url: str, arm: Arm) -> None:
-    data = {
-        "model": arm.model,
-        "model_provider": "atlas",
-        "providers": {
-            "atlas": {
-                "name": "atlas",
-                "base_url": base_url,
-                "env_key": "ATLAS_API_KEY",
-            }
-        },
-    }
+def _toml(value: str) -> str:
+    return json.dumps(value)
+
+
+def _write_codex_home(home: Path, base_url: str, arm: Arm, work_dir: Path) -> None:
+    """A throwaway CODEX_HOME whose config points Codex at the arm's model.
+
+    Real Codex CLI options only: the provider, model and effort live in
+    config.toml; the key is read from ATLAS_API_KEY by the provider entry.
+    """
+    home.mkdir(parents=True, exist_ok=True)
+    lines = [
+        f"model = {_toml(arm.model)}",
+        'model_provider = "bench"',
+        'model_reasoning_summary = "none"',
+        'web_search = "disabled"',
+    ]
     if arm.effort:
-        data["model_reasoning_effort"] = arm.effort
-    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        lines.append(f"model_reasoning_effort = {_toml(arm.effort)}")
+    lines += [
+        "",
+        "[model_providers.bench]",
+        'name = "Atlas bench"',
+        f"base_url = {_toml(base_url)}",
+        'wire_api = "responses"',
+        'env_key = "ATLAS_API_KEY"',
+        "requires_openai_auth = false",
+        "supports_websockets = false",
+        "",
+        f"[projects.{_toml(str(work_dir))}]",
+        'trust_level = "trusted"',
+    ]
+    (home / "config.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def _load_key(env_file: Path) -> str:
@@ -66,24 +84,21 @@ def _run_codex(
     step_limit: int,
     events_path: Path,
 ) -> tuple[str, bool]:
-    profile_path = directory.parent / "codex-profile.json"
-    _write_profile(profile_path, base_url, arm)
+    del step_limit  # Codex has no step-limit option; the deadline bounds the run.
+    home = directory.parent / f"{directory.name}-codex-home"
+    _write_codex_home(home, base_url, arm, directory)
     command = [
         "codex",
         "exec",
-        "--profile",
-        str(profile_path),
         "--json",
-        "--events",
-        str(events_path),
-        "--deadline",
-        str(deadline_seconds),
-        "--step-limit",
-        str(step_limit),
+        "--skip-git-repo-check",
+        "--ephemeral",
+        "--dangerously-bypass-approvals-and-sandbox",
         "Read TASK.md and complete the request.",
     ]
     environment = os.environ.copy()
     environment["ATLAS_API_KEY"] = api_key
+    environment["CODEX_HOME"] = str(home)
     started = time.monotonic()
     try:
         result = subprocess.run(
@@ -100,8 +115,11 @@ def _run_codex(
             result.stdout,
             result.returncode != 0 and time.monotonic() - started >= deadline_seconds,
         )
-    except subprocess.TimeoutExpired:
-        return "", True
+    except subprocess.TimeoutExpired as expired:
+        partial = expired.stdout or ""
+        if isinstance(partial, bytes):
+            partial = partial.decode("utf-8", errors="replace")
+        return partial, True
 
 
 def run_one(
@@ -121,6 +139,13 @@ def run_one(
     if work_dir.exists():
         shutil.rmtree(work_dir)
     shutil.copytree(task_dir, work_dir)
+    # The hidden tests stay out of the agent's directory during the run.
+    hidden_dir = output_dir / f"{metadata['task_id']}-hidden"
+    if hidden_dir.exists():
+        shutil.rmtree(hidden_dir)
+    hidden_dir.mkdir(parents=True)
+    for hidden in work_dir.glob("test_hidden.*"):
+        shutil.move(str(hidden), hidden_dir / hidden.name)
     events_path = work_dir.parent / f"{metadata['task_id']}.jsonl"
     started = time.monotonic()
     transcript, deadline = _run_codex(
@@ -133,6 +158,12 @@ def run_one(
         events_path=events_path,
     )
     wall_time = time.monotonic() - started
+    # codex exec --json prints its events as JSON lines on stdout.
+    events_path.write_text(transcript, encoding="utf-8")
+    shutil.rmtree(work_dir.parent / f"{work_dir.name}-codex-home", ignore_errors=True)
+    for hidden in hidden_dir.iterdir():
+        shutil.copy2(hidden, work_dir / hidden.name)
+    shutil.rmtree(hidden_dir, ignore_errors=True)
     hidden_passed = _run_hidden_tests(work_dir, str(metadata["language"]))
     metrics = extract_metrics(
         hidden_tests_passed=hidden_passed,

@@ -184,6 +184,49 @@ class ReportTests(unittest.TestCase):
         self.assertIn("100.0", rendered)
 
 
+class RunnerTests(unittest.TestCase):
+    def test_hidden_tests_are_absent_during_the_run_and_back_for_grading(self) -> None:
+        import tempfile
+        from unittest.mock import patch
+
+        from tools.agent_bench import runner
+        from tools.agent_bench.arms import default_arms
+        from tools.agent_bench.tasks import generate_tasks
+
+        seen: dict[str, object] = {}
+
+        def fake_codex(directory: Path, **kwargs: object) -> tuple[str, bool]:
+            seen["hidden"] = sorted(p.name for p in directory.glob("test_hidden.*"))
+            home = directory.parent / f"{directory.name}-codex-home"
+            runner._write_codex_home(
+                home, "http://127.0.0.1:9/v1", default_arms()[0], directory
+            )
+            seen["config"] = (home / "config.toml").read_text(encoding="utf-8")
+            return '{"type":"turn.completed"}\n', False
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            generate_tasks(root / "tasks")
+            task_dir = sorted((root / "tasks").iterdir())[0]
+            with patch.object(runner, "_run_codex", fake_codex):
+                record = runner.run_one(
+                    task_dir=task_dir,
+                    output_dir=root / "out",
+                    base_url="http://127.0.0.1:9/v1",
+                    arm=default_arms()[0],
+                    api_key="fictional-key",
+                    deadline_seconds=5,
+                    step_limit=5,
+                )
+            work = root / "out" / task_dir.name
+            self.assertEqual(seen["hidden"], [])
+            self.assertTrue(list(work.glob("test_hidden.*")))
+            self.assertFalse((root / "out" / f"{task_dir.name}-codex-home").exists())
+        self.assertIn("model_providers.bench", str(seen["config"]))
+        self.assertNotIn("fictional-key", str(seen["config"]))
+        self.assertIn("hidden_tests_passed", str(record))
+
+
 class DryModeTests(unittest.TestCase):
     def test_dry_run_never_calls_model(self) -> None:
         import tempfile
