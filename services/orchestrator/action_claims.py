@@ -74,7 +74,12 @@ class Report:
 
 def enabled() -> bool:
     """Off unless ATLAS_ACTION_CLAIMS=on: measured on staging before any default."""
-    return os.environ.get("ATLAS_ACTION_CLAIMS", "off").strip().lower() in {"1", "on"}
+    from services.orchestrator.experiments import switch
+
+    return switch(
+        "ATLAS_ACTION_CLAIMS",
+        os.environ.get("ATLAS_ACTION_CLAIMS", "off").strip().lower(),
+    ) in {"1", "on"}
 
 
 def _clean(value: Any, limit: int) -> str:

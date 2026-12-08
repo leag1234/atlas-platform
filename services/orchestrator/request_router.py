@@ -194,7 +194,12 @@ def enabled() -> bool:
 
 
 def second_reading_enabled() -> bool:
-    return os.environ.get("ATLAS_SECOND_READING", "on") != "off"
+    from services.orchestrator.experiments import switch
+
+    return (
+        switch("ATLAS_SECOND_READING", os.environ.get("ATLAS_SECOND_READING", "on"))
+        != "off"
+    )
 
 
 def decision(request: object) -> Decision | None:

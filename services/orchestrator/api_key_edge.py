@@ -30,6 +30,7 @@ from services.orchestrator.daily_budget import (
     CostReservation,
     DailyLedger,
 )
+from services.orchestrator.experiments import APPLIED_HEADER, bind, reset
 from services.orchestrator.project_ui import broker_identity
 from services.retrieval.project_identity import ProjectError
 
@@ -264,6 +265,15 @@ async def authenticate(
         refused = apply_privacy(request, request.headers.get("x-atlas-privacy"))
         if refused is not None:
             return refused
+        experiment_applied = bind(
+            request.headers.get("x-atlas-experiment", ""),
+            (
+                principal.id,
+                "api-key:" + principal.id,
+                principal.subject,
+                principal.budget_user,
+            ),
+        )
         # Discard every client identity assertion, including the user budget selector.
         request.scope["headers"] = [
             (name, value)
@@ -276,8 +286,11 @@ async def authenticate(
             del request._headers
         response = await next_call(request)
         response.headers["Cache-Control"] = "no-store"
+        if experiment_applied:
+            response.headers[APPLIED_HEADER] = ",".join(experiment_applied)
         # The level this request was served at (raised by the body field if any).
         response.headers[privacy.APPLIED_HEADER] = request.state.privacy
+        reset()
         return response
     except PermissionError as exc:
         if store is not None and principal is not None:
