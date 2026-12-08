@@ -128,7 +128,7 @@ def add_loop_note(messages: list[Any]) -> tuple[list[Any], LoopSignal | None]:
     if signal is None:
         return messages, None
     note = Message(role="system", content=LOOP_NOTE.format(**signal.__dict__))
-    logging.getLogger("atlas.api").info(
+    logging.getLogger("atlas.api").warning(
         json.dumps(
             {
                 "event": "api_harness loop note",
@@ -253,7 +253,7 @@ async def review_answer(
 
 
 def log_review(report: dict[str, Any]) -> None:
-    logging.getLogger("atlas.api").info(
+    logging.getLogger("atlas.api").warning(
         json.dumps(
             {
                 "event": "api_harness final report",
