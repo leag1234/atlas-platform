@@ -19,7 +19,7 @@ from .tasks import TASKS, generate_tasks, load_task
 
 def _run_hidden_tests(directory: Path, language: str) -> bool:
     if language == "python":
-        command = ["python3", "test_hidden.py"]
+        command = ["python3", "-m", "unittest", "-q", "test_hidden"]
     else:
         command = ["node", "test_hidden.js"]
     result = subprocess.run(
