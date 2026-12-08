@@ -234,13 +234,21 @@ async def _complete(payload: dict[str, Any], seconds: float) -> dict[str, Any]:
     )
 
 
+def _check_profile() -> str:
+    from services.orchestrator.dictation_cleanup import fast_profile
+
+    return fast_profile()
+
+
 def _payload(
     messages: list[dict[str, str]], tokens: int, budget: Decimal
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "messages": messages,
         "tools": [],
-        "profile": "check",
+        # A public profile the gateway accepts: "check" is none, and every
+        # call was refused (invalid_profile) until 2026-12-08.
+        "profile": _check_profile(),
         "max_tokens": tokens,
         "timeout": CHECK_SECONDS,
         "budget_eur": str(budget),
