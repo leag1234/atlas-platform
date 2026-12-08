@@ -96,6 +96,7 @@ NOTICES = {
     "upstream_timeout": "Web search timed out; no verified results were obtained.",
     "empty_results": "The search engines returned no matching results. This does not establish that no information exists.",
     "partial_results": "Search returned partial results; some sources were unavailable or too few web results were found.",
+    "privacy_no_web": "This privacy level does not use web search: this answer comes from the model's own knowledge, which may be out of date, and recent events were not checked.",
 }
 
 

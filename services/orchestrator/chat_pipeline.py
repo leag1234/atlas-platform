@@ -128,24 +128,28 @@ def search_failure_notice(outcome: str, language: str) -> str:
             "upstream_timeout": "La recherche web a expiré ; aucun résultat vérifié n’a été obtenu.",
             "empty_results": "Les moteurs de recherche n’ont renvoyé aucun résultat correspondant. Cela ne prouve pas qu’aucune information n’existe.",
             "partial_results": "La recherche a renvoyé des résultats partiels ; certaines sources étaient indisponibles ou trop peu de résultats web ont été trouvés.",
+            "privacy_no_web": "Ce niveau de confidentialité n’utilise pas la recherche web : cette réponse vient des connaissances du modèle, qui peuvent être datées, et l’actualité récente n’a pas été vérifiée.",
         },
         "de": {
             "upstream_blocked": "Die Websuche wurde von vorgeschalteten Suchmaschinen blockiert; es wurden keine verifizierten Ergebnisse abgerufen.",
             "upstream_timeout": "Bei der Websuche ist eine Zeitüberschreitung aufgetreten; es wurden keine verifizierten Ergebnisse abgerufen.",
             "empty_results": "Die Suchmaschinen lieferten keine passenden Ergebnisse. Das beweist nicht, dass keine Informationen existieren.",
             "partial_results": "Die Suche lieferte unvollständige Ergebnisse; einige Quellen waren nicht verfügbar oder es wurden zu wenige Webergebnisse gefunden.",
+            "privacy_no_web": "Diese Datenschutzstufe nutzt keine Websuche: Diese Antwort stammt aus dem Wissen des Modells, das veraltet sein kann, und aktuelle Ereignisse wurden nicht geprüft.",
         },
         "es": {
             "upstream_blocked": "Los motores de búsqueda ascendentes bloquearon la búsqueda web; no se obtuvieron resultados verificados.",
             "upstream_timeout": "La búsqueda web agotó el tiempo de espera; no se obtuvieron resultados verificados.",
             "empty_results": "Los motores de búsqueda no devolvieron resultados coincidentes. Esto no demuestra que no exista información.",
             "partial_results": "La búsqueda devolvió resultados parciales; algunas fuentes no estaban disponibles o se encontraron muy pocos resultados web.",
+            "privacy_no_web": "Este nivel de privacidad no usa la búsqueda web: esta respuesta procede de los conocimientos del modelo, que pueden estar desactualizados, y no se han comprobado los hechos recientes.",
         },
         "it": {
             "upstream_blocked": "La ricerca web è stata bloccata dai motori a monte; non sono stati ottenuti risultati verificati.",
             "upstream_timeout": "La ricerca web è scaduta; non sono stati ottenuti risultati verificati.",
             "empty_results": "I motori di ricerca non hanno restituito risultati corrispondenti. Questo non dimostra che non esistano informazioni.",
             "partial_results": "La ricerca ha restituito risultati parziali; alcune fonti non erano disponibili oppure sono stati trovati troppo pochi risultati web.",
+            "privacy_no_web": "Questo livello di riservatezza non usa la ricerca web: questa risposta deriva dalle conoscenze del modello, che possono essere datate, e i fatti recenti non sono stati verificati.",
         },
     }
     return notices.get(language, NOTICES).get(outcome, NOTICES[outcome])
@@ -2161,6 +2165,26 @@ async def _process_request(request: ChatRequest, item: Interaction) -> None:
         item.reponse += notice
         if sink := sink_context.get():
             await sink({"delta": {"content": notice}})
+    from packages import privacy as privacy_level
+    from services.orchestrator import request_router as router_state
+
+    routed_now = router_state.decision(request)
+    if (
+        item.state == "done"
+        and routed_now is not None
+        and (routed_now.kind == "research" or routed_now.needs_research)
+        and not privacy_level.allows("web_search")
+        and not LIMIT_CLOSED.get()
+    ):
+        # A turn that needs research at a level that forbids web search says so
+        # by code: a small owned model answered recent events from its own
+        # knowledge as if they were checked (strict privacy POC, staging
+        # 2026-12-08).
+        notice = search_failure_notice("privacy_no_web", request.lang)
+        if notice not in item.reponse:
+            item.reponse += "\n\n" + notice
+            if sink := sink_context.get():
+                await sink({"delta": {"content": "\n\n" + notice}})
     if (
         item.state == "done"
         and any(not d.reused for d in request.documents)
