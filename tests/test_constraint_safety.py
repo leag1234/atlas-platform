@@ -877,3 +877,45 @@ class SecondReading(ModelProfile):
 
     def test_the_reading_rule_names_material(self) -> None:
         self.assertIn("is material, never", verify.READ_SYSTEM)
+
+
+class OwnedModelReview(ModelProfile):
+    """On owned inference only, the model steps run only when the operator says
+    the owned model can review (staging 2026-12-08)."""
+
+    def test_strict_uses_code_unless_the_owned_model_reviews(self) -> None:
+        from packages import privacy
+
+        with mock.patch.dict(os.environ, {"ATLAS_ANSWER_CONSTRAINTS": "full"}):
+            os.environ.pop("ATLAS_OWNED_MODEL_REVIEW", None)
+            self.assertEqual(pipeline.mode(), "full")
+            token = privacy.elevate(privacy.STRICT)
+            try:
+                self.assertEqual(pipeline.mode(), "code")
+                gateway = Gateway(
+                    read={
+                        "constraints": [
+                            {
+                                "kind": "contains",
+                                "scope": "answer",
+                                "quote": "the reminder",
+                                "statement": "contains it",
+                                "text": "Ferry at noon",
+                            }
+                        ]
+                    }
+                )
+                outcome = run(
+                    pipeline.enforce(
+                        [("user", "Rephrase: 'Ferry at noon, be on time.'")],
+                        "The ferry leaves at noon; please be on time.",
+                        language="en",
+                        complete=gateway,
+                    )
+                )
+                self.assertEqual(gateway.payloads, [])
+                self.assertEqual(outcome.note, "")
+                with mock.patch.dict(os.environ, {"ATLAS_OWNED_MODEL_REVIEW": "on"}):
+                    self.assertEqual(pipeline.mode(), "full")
+            finally:
+                privacy.reset(token)

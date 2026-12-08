@@ -38,6 +38,7 @@ import re
 import time
 from typing import Any, Awaitable, Callable, Sequence
 
+from packages import privacy
 from services.orchestrator.constraints import checks, phrases, verify
 from services.orchestrator.constraints.model import (
     Constraint,
@@ -77,7 +78,22 @@ REWRITABLE = frozenset(
 
 def mode() -> str:
     value = os.environ.get("ATLAS_ANSWER_CONSTRAINTS", "code").strip().casefold()
-    return value if value in {"off", "code", "full"} else "code"
+    chosen = value if value in {"off", "code", "full"} else "code"
+    if chosen == "full" and privacy.owned_only() and not owned_review():
+        # The model steps (reading, second reading, verdicts, rewrite) need a
+        # model able to review: on a small owned model they read the text to
+        # rephrase and a list of JSON fields as required content, confirmed
+        # them on a second reading, and the closing sentence told the person
+        # the reply failed the request (staging 2026-12-08). Code reading and
+        # checks stay.
+        return "code"
+    return chosen
+
+
+def owned_review() -> bool:
+    """Whether the owned server's model reviews constraints (strict privacy):
+    ATLAS_OWNED_MODEL_REVIEW=on for an operator whose owned model is able to."""
+    return os.environ.get("ATLAS_OWNED_MODEL_REVIEW", "").strip().casefold() == "on"
 
 
 def before_enabled() -> bool:
