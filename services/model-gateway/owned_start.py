@@ -259,14 +259,14 @@ async def ensure() -> None:
     own error."""
     folder = directory()
     if folder is None:
-        state = await health()
-        if state == "ready":
+        served = await health()
+        if served == "ready":
             return
         logging.getLogger(__name__).warning(
-            json.dumps({"event": UNAVAILABLE, "reason": state})
+            json.dumps({"event": UNAVAILABLE, "reason": served})
         )
         raise OwnedServerUnavailable(
-            UNAVAILABLE, retry_after=NOT_READY_RETRY_SECONDS, reason=state
+            UNAVAILABLE, retry_after=NOT_READY_RETRY_SECONDS, reason=served
         )
     if await answers():
         return
