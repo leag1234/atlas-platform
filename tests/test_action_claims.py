@@ -293,3 +293,12 @@ class DefaultTests(unittest.TestCase):
         with patch.dict("os.environ", {}, clear=False) as env:
             env.pop("ATLAS_ACTION_CLAIMS", None)
             self.assertFalse(action_claims.enabled())
+
+
+class GatewayProfileTests(unittest.TestCase):
+    def test_the_check_call_uses_a_profile_the_gateway_accepts(self) -> None:
+        from packages.profiles import accepted_profile
+        from decimal import Decimal
+
+        payload = action_claims._payload([], 10, Decimal("0.01"))
+        self.assertTrue(accepted_profile(payload["profile"]))
