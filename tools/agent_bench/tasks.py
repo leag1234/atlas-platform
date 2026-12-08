@@ -253,11 +253,30 @@ def _python_task(root: Path, spec: TaskSpec) -> None:
 
             import unittest
 
+            class Indexed(list):
+                # A list that answers membership from an index and records a full scan.
+
+                def __init__(self, items):
+                    super().__init__(items)
+                    self.index = set(self)
+                    self.scanned = False
+
+                def __iter__(self):
+                    self.scanned = True
+                    return super().__iter__()
+
+                def __contains__(self, item):
+                    return item in self.index
+
             class HiddenTest(unittest.TestCase):
                 def test_hidden(self):
+                    # Deterministic: the slow path walks the whole list, the
+                    # fast one asks the container directly (no wall-clock bound).
+                    values = Indexed(range(200000))
+                    result, _ = timing(contains, values, 199999)
+                    self.assertIs(result, True)
+                    self.assertFalse(values.scanned)
                     values = list(range(200000))
-                    _, elapsed = timing(contains, values, 199999)
-                    self.assertLess(elapsed, 0.001)
                     self.assertIs(contains(values, 199999), True)
                     self.assertIs(contains(values, -1), False)
                     self.assertIs(contains([], 0), False)
