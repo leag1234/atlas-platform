@@ -1383,3 +1383,26 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnedRouterDeadlineTests(unittest.TestCase):
+    """On owned inference only, the routing bound follows the owned server (staging
+    2026-12-08: the shared 2 s ran out on every strict request of an owner-hosted server)."""
+
+    def test_strict_uses_the_owned_bound_and_standard_keeps_its_own(self) -> None:
+        from packages import privacy
+        from services.orchestrator import request_router
+
+        with patch.dict(os.environ, {"ATLAS_MODEL_ROUTER_TIMEOUT": "2"}, clear=False):
+            os.environ.pop("ATLAS_OWNED_ROUTER_SECONDS", None)
+            self.assertEqual(request_router.timeout(), 2.0)
+            token = privacy.elevate(privacy.STRICT)
+            try:
+                self.assertEqual(request_router.timeout(), 15.0)
+                with patch.dict(os.environ, {"ATLAS_OWNED_ROUTER_SECONDS": "8"}):
+                    self.assertEqual(request_router.timeout(), 8.0)
+                with patch.dict(os.environ, {"ATLAS_OWNED_ROUTER_SECONDS": "90"}):
+                    with self.assertRaises(ValueError):
+                        request_router.timeout()
+            finally:
+                privacy.reset(token)

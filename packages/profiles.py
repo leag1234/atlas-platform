@@ -245,6 +245,34 @@ def chat_seconds(owned: bool) -> float:
     return seconds
 
 
+# The routing decision's bound on the shared providers is ATLAS_MODEL_ROUTER_TIMEOUT (2 s by
+# default). On owned inference only it follows the owned server, like chat_seconds: on an
+# owner-hosted llama.cpp server every strict routing call ran out at 2 s and the local fallback
+# sent a reformulation and a JSON extraction to a file deliverable (staging 2026-12-08).
+OWNED_ROUTER_SECONDS = (2.0, 30.0)
+
+
+def owned_router_seconds() -> float:
+    """The routing decision's bound when only the owned server may answer: ``router_seconds``
+    of ``owned-vllm`` in services/model-gateway/providers.yaml, measured on its hardware, or
+    ATLAS_OWNED_ROUTER_SECONDS for an operator whose server is faster or slower (2 to 30 s)."""
+    raw = os.environ.get("ATLAS_OWNED_ROUTER_SECONDS", "").strip()
+    if not raw:
+        import yaml
+
+        path = Path(__file__).resolve().parents[1] / "services/model-gateway"
+        preset = yaml.safe_load(path.joinpath("providers.yaml").read_text())
+        raw = str(preset["owned-vllm"].get("router_seconds", OWNED_ROUTER_SECONDS[0]))
+    try:
+        seconds = float(raw)
+    except ValueError:
+        raise ValueError("invalid_owned_router_seconds") from None
+    low, high = OWNED_ROUTER_SECONDS
+    if not low <= seconds <= high:
+        raise ValueError("invalid_owned_router_seconds")
+    return seconds
+
+
 # Steps of the picture chain (services/orchestrator/pictures) and other short
 # calls (a file plan, the routing decision), each bound to a declared profile by `picture_roles` in services/model-gateway/routing.yaml.
 PICTURE_ROLES = (

@@ -478,7 +478,12 @@ def profiles() -> tuple[str, ...]:
 
 
 def timeout() -> float:
-    """The bound of the whole routing decision, every attempt included."""
+    """The bound of the whole routing decision, every attempt included. On owned
+    inference only, it follows the owned server (packages/profiles.owned_router_seconds)."""
+    if privacy.owned_only():
+        from packages.profiles import owned_router_seconds
+
+        return owned_router_seconds()
     try:
         value = float(os.environ.get("ATLAS_MODEL_ROUTER_TIMEOUT", "2"))
     except ValueError:
