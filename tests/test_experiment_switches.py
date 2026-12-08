@@ -78,6 +78,7 @@ class ExperimentSwitchTests(unittest.TestCase):
             ("ATLAS_INVISIBLE_REVIEW", "off", "off"),
             ("ATLAS_LOCATION_RECHECK", "off", "off"),
             ("ATLAS_API_HARNESS", "off", "off"),
+            ("ATLAS_FILE_ANSWER_SUBSTANCE", "on", "on"),
         ):
             with self.subTest(name):
                 self.assertEqual(experiments.switch(name, default), expected)

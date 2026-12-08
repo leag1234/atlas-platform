@@ -462,6 +462,15 @@ def text_document(text: str, suffix: str) -> Any:
     return VerifiedDocument(raw, raw, hashlib.sha256(raw).hexdigest())
 
 
+def bounded_file_text(text: str, limit: int = 12000) -> str:
+    """The beginning of the file's visible text, enough for a bounded summary."""
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rfind(" ")
+    return text[: cut if cut >= limit // 2 else limit].rstrip() + " …"
+
+
 def include_sources(
     content: Content, texts: list[str], *, deck: bool = False
 ) -> Content:
@@ -1099,6 +1108,13 @@ async def publish(
     return dict(
         deliverable=receipt,
         text=links,
+        file_text=bounded_file_text(
+            deliverable_check.drawn_text(content)
+            if content is not None
+            else visible_text(
+                bytes(document.preview).decode("utf-8", "replace"), path.suffix
+            )
+        ),
         file_version_ids=[receipt["file_version_id"]],
         read_input=dict(file_id=receipt["id"], version=receipt["file_version_id"]),
         **note,
