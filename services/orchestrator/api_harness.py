@@ -62,7 +62,11 @@ class LoopSignal:
 
 
 def enabled() -> bool:
-    return os.environ.get("ATLAS_API_HARNESS", "on").strip().lower() in {"1", "on"}
+    from services.orchestrator.experiments import switch
+
+    return switch(
+        "ATLAS_API_HARNESS", os.environ.get("ATLAS_API_HARNESS", "on").strip().lower()
+    ) in {"1", "on"}
 
 
 def active(model: str | None) -> bool:

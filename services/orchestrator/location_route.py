@@ -222,7 +222,12 @@ async def location_recheck(request: ChatRequest, text: str) -> str:
     from services.orchestrator import request_router
 
     outcome: str = "failed"
-    if os.environ.get("ATLAS_LOCATION_RECHECK") != "off":
+    from services.orchestrator.experiments import switch
+
+    if (
+        switch("ATLAS_LOCATION_RECHECK", os.environ.get("ATLAS_LOCATION_RECHECK", "on"))
+        != "off"
+    ):
         seconds = request_router.timeout()
         payload = request_router.payload(text, [])
         outcome, _, _ = await read(

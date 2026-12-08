@@ -12,7 +12,12 @@ LOGGER = logging.getLogger(__name__)
 
 
 def enabled() -> bool:
-    value = os.environ.get("ATLAS_INVISIBLE_REVIEW", "on").strip().lower()
+    from services.orchestrator.experiments import switch
+
+    value = switch(
+        "ATLAS_INVISIBLE_REVIEW",
+        os.environ.get("ATLAS_INVISIBLE_REVIEW", "on").strip().lower(),
+    )
     return value != "off"
 
 

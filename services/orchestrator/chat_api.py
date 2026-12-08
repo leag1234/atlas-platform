@@ -77,6 +77,11 @@ from services.orchestrator.api_key_edge import (
     principal as key_principal,
     key_call,
 )
+from services.orchestrator.experiments import (
+    APPLIED_HEADER,
+    bind as bind_experiment,
+    reset as reset_experiment,
+)
 from services.orchestrator.api_keys import KeyQuotaError
 from services.orchestrator.api_key_ui import router as key_ui_router
 
@@ -280,6 +285,21 @@ async def execute(
 @app.post("/v1/chat/completions")
 async def chat(request: Request) -> Response:
     authenticated_key = key_principal(request)
+    experiment_identities: tuple[str, ...] = (
+        request.headers.get("x-openwebui-user-email", ""),
+        request.headers.get("x-openwebui-user-id", ""),
+    )
+    if authenticated_key is not None:
+        experiment_identities += (
+            authenticated_key.id,
+            "api-key:" + authenticated_key.id,
+            authenticated_key.subject,
+            authenticated_key.budget_user,
+        )
+    experiment_applied = bind_experiment(
+        request.headers.get("x-atlas-experiment", ""),
+        experiment_identities,
+    )
     if authenticated_key is not None:
         pass  # Only the mounted Bearer edge can populate this server-side principal.
     elif project_mode() and (
@@ -649,9 +669,12 @@ async def chat(request: Request) -> Response:
                 )
                 yield "data: [DONE]\n\n"
 
-            return StreamingResponse(
+            response = StreamingResponse(
                 refusal(), status_code=429, media_type="text/event-stream"
             )
+            if experiment_applied:
+                response.headers[APPLIED_HEADER] = ",".join(experiment_applied)
+            return response
     except LimitError as exc:
         status, code, detail = (
             (429 if exc.unit in {"microEUR", "micro EUR"} else 502),
@@ -733,6 +756,9 @@ async def chat(request: Request) -> Response:
             status_code=status,
             headers={"Retry-After": str(retry_after)} if retry_after else None,
         )
+        if experiment_applied:
+            response.headers[APPLIED_HEADER] = ",".join(experiment_applied)
+        return response
     usage = {
         "prompt_tokens": item.tokens["in"],
         "completion_tokens": item.tokens["out"],
@@ -815,3 +841,7 @@ async def chat(request: Request) -> Response:
             },
         }
     )
+    if experiment_applied:
+        response.headers[APPLIED_HEADER] = ",".join(experiment_applied)
+    reset_experiment()
+    return response
