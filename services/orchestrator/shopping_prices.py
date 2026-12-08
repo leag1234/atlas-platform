@@ -88,7 +88,7 @@ def verified_prices(
             value = amount(match)
             if value is None or value not in sources:
                 counts["missing"] += 1
-                return match[0] if invisible_review() else missing_label
+                return "" if invisible_review() else missing_label
             url, kind = sources[value]
             qualifier = "" if timestamp in line else " (" + timestamp + ")"
             return (
@@ -103,6 +103,6 @@ def verified_prices(
 
         lines.append(MONEYS.sub(replace, line))
     if invisible_review():
-        record_invisible("shopping_prices", counts["missing"], "unchanged")
-        return text
+        record_invisible("shopping_prices", counts["missing"], "removed")
+        return "\n".join(lines)
     return "\n".join(lines)

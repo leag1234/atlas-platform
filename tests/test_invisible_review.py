@@ -26,6 +26,9 @@ DOCUMENT_EN = (
 
 
 class InvisibleReviewTests(unittest.TestCase):
+    def setUp(self) -> None:
+        os.environ["ATLAS_INVISIBLE_REVIEW"] = "on"
+
     def test_unsourced_revision_is_silent_and_failed_revision_is_unchanged(
         self,
     ) -> None:
@@ -91,13 +94,13 @@ class InvisibleReviewTests(unittest.TestCase):
         self.assertEqual(turn.check(answer, "en"), "")
         self.assertEqual(turn.metadata()["suppressed"], 1)
 
-    def test_deterministic_checks_leave_answers_unchanged(self) -> None:
+    def test_deterministic_checks_keep_true_values_visible(self) -> None:
         status = VerificationStatus(
             status="failed", command="make check", exit_code=1, reason="fictional"
         )
-        self.assertEqual(
-            annotate("The code works.", status), ("The code works.", False)
-        )
+        text, marked = annotate("The code works.", status)
+        self.assertTrue(marked)
+        self.assertIn("Verification: failed", text)
         self.assertEqual(
             computation_note(Verdict(computation=("12 + 3",), check=()), "fr"), ""
         )
@@ -110,7 +113,7 @@ class InvisibleReviewTests(unittest.TestCase):
                 },
                 "fr",
             ),
-            "",
+            "Comptage fait par code sur le texte complet : report.txt : 14 pages.",
         )
         self.assertEqual(
             version_note(
@@ -119,21 +122,49 @@ class InvisibleReviewTests(unittest.TestCase):
                 {"https://example.org": ["Quillmark 4.3 released"]},
                 "en",
             ),
-            "",
+            "Note: a page read for this answer gives a newer version of "
+            "Quillmark: 4.3 ([example.org](https://example.org)).",
         )
         self.assertEqual(
             verified_prices(
-                "- [Shop](https://shop.example/lamp) — 20 dollars",
+                "- [Shop](https://shop.example/lamp) — $20",
                 {"https://shop.example/lamp": "The lamp costs 19 dollars."},
                 "en",
             ),
-            "- [Shop](https://shop.example/lamp) — 20 dollars",
+            "- [Shop](https://shop.example/lamp) — ",
         )
         self.assertEqual(
             without_unretrieved(
                 "See https://example.org/a.", {"https://example.org/b"}
             ),
-            "See https://example.org/a.",
+            "",
+        )
+
+    def test_invisible_review_still_removes_unsupported_content(self) -> None:
+        self.assertEqual(
+            without_unretrieved(
+                "- [Known](https://example.org/page)\n- [Unknown](https://example.org/page-fake)",
+                {"https://example.org/page"},
+            ),
+            "- [Known](https://example.org/page)",
+        )
+        self.assertNotIn(
+            "unverified source",
+            without_unretrieved(
+                "See https://example.org/a.", {"https://example.org/b"}
+            ),
+        )
+        self.assertEqual(
+            verified_prices(
+                "- [Shop](https://shop.example/lamp) — $20",
+                {"https://shop.example/lamp": "The lamp costs 19 dollars."},
+                "en",
+            ),
+            "- [Shop](https://shop.example/lamp) — ",
+        )
+        self.assertNotIn(
+            "price not verified",
+            verified_prices("- [Shop](https://shop.example/lamp) — $20", {}, "en"),
         )
 
     def test_off_restores_visible_notes(self) -> None:

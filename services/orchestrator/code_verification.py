@@ -6,9 +6,6 @@ import re
 import shlex
 from typing import Any, Literal
 
-from services.orchestrator.invisible_review import enabled as invisible_review
-from services.orchestrator.invisible_review import record as record_invisible
-
 from pydantic import BaseModel, ConfigDict
 
 
@@ -323,9 +320,6 @@ def claims_repair(text: str) -> bool:
 
 def annotate(text: str, status: VerificationStatus) -> tuple[str, bool]:
     if status.status == "passed" or not claims_repair(text):
-        return text, False
-    if invisible_review():
-        record_invisible("code_verification", 1, "unchanged")
         return text, False
     command = f"; {status.command} exited {status.exit_code}" if status.command else ""
     return text + f"\n\nVerification: {status.status}{command}. {status.reason}.", True
