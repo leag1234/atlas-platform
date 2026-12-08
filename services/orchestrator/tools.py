@@ -797,8 +797,15 @@ class Runtime:
                 allow_redirects=False,
             ) as response:
                 if response.status in (429, 432):
+                    # Tavily: 432 is the plan's quota used up; 429 is a rate
+                    # limit that clears within a minute. Read as a used-up
+                    # quota, one burst kept Tavily off for an hour and told
+                    # users their quota was exhausted (staging 2026-12-08).
                     raise SearchQuotaError(
                         response.status,
+                        "search_rate_limited"
+                        if response.status == 429
+                        else "quota_exceeded",
                         retry_after=retry_after(response.headers.get("Retry-After")),
                     )
                 if response.status != 200:
