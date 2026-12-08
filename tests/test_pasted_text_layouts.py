@@ -250,6 +250,60 @@ class AnswerLanguageTests(unittest.TestCase):
         )
         self.assertEqual(search_language([message], "fr"), "en")
 
+    def test_line_structured_text_never_decides_the_answer_language(self) -> None:
+        blocks = (
+            '{\n  "city": "Northport",\n  "status": "delayed"\n}',
+            '{\n  "ville": "Portclair",\n  "état": "retardé"\n}',
+            "server = northport\nport = 8081\nretries = 3",
+            "serveur = portclair\nport = 8081\nréessais = 3",
+            "2026-04-03 08:12:44 INFO queue started\n"
+            "2026-04-03 08:12:45 WARN worker restarted",
+            "2026-04-03 08:12:44 INFO file démarrée\n"
+            "2026-04-03 08:12:45 WARN tâche relancée",
+            "Traceback (most recent call last):\n"
+            '  File "/tmp/fictional_app.py", line 12, in run\n'
+            '    raise ValueError("invalid frame")',
+            "Traceback (most recent call last):\n"
+            '  File "/tmp/appli_fictive.py", line 12, in executer\n'
+            '    raise ValueError("cadre invalide")',
+            "From: support@example.invalid\nTo: user@example.invalid\n"
+            "Subject: Service update",
+            "From: support@example.invalid\nTo: user@example.invalid\n"
+            "Subject: Mise à jour du service",
+            "    def connect():\n        return Northport\n    print(connect())",
+            "    def connecter():\n        return Portclair\n    print(connecter())",
+        )
+        requests = (
+            ("c'est quoi le souci ici ?", "fr"),
+            ("what is wrong here?", "en"),
+            ("was ist hier das Problem mit dem Dienst?", "de"),
+            ("¿qué problema hay aquí con el servicio?", "es"),
+        )
+        for request, expected in requests:
+            for block in blocks:
+                with self.subTest(request=request, block=block[:30]):
+                    message = user(request + "\n\n" + block)
+                    self.assertEqual(own_prose(message.text), request)
+                    self.assertEqual(
+                        conversation_language([message], expected), expected
+                    )
+                    self.assertEqual(prose_language([message], expected), expected)
+
+    def test_a_message_that_is_only_structured_text_keeps_the_conversation_language(
+        self,
+    ) -> None:
+        block = '{\n  "city": "Northport",\n  "status": "delayed"\n}'
+        earlier = user("Bonjour, peux-tu m'aider à lire les retards de ce service ?")
+        self.assertEqual(conversation_language([earlier, user(block)], "en"), "fr")
+
+    def test_an_explicit_language_wins_over_a_structured_block(self) -> None:
+        message = (
+            "Résume ce texte, réponds en allemand :\n\n"
+            "2026-04-03 08:12:44 INFO queue started\n"
+            "2026-04-03 08:12:45 WARN worker restarted"
+        )
+        self.assertEqual(requested_language(message), "de")
+
 
 class PastedTextCostTests(unittest.TestCase):
     def test_long_adversarial_messages_stay_linear(self) -> None:

@@ -257,7 +257,7 @@
     },
     "packages/pasted_text.py": {
       "language_tables": 0,
-      "regex": 12,
+      "regex": 14,
       "word_tables": 0
     },
     "packages/ports.py": {
@@ -1691,10 +1691,18 @@
       "word_tables": 4
     }
   },
-  "raised": [],
+  "raised": [
+    {
+      "date": "2026-12-08",
+      "from": 1732,
+      "kind": "regex",
+      "reason": "Parse technical pasted formats: JSON, key/value, log, stack-trace, e-mail-header, and indented-code layouts.",
+      "to": 1734
+    }
+  ],
   "totals": {
     "language_tables": 347,
-    "regex": 1732,
+    "regex": 1734,
     "word_tables": 284
   }
 }
