@@ -189,9 +189,9 @@ class RunnerTests(unittest.TestCase):
         import tempfile
         from unittest.mock import patch
 
-        from tools.agent_bench import runner
-        from tools.agent_bench.arms import default_arms
-        from tools.agent_bench.tasks import generate_tasks
+        from agent_bench import runner
+        from agent_bench.arms import default_arms
+        from agent_bench.tasks import generate_tasks
 
         seen: dict[str, object] = {}
 
