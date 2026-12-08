@@ -6,6 +6,7 @@ from collections.abc import Iterator
 import hashlib
 import itertools
 import json
+import os
 import sqlite3
 import time
 from pathlib import Path
@@ -14,6 +15,10 @@ from typing import cast
 # Every this many writes in a process, expired entries are deleted.
 PRUNE_EVERY = 200
 _PUTS = itertools.count(1)
+
+
+# Local monthly credit ceiling of a metered search provider without an operator setting.
+DEFAULT_MONTHLY_CREDITS = 900
 
 
 class Cache:
@@ -59,6 +64,22 @@ class Cache:
             if next(_PUTS) % PRUNE_EVERY == 0:
                 db.execute("DELETE FROM cache WHERE expires<=?", (time.time(),))
 
+    @staticmethod
+    def credit_cap(provider: str) -> int:
+        """The local monthly credit ceiling of a metered provider.
+
+        The operator's monthly allowance (ATLAS_<PROVIDER>_GLOBAL_MONTHLY_SEARCHES,
+        counted in the provider's own credits) when set, else 900. A fixed 900
+        kept Tavily off for the rest of the month after about 450 advanced
+        searches while the plan had 4000 credits (staging 2026-12-08).
+        """
+        raw = os.environ.get(f"ATLAS_{provider.upper()}_GLOBAL_MONTHLY_SEARCHES", "")
+        try:
+            value = int(raw.strip())
+        except ValueError:
+            return DEFAULT_MONTHLY_CREDITS
+        return value if value > 0 else DEFAULT_MONTHLY_CREDITS
+
     def reserve_search(self, provider: str = "serpapi", *, credits: int = 1) -> None:
         if credits not in (1, 2):
             raise ValueError("invalid_search_credits")
@@ -76,8 +97,8 @@ class Cache:
             db.execute("INSERT OR IGNORE INTO quota VALUES (?,0)", (month,))
             if (
                 db.execute(
-                    "UPDATE quota SET used=used+? WHERE month=? AND used+?<=900",
-                    (credits, month, credits),
+                    "UPDATE quota SET used=used+? WHERE month=? AND used+?<=?",
+                    (credits, month, credits, self.credit_cap(provider)),
                 ).rowcount
                 != 1
             ):
@@ -85,7 +106,10 @@ class Cache:
                     "SELECT used FROM quota WHERE month=?", (month,)
                 ).fetchone()[0]
                 raise LimitError(
-                    "quota_exceeded", used + credits, 900, "monthly search credits"
+                    "quota_exceeded",
+                    used + credits,
+                    self.credit_cap(provider),
+                    "monthly search credits",
                 )
 
     def search_credits_left(self, provider: str, *, credits: int = 1) -> bool:
@@ -99,4 +123,4 @@ class Cache:
             row = db.execute(
                 "SELECT used FROM quota WHERE month=?", (month,)
             ).fetchone()
-        return (int(row[0]) if row else 0) + credits <= 900
+        return (int(row[0]) if row else 0) + credits <= self.credit_cap(provider)
