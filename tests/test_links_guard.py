@@ -286,7 +286,8 @@ class LinksJourneyTests(unittest.IsolatedAsyncioTestCase):
             "",
         )
         self.assertIn("liens vérifiés", result.text)
-        self.assertIn("Termes", result.text)
+        # The person's own message is never echoed back as search terms.
+        self.assertNotIn("Donne des liens chez thomann", result.text)
         self.assertNotIn("Thomann :", result.text)
         self.assertEqual(tools.execute.await_count, 1)
 

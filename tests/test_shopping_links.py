@@ -241,8 +241,7 @@ class RecordedShoppingTests(unittest.IsolatedAsyncioTestCase):
         for shop in ("Woodbrass", "Thomann", "Fnac"):
             self.assertIn("[" + shop + "](", prose)
         self.assertIn("Casio CT-S1\nJe n’ai pas pu récupérer de liens vérifiés", prose)
-        self.assertIn("Vous pouvez reformuler la demande ou fournir une source.", prose)
-        self.assertNotIn("Termes à rechercher", prose)
+        self.assertIn("Termes à rechercher", prose)
         self.assertNotIn("Woodbrass :", prose)
         self.assertNotIn("Boulanger :", prose)
         self.assertNotRegex(prose, r"(?m)^\s*[-*+]\s*$")

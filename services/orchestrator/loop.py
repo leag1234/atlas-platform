@@ -412,7 +412,6 @@ async def run(
     closed = False
     protocol_recovered = False
     links_recovered = False
-    links_degraded = False
     retrieved: set[str] = set()
     tool_urls: set[str] = set()
     answer_parts: list[str] = []
@@ -896,39 +895,18 @@ async def run(
                                 {"role": "system", "content": instruction()}
                             )
                             continue
-                        if degraded_answers_enabled() and not links_degraded:
-                            links_degraded = True
-                            messages.append(
-                                {
-                                    "role": "user",
-                                    "content": (
-                                        unavailable(
-                                            fallback_terms(
-                                                query.question,
-                                                tuple(
-                                                    str(m.get("content", ""))
-                                                    for m in (history or [])
-                                                ),
-                                            ),
-                                            query.lang,
-                                        )
-                                        + " Answer the request from what this turn "
-                                        "has, and say that fact once."
-                                    ),
-                                }
-                            )
-                            continue
-                        if not degraded_answers_enabled():
-                            complete_text = unavailable(
-                                fallback_terms(
-                                    query.question,
-                                    tuple(
-                                        str(m.get("content", ""))
-                                        for m in (history or [])
-                                    ),
+                        # Owner decision 2026-12-08: a failed link search
+                        # stops the turn and says so (never an answer from
+                        # memory); the message no longer echoes the request.
+                        complete_text = unavailable(
+                            fallback_terms(
+                                query.question,
+                                tuple(
+                                    str(m.get("content", "")) for m in (history or [])
                                 ),
-                                query.lang,
-                            )
+                            ),
+                            query.lang,
+                        )
                     result.text, result.state = complete_text, "done"
                     return result
             # Browser rendering retains interrupted prose. API clients receive

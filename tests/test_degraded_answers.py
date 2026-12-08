@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import Literal
 from unittest.mock import AsyncMock, Mock, patch
 
-from services.orchestrator.link_requests import unavailable
+from services.orchestrator.link_requests import fallback_terms, unavailable
 from services.orchestrator.capability_strategy import finish
 from services.orchestrator.chat_schema import ChatRequest
 from services.orchestrator.interactions import Interaction
@@ -54,7 +54,9 @@ class LinkDegradedAnswerTests(unittest.IsolatedAsyncioTestCase):
             Limits(),
         )
         self.assertEqual(result.state, "done")
-        self.assertIn("festival de Brume-l’Étang", result.text)
+        # Owner decision 2026-12-08: a failed link search stops with an
+        # honest sentence; it never answers from memory and never echoes.
+        self.assertNotIn("festival de Brume-l’Étang", result.text)
         self.assertIn("Je n’ai pas pu récupérer de liens vérifiés.", result.text)
         self.assertIn("Vous pouvez reformuler la demande", result.text)
         self.assertNotIn("Termes à rechercher", result.text)
@@ -85,10 +87,11 @@ class LinkDegradedAnswerTests(unittest.IsolatedAsyncioTestCase):
 
     def test_unavailable_does_not_echo_when_on_and_echoes_when_off(self) -> None:
         question = "Where is the fictional Vellmar observatory?"
-        self.assertNotIn(question, unavailable(question, "en"))
-        self.assertIn("You can rephrase the request", unavailable(question, "en"))
+        on = unavailable(fallback_terms(question), "en")
+        self.assertNotIn(question, on)
+        self.assertIn("You can rephrase the request", on)
         with patch.dict(os.environ, {"ATLAS_DEGRADED_ANSWERS": "off"}):
-            self.assertIn(question, unavailable(question, "en"))
+            self.assertIn(question, unavailable(fallback_terms(question), "en"))
 
 
 class VisualDegradedAnswerTests(unittest.IsolatedAsyncioTestCase):
