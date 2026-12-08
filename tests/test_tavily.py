@@ -3,6 +3,7 @@
 from collections.abc import AsyncIterator
 from decimal import Decimal
 import json
+import asyncio
 import os
 from pathlib import Path
 import tempfile
@@ -17,6 +18,8 @@ class TavilyTests(unittest.IsolatedAsyncioTestCase):
     async def test_provider_quota_status_survives_tool_boundary(self) -> None:
         from services.orchestrator.loop import Call
 
+        # Tavily: 432 is the plan's quota used up, 429 a rate limit (2026-12-08).
+        expected = {429: "search_rate_limited", 432: "quota_exceeded"}
         for status in (429, 432):
             response = MagicMock(status=status)
             context = MagicMock()
@@ -44,9 +47,21 @@ class TavilyTests(unittest.IsolatedAsyncioTestCase):
                     Call("1", "web_search", '{"query":"public news","lang":"en"}'), 1
                 )
                 self.assertEqual(
-                    result, {"error": "quota_exceeded", "provider_status": status}
+                    result, {"error": expected[status], "provider_status": status}
                 )
                 self.assertEqual(session.post.call_count, 1)
+                # A rate limit closes Tavily for about a minute, a used-up quota
+                # for an hour.
+                breaker = provider_breakers().get("tavily")
+                assert breaker is not None
+                self.assertLessEqual(
+                    breaker.until - asyncio.get_running_loop().time(),
+                    61 if status == 429 else 3601,
+                )
+                self.assertGreater(
+                    breaker.until - asyncio.get_running_loop().time(),
+                    30 if status == 429 else 3000,
+                )
 
     async def test_serpapi_limits_reach_public_error(self) -> None:
         from services.orchestrator.chat_pipeline import ChatTools
@@ -354,7 +369,7 @@ class TavilyTests(unittest.IsolatedAsyncioTestCase):
         from services.orchestrator.loop import Call
 
         cases = [
-            (429, b"provider-private-detail", "quota_exceeded"),
+            (429, b"provider-private-detail", "search_rate_limited"),
             (401, b"provider-private-detail", "search_unavailable"),
             (200, b'{"results": "wrong"}', "invalid_search_response"),
             (200, b"x" * 2000001, "response_too_large"),
@@ -398,7 +413,7 @@ class TavilyTests(unittest.IsolatedAsyncioTestCase):
                         "error": expected,
                         **(
                             {"provider_status": status}
-                            if expected == "quota_exceeded"
+                            if expected in ("quota_exceeded", "search_rate_limited")
                             else {}
                         ),
                         **(
