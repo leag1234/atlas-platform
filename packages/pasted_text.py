@@ -52,7 +52,7 @@ _STRUCTURED_LINE = re.compile(
     r"(?:Z|[+-]\d{2}:?\d{2})?|\d{2}:\d{2}:\d{2}(?:[.,]\d+)?|\[[ A-Z]+\]"
     r"|(?:TRACE|DEBUG|INFO(?:RMATION)?|NOTICE|WARN(?:ING)?|ERROR|FATAL|CRITICAL))"
     r"[ \t]+[^\n]*+"
-    r"|(?:File \"(?>(?:[^\n\"]++|\"\"))\", (?:line|ligne) \d+[^\n]*+"
+    r"|(?:File \"(?>(?:[^\n\"]++|\"\"))\", line \d+[^\n]*+"
     r"|\s+at\s+(?>[^\n(]++)\(.*\)[^\n]*+"
     r"|Traceback \(most recent call last\):|Exception in thread [^\n]+"
     r"|[A-Za-z_][\w.]*+(?:Error|Exception)(?:: [^\n]+)"

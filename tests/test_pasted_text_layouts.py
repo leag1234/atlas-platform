@@ -264,7 +264,7 @@ class AnswerLanguageTests(unittest.TestCase):
             '  File "/tmp/fictional_app.py", line 12, in run\n'
             '    raise ValueError("invalid frame")',
             "Traceback (most recent call last):\n"
-            '  File "/tmp/appli_fictive.py", ligne 12, dans exécuter\n'
+            '  File "/tmp/appli_fictive.py", line 12, in executer\n'
             '    raise ValueError("cadre invalide")',
             "From: support@example.invalid\nTo: user@example.invalid\n"
             "Subject: Service update",
