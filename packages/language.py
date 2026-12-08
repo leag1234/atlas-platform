@@ -463,6 +463,13 @@ def conversation_language(messages: Sequence[LanguageMessage], locale: str) -> s
         raise ValueError("unsupported_language")
     history = _previous_language(messages, detected_language, locale)
     current = own_prose(messages[-1].text)
+    from packages.pasted_text import only_structured
+
+    # A message that is only a pasted block (a log, a JSON document) carries no
+    # words of the person's own: the conversation's language holds. Without a
+    # conversation yet, the block itself is read, as before.
+    if history and only_structured(current):
+        return history
     fallback = history or locale
     if not _carries_evidence(current, history):
         return fallback

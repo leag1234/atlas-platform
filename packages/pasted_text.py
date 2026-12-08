@@ -284,6 +284,19 @@ def _structured_spans(text: str) -> list[tuple[int, int]]:
     return merged
 
 
+def only_structured(text: str) -> bool:
+    """Whether the text is made only of pasted technical blocks."""
+    spans = _structured_spans(text)
+    if not spans:
+        return False
+    rest, last = [], 0
+    for start, end in spans:
+        rest.append(text[last:start])
+        last = max(last, end)
+    rest.append(text[last:])
+    return not "".join(rest).strip()
+
+
 def _by_length(text: str) -> tuple[str, list[str]] | None:
     """Around the long paragraphs (or long lines): the person's own lines."""
     if len(text.encode()) < 2 * PARAGRAPH_BYTES:
@@ -343,8 +356,8 @@ def _by_announcement(text: str) -> tuple[str, list[str]] | None:
 def split(text: str) -> tuple[str, list[str]]:
     """The person's own words, and the pasted texts around which they are read.
 
-    Without any pasted text, the whole message is the person's own words; a
-    message made only of pasted text leaves none.
+    Without any pasted text, or when nothing is left around it, the whole
+    message is the person's own words.
     """
     own, pasted = _delimited(text)
     structured = _structured_spans(own)
@@ -359,7 +372,12 @@ def split(text: str) -> tuple[str, list[str]]:
             pasted.append(own[start:end])
             last = end
         parts.append(own[last:])
-        own = "".join(parts)
+        if "".join(parts).strip():
+            own = "".join(parts)
+        else:
+            # Nothing of the person's own is left: as before, the whole
+            # message is theirs (callers use it as the text to work on).
+            pasted = pasted[: len(pasted) - len(structured)]
     found = _by_length(own) or _by_announcement(own)
     if found is None or not found[0].strip():
         return own, pasted

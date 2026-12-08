@@ -293,8 +293,8 @@ class AnswerLanguageTests(unittest.TestCase):
         self,
     ) -> None:
         block = '{\n  "city": "Northport",\n  "status": "delayed"\n}'
-        self.assertEqual(own_prose(block), "")
-        self.assertEqual(conversation_language([user(block)], "fr"), "fr")
+        earlier = user("Bonjour, peux-tu m'aider à lire les retards de ce service ?")
+        self.assertEqual(conversation_language([earlier, user(block)], "en"), "fr")
 
     def test_an_explicit_language_wins_over_a_structured_block(self) -> None:
         message = (
