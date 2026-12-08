@@ -121,9 +121,12 @@
   # (Qwen3.8-27B INT4 on vLLM, one L4): 14.4 tokens/s (p10 10), first token 9.9 s at 8k prompt
   # tokens and 20 s at 17k, no reasoning tokens; a researched answer of 970 tokens (median) takes
   # 78 to 88 s to write after 40 to 110 s of routing and research, beyond the shared 120 s.
+  # router_seconds: the routing decision's bound on this endpoint (packages/profiles.
+  # owned_router_seconds; ATLAS_OWNED_ROUTER_SECONDS overrides it). The shared 2 s ran out on
+  # every strict request of an owner-hosted llama.cpp server (staging 2026-12-08).
   "owned-vllm": {
     "name": "Owned OpenAI-compatible vLLM endpoint", "base_url": null, "privacy": "owned",
-    "reasoning_values": [], "chat_seconds": 240,
+    "reasoning_values": [], "chat_seconds": 240, "router_seconds": 15,
     "api_key_env": "ATLAS_OWNED_VLLM_API_KEY",
     "text_model": "owned-vllm-model", "vision_model": null,
     "context": 262144, "price": {"currency": "EUR", "input": 0, "output": 0},
