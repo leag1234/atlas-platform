@@ -184,6 +184,93 @@ class ReportTests(unittest.TestCase):
         self.assertIn("100.0", rendered)
 
 
+class RunnerTests(unittest.TestCase):
+    def test_hidden_tests_are_absent_during_the_run_and_back_for_grading(self) -> None:
+        import tempfile
+        from unittest.mock import patch
+
+        from agent_bench import runner
+        from agent_bench.arms import default_arms
+        from agent_bench.tasks import generate_tasks
+
+        seen: dict[str, object] = {}
+
+        def fake_codex(directory: Path, **kwargs: object) -> tuple[str, bool]:
+            seen["hidden"] = sorted(p.name for p in directory.glob("test_hidden.*"))
+            home = directory.parent / f"{directory.name}-codex-home"
+            runner._write_codex_home(
+                home, "http://127.0.0.1:9/v1", default_arms()[0], directory
+            )
+            seen["config"] = (home / "config.toml").read_text(encoding="utf-8")
+            return '{"type":"turn.completed"}\n', False
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            generate_tasks(root / "tasks")
+            task_dir = sorted((root / "tasks").iterdir())[0]
+            with patch.object(runner, "_run_codex", fake_codex):
+                record = runner.run_one(
+                    task_dir=task_dir,
+                    output_dir=root / "out",
+                    base_url="http://127.0.0.1:9/v1",
+                    arm=default_arms()[0],
+                    api_key="fictional-key",
+                    deadline_seconds=5,
+                    step_limit=5,
+                )
+            work = root / "out" / task_dir.name
+            self.assertEqual(seen["hidden"], [])
+            self.assertTrue(list(work.glob("test_hidden.*")))
+            self.assertFalse((root / "out" / f"{task_dir.name}-codex-home").exists())
+        self.assertIn("model_providers.bench", str(seen["config"]))
+        self.assertNotIn("fictional-key", str(seen["config"]))
+        self.assertIn("hidden_tests_passed", str(record))
+
+
+class CodexEventsTests(unittest.TestCase):
+    def test_repeated_codex_commands_are_counted(self) -> None:
+        import tempfile
+
+        step = {
+            "type": "item.completed",
+            "item": {
+                "type": "command_execution",
+                "command": "python3 test_visible.py",
+                "exit_code": 1,
+            },
+        }
+        started = {"type": "item.started", "item": step["item"]}
+        lines = [json.dumps(started), json.dumps(step)] * 4
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "events.jsonl"
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            result = metrics.extract_metrics(
+                hidden_tests_passed=False,
+                transcript="",
+                events_path=path,
+                wall_time_seconds=1.0,
+                deadline=False,
+                task_blocked=False,
+            )
+        self.assertEqual(result.max_identical_commands, 4)
+
+    def test_status_is_read_from_codex_json_messages(self) -> None:
+        events = "\n".join(
+            json.dumps(event)
+            for event in (
+                {"type": "thread.started", "thread_id": "fictional"},
+                {
+                    "type": "item.completed",
+                    "item": {
+                        "type": "agent_message",
+                        "text": "Fixed the fictional parser.\n\nSTATUS: done",
+                    },
+                },
+            )
+        )
+        self.assertEqual(metrics.extract_status(events), "done")
+
+
 class DryModeTests(unittest.TestCase):
     def test_dry_run_never_calls_model(self) -> None:
         import tempfile

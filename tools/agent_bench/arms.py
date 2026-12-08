@@ -34,6 +34,8 @@ def default_arms() -> list[Arm]:
     return [
         Arm("atlas-code-low", "atlas-code", "low"),
         Arm("atlas-code-high", "atlas-code", "high"),
+        Arm("atlas-code-ng-low", "atlas-code-ng", "low"),
+        Arm("atlas-code-ng-high", "atlas-code-ng", "high"),
         *[
             Arm(f"pinned-{index + 1}", model, None)
             for index, model in enumerate(pinned[:3])

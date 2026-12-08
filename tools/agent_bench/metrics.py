@@ -37,6 +37,18 @@ class RunMetrics:
 
 
 def extract_status(text: str) -> str | None:
+    # codex exec --json: the agent's messages are JSON lines; read their text.
+    messages = []
+    for line in text.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        item = event.get("item") if isinstance(event, dict) else None
+        if isinstance(item, dict) and item.get("type") == "agent_message":
+            messages.append(str(item.get("text") or ""))
+    if messages:
+        text = "\n".join(messages)
     matches = STATUS_PATTERN.findall(text)
     return matches[-1] if matches else None
 
@@ -76,9 +88,23 @@ def parse_events(path: Path) -> tuple[list[dict[str, Any]], list[str]]:
     return events, malformed
 
 
+def _items(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Events as flat records: codex exec --json nests each finished step in
+    an ``item.completed`` event; other recorders write the step itself."""
+    flat: list[dict[str, Any]] = []
+    for event in events:
+        if event.get("type") == "item.completed" and isinstance(
+            event.get("item"), dict
+        ):
+            flat.append(event["item"])
+        elif not str(event.get("type", "")).startswith("item."):
+            flat.append(event)
+    return flat
+
+
 def _commands(events: list[dict[str, Any]]) -> list[str]:
     commands: list[str] = []
-    for event in events:
+    for event in _items(events):
         if event.get("type") not in {"command_execution", "tool_call", "exec_command"}:
             continue
         payload = event.get("command") or event.get("arguments")
@@ -93,7 +119,12 @@ def _commands(events: list[dict[str, Any]]) -> list[str]:
 
 def _writes(events: list[dict[str, Any]]) -> list[str]:
     writes: list[str] = []
-    for event in events:
+    for event in _items(events):
+        if event.get("type") == "file_change":
+            for change in event.get("changes") or []:
+                if isinstance(change, dict) and isinstance(change.get("path"), str):
+                    writes.append(change["path"].strip())
+            continue
         if event.get("type") not in {"file_write", "apply_patch", "patch"}:
             continue
         payload = event.get("path") or event.get("file") or event.get("arguments")
