@@ -51,6 +51,10 @@ class Scope:
     user: str = "unknown"
     conversation: str = ""
     test: bool = False
+    # A measurement account (ATLAS_EXPERIMENT_ACCOUNTS): it replays hundreds of real
+    # turns a day on the product's own search chain, so it has its own daily cap
+    # (ATLAS_SEARCH_MEASUREMENT_DAILY) instead of a person's.
+    measurement: bool = False
 
 
 def _cap(name: str, default: int) -> int:
@@ -91,7 +95,14 @@ def scope(user: str, conversation: str, identities: Sequence[str]) -> Scope:
         user=user or "unknown",
         conversation=conversation,
         test=is_test((user, *identities)),
+        measurement=_measurement((user, *identities)),
     )
+
+
+def _measurement(identities: Sequence[str]) -> bool:
+    from services.orchestrator.experiments import _measurement_account
+
+    return _measurement_account(identities)
 
 
 def test_providers(chain: Sequence[str]) -> tuple[str, ...]:
@@ -119,6 +130,8 @@ def admit(ledger: DailyLedger | None, scope: Scope, lang: str) -> None:
             checks.append(("test_daily_search", "search_test_day", TEST_BUCKET, cap))
     elif scope.user != "unknown":
         cap = _cap("ATLAS_SEARCH_USER_DAILY", DEFAULT_USER_DAILY)
+        if scope.measurement:
+            cap = _cap("ATLAS_SEARCH_MEASUREMENT_DAILY", cap)
         if cap:
             checks.append(("daily_search", "search_user_day", scope.user, cap))
     if scope.conversation:
