@@ -1,7 +1,7 @@
 """Deterministic checks for precise claims in same-conversation evidence."""
 
 from bisect import bisect_right
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 import json
@@ -433,12 +433,19 @@ class Grounding:
     # currency conversion): not sources of claims, but values the answer may
     # state (unsourced_details.Computed).
     computed: list[str] = field(default_factory=list)
+    # When set, called once at the first source text the turn reads: the answer
+    # still to be written is then held, so its details can be corrected before
+    # it is shown (ATLAS_HOLD_ON_SOURCES). held: whether that happened.
+    hold: Callable[[], bool] | None = None
+    held: bool = False
 
     def add(self, text: str) -> None:
         text = text[: max(0, 128000 - self.characters)]
         if text.strip():
             self.evidence.append(text)
             self.characters += len(text)
+            if self.hold is not None and not self.held:
+                self.held = self.hold()
 
     def computation(self, output: object) -> None:
         """Record one computation tool result (its data, never its arguments)."""

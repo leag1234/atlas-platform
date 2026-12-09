@@ -1074,6 +1074,19 @@ async def _document_details(
     return ""
 
 
+def _hold_on_sources() -> bool:
+    """ATLAS_HOLD_ON_SOURCES: hold an answer from the first page its turn reads.
+
+    The router marks few research turns (most are answers whose model calls
+    web_search itself, A/B 2026-12-09): the source read is the signal."""
+    from services.orchestrator.experiments import switch
+
+    return (
+        switch("ATLAS_HOLD_ON_SOURCES", os.environ.get("ATLAS_HOLD_ON_SOURCES", "off"))
+        == "on"
+    )
+
+
 def _routed_research(request: ChatRequest) -> bool:
     """A turn the router sent to research is held and checked before it is shown.
 
@@ -1194,6 +1207,10 @@ async def process(request: ChatRequest, item: Interaction) -> None:
     held = sink_context.set(holder) if holder is not None else None
     if holder is not None:
         travel.hold = holder.hold
+        if anchors is not None and _hold_on_sources():
+            # The first page the turn reads holds what is still to be written,
+            # so its unsourced details are corrected before they are shown.
+            anchors.hold = holder.hold
     from services.orchestrator import relative_dates
 
     # Relative dates and weekdays in the answer are checked against the calendar
@@ -1534,6 +1551,16 @@ async def process(request: ChatRequest, item: Interaction) -> None:
         and item.state == "done"
         and item.task_type not in SERVICE_WRITTEN | {"work", "nearby", "artifact"}
     )
+    # A turn held at its first source (ATLAS_HOLD_ON_SOURCES) is revised like a
+    # grounded one: its text was not shown yet.
+    held_on_sources = (
+        anchors is not None
+        and anchors.held
+        and check is None
+        and item.state == "done"
+        and item.task_type not in SERVICE_WRITTEN | {"work", "nearby", "artifact"}
+    )
+    revising = check if check is not None else anchors if held_on_sources else None
     travel_checked = (
         travel.active
         and (travel.held or sink is None)
@@ -1541,8 +1568,8 @@ async def process(request: ChatRequest, item: Interaction) -> None:
         and item.task_type not in {"work", "nearby"}
     )
     if (
-        reviewable
-        and check is not None
+        (reviewable or held_on_sources)
+        and revising is not None
         and unsourced_details.mode() != "off"
         and not request.has_attachments
         and not request.project_id
@@ -1555,7 +1582,7 @@ async def process(request: ChatRequest, item: Interaction) -> None:
         item.reponse, details_report = await unsourced_details.review(
             item.reponse,
             # The passages of the instance's own corpus are retrieved texts too.
-            check.evidence
+            revising.evidence
             + [str(chunk.get("text", "")) for chunk in item.chunks_recuperes],
             # The conversation's own words (earlier answers included) are not
             # added details; an attachment's or a project's files are never in
@@ -1568,7 +1595,7 @@ async def process(request: ChatRequest, item: Interaction) -> None:
             urls=item.retrieved_urls,
             # What code computed in the turn, and the person's numbers and
             # dates an answer may compute with.
-            computed=check.computed,
+            computed=revising.computed,
             given=[m.text for m in request.messages if m.role == "user"],
         )
         item.retrieved_urls.extend(details_report.reference_urls)
@@ -1612,6 +1639,7 @@ async def process(request: ChatRequest, item: Interaction) -> None:
     foreign_words.log(word_counts, item.task_type)
     if (
         anchors is not None
+        and not held_on_sources
         and provided is None
         and item.state == "done"
         and item.task_type not in SERVICE_WRITTEN | {"work", "nearby", "artifact"}
