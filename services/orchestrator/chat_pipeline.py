@@ -1074,6 +1074,29 @@ async def _document_details(
     return ""
 
 
+def _routed_research(request: ChatRequest) -> bool:
+    """A turn the router sent to research is held and checked before it is shown.
+
+    A streamed answer cannot be corrected once sent, and the invisible review (#161)
+    lets no note follow it: the details no page read held went out as written
+    (staging journal 2026-12-09: 120 checks, every one "unchanged"). The router's
+    decision, made before any answer text, says the turn rests on web facts;
+    the word cues of needs_grounding missed most research questions. Switch
+    ATLAS_HOLD_RESEARCH (off by default until measured)."""
+    from services.orchestrator import request_router
+    from services.orchestrator.experiments import switch
+
+    if (
+        switch("ATLAS_HOLD_RESEARCH", os.environ.get("ATLAS_HOLD_RESEARCH", "off"))
+        != "on"
+    ):
+        return False
+    if request.has_attachments or request.project_id:
+        return False
+    routed = request_router.decision(request)
+    return routed is not None and (routed.kind == "research" or routed.needs_research)
+
+
 async def process(request: ChatRequest, item: Interaction) -> None:
     from services.orchestrator.image_truth import verified_images
 
@@ -1100,6 +1123,7 @@ async def process(request: ChatRequest, item: Interaction) -> None:
                 and not request.has_attachments
                 and not request.project_id
             )
+            or _routed_research(request)
         )
         else None
     )
