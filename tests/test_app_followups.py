@@ -572,6 +572,40 @@ class FollowUpTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(budgets[0], app_turn.CHECK_BUDGET_SECONDS)
         self.assertLessEqual(budgets[1], app_turn.CHECK_BUDGET_SECONDS - 18 + 0.01)
 
+    # Words that link a version Atlas never stored announce a change that was not
+    # made (staging battery 278, 2026-12-09): the file is asked for again, and the
+    # turn never ends on the claim.
+
+    def unstored_claim(self) -> str:
+        link = (
+            f"[Open Harbour Quiz (version {self.version + 1})]"
+            f"(/api/atlas/artifacts/{self.artifact_id}/versions/{self.version + 1}/open)"
+        )
+        return f"I just added the flags above each question. {link}"
+
+    async def test_words_linking_an_unstored_version_ask_for_the_file_again(
+        self,
+    ) -> None:
+        item, model, _ = await self.turn(
+            [self.unstored_claim(), answer(QUIZ, after="Flags added.")],
+            [RenderReport("ok"), RenderReport("ok")],
+            text="add the flag of each country above the question",
+        )
+        self.assertGreaterEqual(len(model.calls), 2)
+        self.assertTrue(item.artifacts)
+        self.assertGreater(int(item.artifacts[-1]["version"]), self.version)
+        self.assertNotIn("I just added", item.reponse)
+
+    async def test_an_unstored_version_claim_never_ends_the_turn(self) -> None:
+        item, _, _ = await self.turn(
+            [self.unstored_claim()] * 8,
+            [RenderReport("ok")] * 8,
+            text="add the flag of each country above the question",
+        )
+        self.assertNotIn("I just added", item.reponse)
+        self.assertNotIn(f"versions/{self.version + 1}/", item.reponse)
+        self.assertFalse(any(int(a["version"]) > self.version for a in item.artifacts))
+
 
 if __name__ == "__main__":
     unittest.main()

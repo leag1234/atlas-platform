@@ -1091,11 +1091,17 @@ async def process_app_turn(
                         answer = _held_to_facts(
                             answer, _stored_facts(previous), language
                         )
-                    answer = _stored_links_only(request, answer, language)
-                    item.reponse, item.state = answer, "done"
-                    if plan is not None:
-                        plan.discard()
-                    return
+                    answer, invented = _stored_links_only(request, answer, language)
+                    if not invented:
+                        item.reponse, item.state = answer, "done"
+                        if plan is not None:
+                            plan.discard()
+                        return
+                    # Words that link a version Atlas never stored announce a
+                    # change that was not made: the file is asked for again,
+                    # and the turn ends as unchanged if it never comes
+                    # (staging battery 278, 2026-12-09: after a provider
+                    # failure, "I just added it" for a version never stored).
                 failure = "artifact_missing"
                 messages += [
                     {"role": "assistant", "content": text or "(empty)"},
@@ -1474,7 +1480,9 @@ def _stored_facts(previous: Current) -> app_facts.FileFacts:
     )
 
 
-def _stored_links_only(request: ChatRequest, text: str, language: str) -> str:
+def _stored_links_only(
+    request: ChatRequest, text: str, language: str
+) -> tuple[str, int]:
     """The prose answer without links to versions Atlas did not store.
 
     Staging nightly battery -247 (2026-12-03): a repair request whose model
@@ -1482,16 +1490,17 @@ def _stored_links_only(request: ChatRequest, text: str, language: str) -> str:
     previous turn's footer and plan for a version that was never stored. The
     answer pipeline skips its own link check on app turns, whose footer Atlas
     writes after storing, so a prose answer of an app turn is checked here.
+    Returns the checked text and how many invented links it had.
     """
     owner = str(getattr(request, "artifact_owner", "") or "")
     if not owner or os.environ.get("ATLAS_ARTIFACTS") != "1":
-        return text
+        return text, 0
     checked, removed = artifact_links.checked(text, language, owner)
     if removed:
         logging.getLogger(__name__).warning(
             "app_turn_invented_links_removed count=%d", removed
         )
-    return checked
+    return checked, removed
 
 
 def _held_to_facts(text: str, facts: app_facts.FileFacts, language: str) -> str:
