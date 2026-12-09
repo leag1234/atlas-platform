@@ -1434,3 +1434,73 @@ class OwnedServerAnswerEndsRouting(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNone(decision)
         self.assertEqual(reason, "error_RuntimeError")
+
+
+class DocumentWorkTests(unittest.IsolatedAsyncioTestCase):
+    """A complete document the person wants to keep is made as a document when
+    ATLAS_DOCUMENT_WORK is on (private replay 2026-12-09: reference assistants
+    delivered documents about four times longer than the chat answer). Fictional
+    requests."""
+
+    async def routed_with(
+        self, model_json: str, text: str, switch: str
+    ) -> Decision | None:
+        async def gateway(payload: dict[str, Any], seconds: float) -> dict[str, object]:
+            if payload["max_tokens"] == 32:
+                return reply('{"confirmed": true}')
+            return reply(model_json)
+
+        history = [
+            {"role": "user", "content": "we are preparing the harbour festival"},
+            {"role": "assistant", "content": "Glad to help with the festival."},
+        ]
+        req = request(text, history)
+        with (
+            router_on(),
+            patch.dict(os.environ, {"ATLAS_DOCUMENT_WORK": switch}),
+            patch("services.orchestrator.request_router._gateway", gateway),
+            self.assertLogs("services.orchestrator.request_router", "WARNING"),
+        ):
+            return await request_router.route(req)
+
+    async def test_a_wanted_document_becomes_a_markdown_file_when_on(self) -> None:
+        for text in (
+            "write the volunteer brief for the harbour festival",
+            "rédige le compte rendu de la réunion des bénévoles",
+            "add the parking section to the brief",
+        ):
+            with self.subTest(text=text):
+                routed = await self.routed_with(
+                    '{"kind": "answer", "wants_document": true}', text, "on"
+                )
+                assert routed is not None
+                self.assertEqual(routed.kind, "file")
+                self.assertEqual(routed.file_format, "md")
+
+    async def test_off_a_question_and_a_named_format_are_unchanged(self) -> None:
+        routed = await self.routed_with(
+            '{"kind": "answer", "wants_document": true}', "write the brief", "off"
+        )
+        assert routed is not None
+        self.assertEqual(routed.kind, "answer")
+        routed = await self.routed_with(
+            '{"kind": "answer", "wants_document": false}',
+            "what time does the festival start?",
+            "on",
+        )
+        assert routed is not None
+        self.assertEqual(routed.kind, "answer")
+        routed = await self.routed_with(
+            '{"kind": "file", "file_format": "docx", "wants_document": true}',
+            "put the brief in a Word document",
+            "on",
+        )
+        assert routed is not None
+        self.assertEqual((routed.kind, routed.file_format), ("file", "docx"))
+
+    def test_the_switch_can_be_set_per_request(self) -> None:
+        from services.orchestrator import experiments
+
+        self.assertIn(
+            "ATLAS_DOCUMENT_WORK", experiments._parse("ATLAS_DOCUMENT_WORK=on")[0]
+        )
