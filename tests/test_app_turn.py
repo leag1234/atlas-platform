@@ -317,11 +317,14 @@ class AppTurnTests(unittest.IsolatedAsyncioTestCase):
                 ]
                 invented = footer(artifact_id, 2, title, filename, language)
                 prose = "Fixed.\n\n" + invented + "\n\n**Plan**\n\n- ✓ Done"
+                # The words announce a version that was not stored: the file is
+                # asked for again (2026-12-09); words alone every time end unchanged.
                 item, _, _ = await self.turn(
-                    [prose],
+                    [prose] * 8,
                     self.request(text, history, lang=language),
                     intent="modify",
                 )
+                self.assertNotIn("Fixed.", item.reponse)
                 self.assertNotIn("/versions/2/", item.reponse)
                 self.assertNotIn("**Plan**", item.reponse)
                 self.assertEqual(item.artifacts, [])
