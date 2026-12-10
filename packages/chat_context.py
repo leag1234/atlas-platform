@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import json
 import logging
 import os
 from typing import Any
@@ -13,6 +14,7 @@ from packages.evidence import estimated_tokens
 MAX_MESSAGES = 2000
 FOLD_CHARACTERS = 2000
 DEFAULT_BUDGET = "0.5"
+DEFAULT_TOKENS = "24000"
 _LOGGER = logging.getLogger("atlas.chat_context")
 
 
@@ -66,98 +68,81 @@ def _fold(message: dict[str, Any], position: int) -> dict[str, Any]:
     return {**message, "content": stub}
 
 
+def _units(messages: list[dict[str, Any]], end: int) -> list[list[int]]:
+    """Indices before ``end`` grouped so that an assistant tool call stays with its results."""
+    units: list[list[int]] = []
+    for index in range(end):
+        if _is_tool_result(messages[index]) and units:
+            units[-1].append(index)
+        else:
+            units.append([index])
+    return units
+
+
+def token_budget(model_window: int) -> int:
+    """Tokens a turn may send: a fraction of the model window, capped by an absolute
+    budget that keeps the per-turn cost reservation of an ordinary chat turn."""
+    try:
+        fraction = float(os.environ.get("ATLAS_CHAT_CONTEXT_BUDGET", DEFAULT_BUDGET))
+        cap = int(os.environ.get("ATLAS_CHAT_CONTEXT_TOKENS", DEFAULT_TOKENS))
+    except ValueError as exc:
+        raise ValueError("invalid_chat_context_budget") from exc
+    if not 0 < fraction <= 1 or cap <= 0:
+        raise ValueError("invalid_chat_context_budget")
+    return max(1, min(int(model_window * fraction), cap))
+
+
 def compact_messages(
     messages: list[dict[str, Any]],
     model_window: int,
     *,
     token_counter: Callable[[str], int] = estimated_tokens,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Return a compacted history and metadata containing no message content."""
-    if os.environ.get("ATLAS_CHAT_CONTEXT") != "on":
-        return messages, {
-            "input_messages": len(messages),
-            "output_messages": len(messages),
-            "input_tokens": sum(_message_tokens(message) for message in messages),
-            "output_tokens": sum(_message_tokens(message) for message in messages),
-            "folded": 0,
-            "dropped": 0,
-        }
+    """Return the history to send and metadata containing no message content.
+
+    The caller decides whether compaction applies (switch). Outside the recent window,
+    long messages are folded to a stub; if the history is still above the token budget,
+    the oldest turns outside the recent window are dropped, an assistant tool call
+    together with its results, always keeping the first user message."""
     if model_window <= 0:
         raise ValueError("invalid_model_window")
-    if not messages:
-        return [], {
-            "input_messages": 0,
-            "output_messages": 0,
-            "input_tokens": 0,
-            "output_tokens": 0,
-            "folded": 0,
-            "dropped": 0,
-        }
 
-    recent_count = _recent_count(messages)
-    boundary = max(0, len(messages) - recent_count)
-    if boundary > 0 and _is_tool_result(messages[boundary]):
+    def size(message: dict[str, Any]) -> int:
+        return token_counter(_text(message)) + 4
+
+    input_tokens = sum(size(message) for message in messages)
+    boundary = max(0, len(messages) - _recent_count(messages))
+    while 0 < boundary < len(messages) and _is_tool_result(messages[boundary]):
         boundary -= 1
-
     first_user = next(
-        (
-            index
-            for index, message in enumerate(messages)
-            if message.get("role") == "user"
-        ),
-        None,
+        (i for i, message in enumerate(messages) if message.get("role") == "user"), None
     )
-    result: list[dict[str, Any]] = []
-    folded: set[int] = set()
-    for index, message in enumerate(messages):
-        if index >= boundary:
-            result.append(message)
-        elif index == first_user or len(_text(message)) <= FOLD_CHARACTERS:
-            result.append(message)
-        else:
-            result.append(_fold(message, index))
-            folded.add(index)
-
-    try:
-        fraction = float(os.environ.get("ATLAS_CHAT_CONTEXT_BUDGET", DEFAULT_BUDGET))
-    except ValueError as exc:
-        raise ValueError("invalid_chat_context_budget") from exc
-    if not 0 < fraction <= 1:
-        raise ValueError("invalid_chat_context_budget")
-    budget = max(1, int(model_window * fraction))
-
-    def total_tokens(history: list[dict[str, Any]]) -> int:
-        return sum(token_counter(_text(message)) + 4 for message in history)
-
-    dropped = 0
-    while total_tokens(result) > budget:
-        drop_index = next((index for index in folded if index < len(result)), None)
-        if drop_index is None:
+    sent = list(messages)
+    folded = 0
+    for index in range(boundary):
+        if index != first_user and len(_text(messages[index])) > FOLD_CHARACTERS:
+            sent[index] = _fold(messages[index], index)
+            folded += 1
+    budget = token_budget(model_window)
+    total = sum(size(message) for message in sent)
+    removed: set[int] = set()
+    for unit in _units(messages, boundary):
+        if total <= budget:
             break
-        result.pop(drop_index)
-        folded.remove(drop_index)
-        folded = {index - 1 if index > drop_index else index for index in folded}
-        dropped += 1
-
-    input_tokens = sum(_message_tokens(message) for message in messages)
-    output_tokens = total_tokens(result)
-    if folded or dropped:
-        _LOGGER.info(
-            "chat_context_compacted",
-            extra={
-                "input_messages": len(messages),
-                "output_messages": len(result),
-                "input_tokens": input_tokens,
-                "output_tokens": output_tokens,
-                "folded": len(folded),
-                "dropped": dropped,
-            },
-        )
-    return result, {
+        if first_user in unit:
+            continue
+        removed.update(unit)
+        total -= sum(size(sent[index]) for index in unit)
+    result = [message for index, message in enumerate(sent) if index not in removed]
+    meta = {
         "input_messages": len(messages),
         "output_messages": len(result),
         "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "folded": len(folded),
-        "dropped": dropped,
+        "output_tokens": total,
+        "folded": folded,
+        "dropped": len(removed),
+        "budget": budget,
     }
+    if folded or removed:
+        _LOGGER.warning(json.dumps({"event": "chat_context_compacted", **meta}))
+    return result, meta

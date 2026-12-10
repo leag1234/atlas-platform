@@ -82,33 +82,36 @@ class ChatContextTests(unittest.TestCase):
         self.assertGreater(metadata["dropped"], 0)
         self.assertEqual(result[0], messages[0])
 
-    def test_only_folded_turns_are_dropped(self) -> None:
+    def test_oldest_turns_go_first_and_tool_calls_leave_with_their_results(
+        self,
+    ) -> None:
+        call = {
+            "id": "c1",
+            "type": "function",
+            "function": {"name": "f", "arguments": "{}"},
+        }
         messages = [
-            message("user", "fictional task"),
-            message("assistant", "a" * 3000),
+            message("user", "fictional task stated once"),
+            message("assistant", "", tool_calls=[call]),
+            message("tool", "r" * 1500, tool_call_id="c1"),
+            *[message("user", "w" * 1500) for _ in range(6)],
             *[message("user", f"recent {index}") for index in range(8)],
         ]
-        result, metadata = compact_messages(messages, 1_000)
-        self.assertEqual(metadata["dropped"], 1)
-        self.assertEqual(metadata["folded"], 0)
-        self.assertEqual(result, [messages[0], *messages[-8:]])
-
-    def test_switch_off_returns_byte_identical_history(self) -> None:
-        messages = [message("user", "fictional turn") for _ in range(200)]
-        with patch.dict("os.environ", {"ATLAS_CHAT_CONTEXT": "off"}):
+        with patch.dict("os.environ", {"ATLAS_CHAT_CONTEXT_TOKENS": "2000"}):
             result, metadata = compact_messages(messages, 100_000)
+        self.assertLessEqual(metadata["output_tokens"], 2_000)
+        self.assertEqual(result[0], messages[0])
+        self.assertEqual(result[-8:], messages[-8:])
+        self.assertNotIn(messages[1], result)
+        self.assertNotIn(messages[2], result)
+        kept = [m for m in messages[3:-8] if m in result]
+        self.assertEqual(kept, messages[3:-8][len(messages[3:-8]) - len(kept) :])
+
+    def test_history_under_budget_is_returned_unchanged(self) -> None:
+        messages = [message("user", "fictional turn") for _ in range(200)]
+        result, metadata = compact_messages(messages, 100_000)
         self.assertEqual(result, messages)
-        self.assertEqual(
-            metadata,
-            {
-                "input_messages": 200,
-                "output_messages": 200,
-                "input_tokens": metadata["input_tokens"],
-                "output_tokens": metadata["input_tokens"],
-                "folded": 0,
-                "dropped": 0,
-            },
-        )
+        self.assertEqual((metadata["folded"], metadata["dropped"]), (0, 0))
 
     def test_schema_bounds(self) -> None:
         messages = [message("user", "fictional turn") for _ in range(101)]
