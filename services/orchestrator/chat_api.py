@@ -392,6 +392,7 @@ async def chat(request: Request) -> Response:
                 # Turns the compaction drops, for the conversation state (None when the
                 # state is off or nothing was dropped).
                 state_dropped: list[Any] | None = None
+                recall_messages: list[Any] | None = None
                 if (
                     isinstance(raw, dict)
                     and isinstance(raw.get("messages"), list)
@@ -425,6 +426,13 @@ async def chat(request: Request) -> Response:
                             ),
                         )
                         original_messages = raw["messages"]
+                        recall_enabled = (
+                            switch(
+                                "ATLAS_CHAT_RECALL",
+                                os.environ.get("ATLAS_CHAT_RECALL", "off"),
+                            )
+                            == "on"
+                        )
                         state_enabled = (
                             switch(
                                 "ATLAS_CHAT_STATE",
@@ -465,12 +473,22 @@ async def chat(request: Request) -> Response:
                                 state_dropped = None
                                 chat_state.log_failure(exc)
                         else:
-                            raw["messages"], _ = compact_messages(
+                            raw["messages"], compaction = compact_messages(
                                 original_messages, window
                             )
+                            if recall_enabled and (
+                                compaction["folded"] or compaction["dropped"]
+                            ):
+                                recall_messages = original_messages
+                        if recall_enabled and (
+                            compaction["folded"] or compaction["dropped"]
+                        ):
+                            recall_messages = original_messages
                 payload = ChatRequest.model_validate(raw)
                 if state_dropped is not None:
                     payload.__dict__["chat_state_dropped"] = state_dropped
+                if recall_messages is not None:
+                    payload.__dict__["chat_recall_messages"] = recall_messages
                 payload._api_key_request = authenticated_key is not None
                 payload._project_subject = scoped_subject
                 payload._transcript_key = scoped_key

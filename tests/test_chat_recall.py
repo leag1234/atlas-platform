@@ -1,0 +1,77 @@
+import unittest
+import asyncio
+from typing import Any
+
+from services.orchestrator import chat_recall
+from services.orchestrator.chat_pipeline import ChatTools
+from services.orchestrator.interactions import Interaction
+from services.orchestrator.loop import Call
+
+
+class ChatRecallTests(unittest.TestCase):
+    def test_finds_a_value_only_in_a_dropped_turn(self) -> None:
+        messages: list[Any] = [
+            {"role": "user", "content": "The fictional crate code is VX-417."},
+            {"role": "assistant", "content": "I noted the crate code."},
+            {"role": "user", "content": "What was the crate code?"},
+        ]
+
+        result = chat_recall.search(messages, "crate code")
+
+        self.assertGreaterEqual(result["passage_count"], 1)
+        self.assertEqual(result["passages"][0]["turn_position"], 0)
+        self.assertIn("VX-417", result["passages"][0]["text"])
+
+    def test_execution_returns_passages_and_one_content_free_event(self) -> None:
+        item = Interaction()
+        tools = ChatTools(item, "crate code")
+        tools.recall_messages = [
+            {"role": "user", "content": "The fictional crate code is VX-417."}
+        ]
+        call = Call(
+            id="call-1",
+            name=chat_recall.NAME,
+            arguments='{"query":"crate code"}',
+        )
+
+        result: Any = asyncio.run(tools.execute(call, 1.0))
+
+        self.assertIn("VX-417", result["passages"][0]["text"])
+        self.assertEqual(len(item.steps), 1)
+        self.assertEqual(item.steps[0]["event"], "chat_recall")
+        self.assertEqual(item.steps[0]["passages"], 1)
+        step: dict[str, Any] = item.steps[0]
+        self.assertGreaterEqual(step["characters"], 1)
+        self.assertGreaterEqual(step["seconds"], 0.0)
+
+    def test_tool_is_unavailable_without_compacted_messages(self) -> None:
+        item = Interaction()
+        tools = ChatTools(item, "crate code")
+        call = Call(
+            id="call-1",
+            name=chat_recall.NAME,
+            arguments='{"query":"crate code"}',
+        )
+
+        result = asyncio.run(tools.execute(call, 1.0))
+
+        self.assertEqual(result, {"error": "tool_unavailable"})
+        self.assertEqual(item.steps, [])
+
+    def test_declaration_is_bounded(self) -> None:
+        declaration: dict[str, Any] = chat_recall.declaration()
+
+        self.assertEqual(declaration["function"]["name"], chat_recall.NAME)
+        self.assertEqual(
+            declaration["function"]["description"],
+            "Earlier parts of this conversation were condensed. Use this to read "
+            "back an exact value or text from them.",
+        )
+        self.assertEqual(
+            declaration["function"]["parameters"]["properties"]["query"]["maxLength"],
+            chat_recall.MAX_QUERY_CHARACTERS,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
