@@ -55,6 +55,7 @@ def _parse(header: str) -> tuple[dict[str, str], int]:
             "ATLAS_HOLD_RESEARCH",
             "ATLAS_HOLD_ON_SOURCES",
             "ATLAS_CHAT_CONTEXT",
+            "ATLAS_CHAT_STATE",
             "ATLAS_GROUNDING",
             "ATLAS_UNSOURCED_DETAILS",
             "ATLAS_EXPECTATIONS",

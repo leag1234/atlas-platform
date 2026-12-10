@@ -6,7 +6,7 @@ from collections.abc import Callable
 import json
 import logging
 import os
-from typing import Any
+from typing import Any, cast
 
 from packages.evidence import estimated_tokens
 
@@ -101,6 +101,8 @@ def compact_messages(
     model_window: int,
     *,
     token_counter: Callable[[str], int] = estimated_tokens,
+    token_budget_override: int | None = None,
+    downstream_max_messages: int = DOWNSTREAM_MAX_MESSAGES,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Return the history to send and metadata containing no message content.
 
@@ -128,11 +130,17 @@ def compact_messages(
         if index != first_user and len(_text(messages[index])) > FOLD_CHARACTERS:
             sent[index] = _fold(messages[index], index)
             folded += 1
-    budget = token_budget(model_window)
+    budget = (
+        token_budget_override
+        if token_budget_override is not None
+        else token_budget(model_window)
+    )
+    if budget <= 0:
+        raise ValueError("invalid_chat_context_budget")
     total = sum(size(message) for message in sent)
     removed: set[int] = set()
     for unit in _units(messages, boundary):
-        if total <= budget and len(messages) - len(removed) <= DOWNSTREAM_MAX_MESSAGES:
+        if total <= budget and len(messages) - len(removed) <= downstream_max_messages:
             break
         if first_user in unit:
             continue
@@ -146,8 +154,9 @@ def compact_messages(
         "output_tokens": total,
         "folded": folded,
         "dropped": len(removed),
+        "dropped_indices": sorted(removed),
         "budget": budget,
     }
     if folded or removed:
         _LOGGER.warning(json.dumps({"event": "chat_context_compacted", **meta}))
-    return result, meta
+    return result, cast(dict[str, int], meta)
