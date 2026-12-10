@@ -6,7 +6,7 @@ from collections.abc import Callable
 import json
 import logging
 import os
-from typing import Any, cast
+from typing import Any
 
 from packages.evidence import estimated_tokens
 
@@ -103,7 +103,7 @@ def compact_messages(
     token_counter: Callable[[str], int] = estimated_tokens,
     token_budget_override: int | None = None,
     downstream_max_messages: int = DOWNSTREAM_MAX_MESSAGES,
-) -> tuple[list[dict[str, Any]], dict[str, int]]:
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Return the history to send and metadata containing no message content.
 
     The caller decides whether compaction applies (switch). Outside the recent window,
@@ -147,6 +147,7 @@ def compact_messages(
         removed.update(unit)
         total -= sum(size(sent[index]) for index in unit)
     result = [message for index, message in enumerate(sent) if index not in removed]
+    dropped_indices = sorted(removed)
     meta = {
         "input_messages": len(messages),
         "output_messages": len(result),
@@ -154,9 +155,17 @@ def compact_messages(
         "output_tokens": total,
         "folded": folded,
         "dropped": len(removed),
-        "dropped_indices": sorted(removed),
+        "dropped_indices": dropped_indices,
         "budget": budget,
     }
     if folded or removed:
-        _LOGGER.warning(json.dumps({"event": "chat_context_compacted", **meta}))
-    return result, cast(dict[str, int], meta)
+        _LOGGER.warning(
+            json.dumps(
+                {
+                    "event": "chat_context_compacted",
+                    **meta,
+                    "dropped_indices": len(dropped_indices),
+                }
+            )
+        )
+    return result, meta

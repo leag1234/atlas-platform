@@ -23,23 +23,26 @@ from packages.chat_state import (
     render,
 )
 from packages.model_json import object_content, unique_object
+from packages.evidence import estimated_tokens
 from packages.ports import atlas_ports
-from services.orchestrator.model import GatewayModel
+from services.orchestrator.model import GatewayCallError, GatewayModel
 
 
 log = logging.getLogger("atlas.chat_state")
 DEFAULT_RETENTION_DAYS = 30
 STATE_TOKEN_BUDGET = 1000
 CALL_BUDGET_EUR = "0.05"
+DEFAULT_INPUT_TOKENS = 4000
+DEFAULT_MAX_CALLS = 4
 
 
 def _digest(value: object) -> str:
     if isinstance(value, ChatState):
         value = value.model_dump()
-    elif (
-        isinstance(value, list) and len(value) == 2 and isinstance(value[1], ChatState)
-    ):
-        value = [value[0], value[1].model_dump()]
+    elif isinstance(value, list):
+        value = [
+            item.model_dump() if isinstance(item, ChatState) else item for item in value
+        ]
     data = json.dumps(value, ensure_ascii=False, sort_keys=True).encode()
     return hashlib.sha256(data).hexdigest()
 
@@ -85,16 +88,14 @@ def _expire(connection: Any, now: float) -> None:
     connection.execute("DELETE FROM chat_states WHERE created_at < ?", (cutoff,))
 
 
-def _read(
-    dropped: list[dict[str, Any]], previous_prefixes: list[str]
-) -> tuple[ChatState, bool]:
+def _read(state_key: str, prefix_keys: list[str]) -> tuple[ChatState, bool]:
     with _connection() as connection:
         now = time.time()
         _expire(connection, now)
-        for prefix_key in previous_prefixes:
+        for head_key in [state_key, *prefix_keys]:
             head = connection.execute(
                 "SELECT state_key FROM chat_state_heads WHERE head_key=?",
-                (prefix_key,),
+                (head_key,),
             ).fetchone()
             if head is None:
                 continue
@@ -102,15 +103,8 @@ def _read(
                 "SELECT state_json FROM chat_states WHERE state_key=?", (head[0],)
             ).fetchone()
             if state is not None:
-                return ChatState.model_validate_json(state[0]), False
-        previous = ChatState.empty()
-        state_key = _digest([dropped, previous])
-        row = connection.execute(
-            "SELECT state_json FROM chat_states WHERE state_key=?", (state_key,)
-        ).fetchone()
-        if row is not None:
-            return ChatState.model_validate_json(row[0]), True
-        return previous, False
+                return ChatState.model_validate_json(state[0]), True
+        return ChatState.empty(), False
 
 
 def _write(head_key: str, state_key: str, state: ChatState) -> None:
@@ -166,6 +160,10 @@ def _failure_reason(exc: Exception) -> str:
         return "invalid_json"
     if isinstance(exc, ValueError) and str(exc).isidentifier():
         return str(exc)
+    if isinstance(exc, GatewayCallError):
+        return f"gateway_{exc.code}"
+    if isinstance(exc, TimeoutError):
+        return "timeout"
     return "update_failed"
 
 
@@ -182,48 +180,68 @@ def _message_text(message: dict[str, Any]) -> str:
     return ""
 
 
+def _positive_int_setting(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.environ.get(name, str(default))))
+    except ValueError:
+        return default
+
+
+def _split_message(message: dict[str, Any], maximum: int) -> list[dict[str, Any]]:
+    text = _message_text(message)
+    if estimated_tokens(text) <= maximum:
+        return [message]
+    characters = max(1, len(text) * maximum // max(1, estimated_tokens(text) + 4))
+    pieces: list[dict[str, Any]] = []
+    start = 0
+    while start < len(text):
+        end = min(len(text), start + characters)
+        pieces.append({**message, "content": text[start:end]})
+        start = end
+    return pieces
+
+
+def bounded_pieces(
+    dropped: list[dict[str, Any]], maximum: int | None = None
+) -> list[list[dict[str, Any]]]:
+    """Oldest-first pieces using the same estimate as chat-context compaction."""
+    limit = (
+        maximum
+        if maximum is not None
+        else _positive_int_setting(
+            "ATLAS_CHAT_STATE_INPUT_TOKENS", DEFAULT_INPUT_TOKENS
+        )
+    )
+    limit = max(1, limit)
+    pieces: list[list[dict[str, Any]]] = []
+    current: list[dict[str, Any]] = []
+    used = 0
+    for message in dropped:
+        for part in _split_message(message, limit):
+            size = estimated_tokens(_message_text(part)) + 4
+            if current and used + size > limit:
+                pieces.append(current)
+                current, used = [], 0
+            current.append(part)
+            used += size
+    if current:
+        pieces.append(current)
+    return pieces
+
+
 async def generate(dropped: list[dict[str, Any]]) -> tuple[ChatState, dict[str, Any]]:
     started = time.monotonic()
-    head_key = _digest(dropped)
-    prefix_keys = [
-        _digest(dropped[:length]) for length in range(len(dropped) - 1, 0, -1)
-    ]
-    previous, cache_hit = await asyncio.to_thread(_read, dropped, prefix_keys)
-    if cache_hit:
-        event = {
-            "event": "chat_state_updated",
-            "cache": "hit",
-            "seconds": time.monotonic() - started,
-            "cost_eur": 0.0,
-            "entries_added": 0,
-            "entries_kept": sum(
-                len(getattr(previous, name)) for name in ChatState.model_fields
-            ),
-            "entries_dropped": 0,
-        }
-        log.info(json.dumps(event))
-        return previous, event
-
     schema = ChatStateUpdate.model_json_schema()
     entry = schema.pop("$defs")["ChatStateEntry"]
     for field in schema["properties"].values():
         if field.get("items", {}).get("$ref"):
             field["items"] = entry
-    payload: dict[str, Any] = {
+    base_payload: dict[str, Any] = {
         "messages": [
             {
                 "role": "system",
                 "content": "Update the verified conversation state from only the dropped turns. Preserve exact codes, values, dates, URLs, names, constraints, preferences, and deliverable links. Existing entries remain unless explicitly resolved or the plan is replaced. Return only a JSON object matching this schema: "
                 + json.dumps(schema),
-            },
-            {
-                "role": "user",
-                "content": json.dumps(
-                    {
-                        "previous_state": previous.model_dump(),
-                        "dropped_turns": dropped,
-                    }
-                ),
             },
         ],
         "tools": [],
@@ -235,55 +253,167 @@ async def generate(dropped: list[dict[str, Any]]) -> tuple[ChatState, dict[str, 
         "local_enabled": False,
     }
     if privacy.owned_only():
-        payload["privacy"] = "strict"
-        payload["start_owned"] = False
-    try:
-        result = await GatewayModel.post(
-            os.environ.get("ATLAS_GATEWAY_URL", atlas_ports().url("gateway"))
-            + "/agent/complete",
-            payload,
-            30,
-        )
-        update = _parse_update(result)
-        allowed = extract_verifiable_tokens(
-            "\n".join([previous.model_dump_json(), *map(_message_text, dropped)])
-        )
-        state, counts = merge(
-            previous,
-            update,
-            {index for index in range(len(dropped))},
-            allowed,
-        )
-        await asyncio.to_thread(_write, head_key, _digest([dropped, previous]), state)
-        cost = (
-            float(str(result.get("cost_eur", 0))) if isinstance(result, dict) else 0.0
-        )
-        event = {
-            "event": "chat_state_updated",
-            "cache": "miss",
-            "seconds": time.monotonic() - started,
-            "cost_eur": cost,
-            **counts,
+        base_payload["privacy"] = "strict"
+        base_payload["start_owned"] = False
+
+    pieces = bounded_pieces(dropped)
+    call_limit = _positive_int_setting("ATLAS_CHAT_STATE_MAX_CALLS", DEFAULT_MAX_CALLS)
+    cost = 0.0
+    entries_added = 0
+    entries_dropped = 0
+    processed = 0
+    failure: Exception | None = None
+    failure_reason = "update_failed"
+    previous = ChatState.empty()
+    gateway_calls = 0
+
+    for index, piece in enumerate(pieces[:call_limit]):
+        consumed = dropped[: sum(len(item) for item in pieces[: index + 1])]
+        prefix_keys = [
+            _digest(dropped[: sum(len(item) for item in pieces[:length])])
+            for length in range(index, 0, -1)
+        ]
+        head_key = _digest(consumed)
+        try:
+            cached_state, cache_hit = await asyncio.to_thread(_read, head_key, [])
+        except Exception as exc:
+            cache_hit = False
+            cached_state = previous
+            log.warning(
+                json.dumps(
+                    {
+                        "event": "chat_state_cache_failed",
+                        "reason": _failure_reason(exc),
+                        "operation": "read",
+                    }
+                )
+            )
+        if cache_hit:
+            previous = cached_state
+            processed += 1
+            continue
+        if prefix_keys:
+            try:
+                resumed_state, resumed = await asyncio.to_thread(_read, "", prefix_keys)
+            except Exception as exc:
+                resumed = False
+                log.warning(
+                    json.dumps(
+                        {
+                            "event": "chat_state_cache_failed",
+                            "reason": _failure_reason(exc),
+                            "operation": "read",
+                        }
+                    )
+                )
+            if resumed:
+                previous = resumed_state
+        payload = {
+            **base_payload,
+            "messages": [
+                base_payload["messages"][0],
+                {
+                    "role": "user",
+                    "content": json.dumps(
+                        {
+                            "previous_state": previous.model_dump(),
+                            "dropped_turns": piece,
+                        }
+                    ),
+                },
+            ],
         }
-        log.info(json.dumps(event))
-        return state, event
-    except Exception as exc:
+        try:
+            gateway_calls += 1
+            result = await GatewayModel.post(
+                os.environ.get("ATLAS_GATEWAY_URL", atlas_ports().url("gateway"))
+                + "/agent/complete",
+                payload,
+                30,
+            )
+            update = _parse_update(result)
+            allowed = extract_verifiable_tokens(
+                "\n".join([previous.model_dump_json(), *map(_message_text, piece)])
+            )
+            state, counts = merge(
+                previous,
+                update,
+                {index for index in range(len(piece))},
+                allowed,
+            )
+            state_key = _digest([consumed, state])
+            try:
+                await asyncio.to_thread(_write, head_key, state_key, state)
+            except Exception as exc:
+                log.warning(
+                    json.dumps(
+                        {
+                            "event": "chat_state_cache_failed",
+                            "reason": _failure_reason(exc),
+                            "operation": "write",
+                        }
+                    )
+                )
+            previous = state
+            cost += (
+                float(str(result.get("cost_eur", 0)))
+                if isinstance(result, dict)
+                else 0.0
+            )
+            entries_added += counts["entries_added"]
+            entries_dropped += counts["entries_dropped"]
+            processed += 1
+        except Exception as exc:
+            failure = exc
+            failure_reason = _failure_reason(exc)
+            break
+
+    pending = len(pieces) - processed
+    if failure is not None:
         event = {
             "event": "chat_state_update_failed",
-            "cache": "miss",
+            "cache": "hit" if gateway_calls == 0 else "miss",
             "seconds": time.monotonic() - started,
-            "cost_eur": 0.0,
-            "reason": _failure_reason(exc),
+            "cost_eur": cost,
+            "reason": failure_reason,
+            "pieces_processed": processed,
+            "pieces_pending": pending,
         }
         log.warning(json.dumps(event))
         return previous, event
+    event = {
+        "event": "chat_state_updated",
+        "cache": "hit" if gateway_calls == 0 else "miss",
+        "seconds": time.monotonic() - started,
+        "cost_eur": cost,
+        "entries_added": entries_added,
+        "entries_kept": sum(
+            len(getattr(previous, name)) for name in ChatState.model_fields
+        ),
+        "entries_dropped": entries_dropped,
+        "pieces_processed": processed,
+        "pieces_pending": pending,
+    }
+    log.info(json.dumps(event))
+    return previous, event
 
 
 async def apply(payload: Any) -> None:
     dropped = payload.__dict__.get("chat_state_dropped")
     if not dropped:
         return
-    state, _ = await generate(dropped)
+    try:
+        state, _ = await generate(dropped)
+    except Exception as exc:
+        log.warning(
+            json.dumps(
+                {
+                    "event": "chat_state_update_failed",
+                    "reason": _failure_reason(exc),
+                }
+            )
+        )
+        return
     text = render(state)
     if not text.strip():
         return
