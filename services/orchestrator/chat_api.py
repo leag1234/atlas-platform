@@ -1,6 +1,6 @@
 """Loopback OpenAI-compatible adapter with one journal row on every outcome."""
 
-from packages.profiles import chat_ui_profiles
+from packages.profiles import chat_ui_profiles, default_profile
 from packages.limits import LimitError
 from packages.configuration import (
     configuration_names,
@@ -388,6 +388,39 @@ async def chat(request: Request) -> Response:
                     reference = raw.pop("location_ref")
                     if isinstance(reference, str):
                         raw["location"] = location_tickets.take(reference)
+                if (
+                    isinstance(raw, dict)
+                    and isinstance(raw.get("messages"), list)
+                    and len(raw["messages"]) <= 2000
+                ):
+                    from packages.chat_context import compact_messages
+                    from packages.profiles import context_window
+                    from services.orchestrator.experiments import switch
+
+                    if (
+                        switch(
+                            "ATLAS_CHAT_CONTEXT",
+                            os.environ.get("ATLAS_CHAT_CONTEXT", "off"),
+                        )
+                        == "on"
+                    ):
+                        model = raw.get("model")
+                        if not isinstance(model, str) or not model:
+                            model = default_profile()
+                        window = context_window(
+                            model,
+                            vision=any(
+                                isinstance(item, dict)
+                                and isinstance(item.get("content"), list)
+                                and any(
+                                    isinstance(part, dict)
+                                    and part.get("type") == "image_url"
+                                    for part in item["content"]
+                                )
+                                for item in raw["messages"]
+                            ),
+                        )
+                        raw["messages"], _ = compact_messages(raw["messages"], window)
                 payload = ChatRequest.model_validate(raw)
                 payload._api_key_request = authenticated_key is not None
                 payload._project_subject = scoped_subject

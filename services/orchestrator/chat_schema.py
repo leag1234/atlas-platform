@@ -122,6 +122,7 @@ ROUTED_SECONDS = 300.0
 
 class ChatRequest(VisionInput):
     model_config = ConfigDict(extra="ignore", strict=True)
+    messages: list[VisionMessage] = Field(min_length=1, max_length=2000)
     location: Location | None = Field(default=None, exclude=True, repr=False)
     model: str = Field(default_factory=default_profile)
     documents: list[Attachment] = Field(default_factory=list, max_length=8)
