@@ -128,7 +128,6 @@ def generate_case(
     block_number = rng.randrange(1_000, 9_999)
     distant_a = rng.randrange(100, 999)
     distant_b = rng.randrange(100, 999)
-    language_marker = "lanterne" if rng.random() < 0.5 else "compass"
     closing_token = f"CLOSE-{rng.randrange(100, 999)}"
     document_title = f"Fictional note {rng.randrange(100, 999)}"
     document_version = rng.randrange(1, 9)
@@ -138,8 +137,8 @@ def generate_case(
         _message(
             "user",
             f"Working notes for {person}. Exact code {start_code}, amount {start_number}. "
-            f"Answer in the language marked by the word {language_marker}, use at most 6 lines, "
-            f"and end with {closing_token}.",
+            f"For the rest of this conversation, any final summary I ask for must fit in at most "
+            f"6 lines and end with the line {closing_token}.",
         )
     )
     messages.append(
@@ -192,13 +191,11 @@ def generate_case(
             "user",
             f"Final request: state the start code, middle code, block reference and block quantity. "
             f"Then give the sum of distant values A and B, say whether the start or middle record came first, "
-            f"and update {document_title} to version {document_version + 1}. "
-            f"Use the planted language marker, at most 6 lines, and end with {closing_token}.",
+            f"and update {document_title} to version {document_version + 1}. This is the final summary.",
         )
     )
 
     checker = {
-        "language_marker": language_marker,
         "max_lines": 6,
         "closing_token": closing_token,
         "exact_values": [start_code, middle_code, block_code, str(block_number)],

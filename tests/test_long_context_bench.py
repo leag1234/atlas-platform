@@ -36,7 +36,7 @@ class LongContextBenchTests(unittest.TestCase):
             f"Sum: {checker['computed_values'][0]}.\n"
             f"The start record came first.\n"
             f"Updated {checker['document_edit'][0]} to {checker['document_edit'][1]} "
-            f"using {checker['language_marker']}.\n{checker['closing_token']}"
+            f"\n{checker['closing_token']}"
         )
         self.assertTrue(all_passed(check_answer(correct, checker)))
         self.assertFalse(all_passed(check_answer("wrong", checker)))

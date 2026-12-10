@@ -15,7 +15,6 @@ def check_answer(answer: str, checker: dict[str, Any]) -> dict[str, bool]:
         "computed_values": all(
             value in answer for value in checker.get("computed_values", [])
         ),
-        "language_marker": checker.get("language_marker", "") in answer,
         "line_count": len(lines) <= checker.get("max_lines", 10**9),
         "closing_token": bool(lines)
         and lines[-1].strip() == checker.get("closing_token", ""),
