@@ -405,7 +405,8 @@ async def generate(dropped: list[dict[str, Any]]) -> tuple[ChatState, dict[str, 
         "pieces_processed": processed,
         "pieces_pending": pending,
     }
-    log.info(json.dumps(event))
+    # A warning, like the other content-free chat events, so the operator journal shows it.
+    log.warning(json.dumps(event))
     return previous, event
 
 

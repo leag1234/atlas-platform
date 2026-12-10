@@ -452,6 +452,20 @@ class ChatStateSwitchTests(unittest.TestCase):
             self.assertIn("ATLAS_CHAT_STATE=on", applied)
             experiments.reset()
 
+    def test_recall_switch_is_available_for_measurement_accounts(self) -> None:
+        from services.orchestrator import experiments
+
+        with patch.dict(
+            os.environ,
+            {"ATLAS_EXPERIMENT_ACCOUNTS": "measure-fictional@example.invalid"},
+        ):
+            applied = experiments.bind(
+                "ATLAS_CHAT_RECALL=on", ("measure-fictional@example.invalid",)
+            )
+            self.assertEqual(experiments.switch("ATLAS_CHAT_RECALL", "off"), "on")
+            self.assertIn("ATLAS_CHAT_RECALL=on", applied)
+            experiments.reset()
+
     def test_state_message_is_inserted_after_first_user_message(self) -> None:
         payload = ChatRequest(
             messages=[
@@ -569,6 +583,7 @@ class ChatStateSwitchTests(unittest.TestCase):
             environment = {
                 "ATLAS_CHAT_CONTEXT": "off",
                 "ATLAS_CHAT_STATE": "off",
+                "ATLAS_CHAT_RECALL": "off",
                 "ATLAS_DATA_DIR": root,
                 "ATLAS_INTERACTION_DIR": str(Path(root) / "journal"),
                 "ATLAS_IMAGE_DIR": str(Path(root) / "images"),
@@ -593,6 +608,124 @@ class ChatStateSwitchTests(unittest.TestCase):
             self.assertEqual(len(turn_call.call_args.args[0].messages), 3)
             self.assertIsNone(
                 turn_call.call_args.args[0].__dict__.get("chat_state_dropped")
+            )
+            self.assertIsNone(
+                turn_call.call_args.args[0].__dict__.get("chat_recall_messages")
+            )
+
+    def test_recall_keeps_original_messages_when_context_drops_turns(self) -> None:
+        from fastapi.testclient import TestClient
+        from services.orchestrator.chat_api import app
+        from tools.long_context_bench.generate import generate_cases
+
+        case = generate_cases([100000], 1, 11)[0]
+        with tempfile.TemporaryDirectory() as root:
+            environment = {
+                "ATLAS_CHAT_CONTEXT": "on",
+                "ATLAS_CHAT_STATE": "off",
+                "ATLAS_CHAT_RECALL": "on",
+                "ATLAS_DATA_DIR": root,
+                "ATLAS_INTERACTION_DIR": str(Path(root) / "journal"),
+                "ATLAS_IMAGE_DIR": str(Path(root) / "images"),
+                "ATLAS_PUBLIC_URL": "http://testserver",
+                "ATLAS_PORT_BASE": "19001",
+                "ATLAS_STABLE": "0",
+                "ATLAS_TERMINAL_ENABLED": "0",
+                "ATLAS_EXTENDED_ENABLED": "0",
+            }
+            with (
+                patch.dict(os.environ, environment),
+                patch(
+                    "services.orchestrator.chat_api.process_request",
+                    side_effect=self.answer,
+                ) as turn_call,
+                TestClient(app) as client,
+            ):
+                response = client.post(
+                    "/v1/chat/completions",
+                    json={"messages": case.messages, "stream": False},
+                )
+            self.assertEqual(response.status_code, 200, response.text)
+            payload = turn_call.call_args.args[0]
+            self.assertEqual(
+                payload.__dict__.get("chat_recall_messages"), case.messages
+            )
+            self.assertLess(len(payload.messages), len(case.messages))
+
+    def test_recall_off_leaves_compacted_payload_unchanged(self) -> None:
+        from fastapi.testclient import TestClient
+        from services.orchestrator.chat_api import app
+        from tools.long_context_bench.generate import generate_cases
+
+        case = generate_cases([100000], 1, 11)[0]
+        with tempfile.TemporaryDirectory() as root:
+            environment = {
+                "ATLAS_CHAT_CONTEXT": "on",
+                "ATLAS_CHAT_STATE": "off",
+                "ATLAS_CHAT_RECALL": "off",
+                "ATLAS_DATA_DIR": root,
+                "ATLAS_INTERACTION_DIR": str(Path(root) / "journal"),
+                "ATLAS_IMAGE_DIR": str(Path(root) / "images"),
+                "ATLAS_PUBLIC_URL": "http://testserver",
+                "ATLAS_PORT_BASE": "19001",
+                "ATLAS_STABLE": "0",
+                "ATLAS_TERMINAL_ENABLED": "0",
+                "ATLAS_EXTENDED_ENABLED": "0",
+            }
+            with (
+                patch.dict(os.environ, environment),
+                patch(
+                    "services.orchestrator.chat_api.process_request",
+                    side_effect=self.answer,
+                ) as turn_call,
+                TestClient(app) as client,
+            ):
+                response = client.post(
+                    "/v1/chat/completions",
+                    json={"messages": case.messages, "stream": False},
+                )
+            self.assertEqual(response.status_code, 200, response.text)
+            payload = turn_call.call_args.args[0]
+            self.assertIsNone(payload.__dict__.get("chat_recall_messages"))
+            self.assertLess(len(payload.messages), len(case.messages))
+
+    def test_recall_is_not_offered_without_compaction(self) -> None:
+        from fastapi.testclient import TestClient
+        from services.orchestrator.chat_api import app
+
+        messages = [
+            {"role": "user", "content": "fictional question about a garden shed"},
+            {"role": "assistant", "content": "fictional answer"},
+            {"role": "user", "content": "fictional follow-up"},
+        ]
+        with tempfile.TemporaryDirectory() as root:
+            environment = {
+                "ATLAS_CHAT_CONTEXT": "on",
+                "ATLAS_CHAT_STATE": "off",
+                "ATLAS_CHAT_RECALL": "on",
+                "ATLAS_DATA_DIR": root,
+                "ATLAS_INTERACTION_DIR": str(Path(root) / "journal"),
+                "ATLAS_IMAGE_DIR": str(Path(root) / "images"),
+                "ATLAS_PUBLIC_URL": "http://testserver",
+                "ATLAS_PORT_BASE": "19001",
+                "ATLAS_STABLE": "0",
+                "ATLAS_TERMINAL_ENABLED": "0",
+                "ATLAS_EXTENDED_ENABLED": "0",
+            }
+            with (
+                patch.dict(os.environ, environment),
+                patch(
+                    "services.orchestrator.chat_api.process_request",
+                    side_effect=self.answer,
+                ) as turn_call,
+                TestClient(app) as client,
+            ):
+                response = client.post(
+                    "/v1/chat/completions", json={"messages": messages, "stream": False}
+                )
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertIsNone(
+                turn_call.call_args.args[0].__dict__.get("chat_recall_messages")
             )
 
     @staticmethod

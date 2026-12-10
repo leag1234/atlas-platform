@@ -36,6 +36,7 @@ from services.orchestrator.stream_client import Sink, sink_context
 from services.orchestrator.terminal_client import TerminalClient
 from services.orchestrator import (
     action_claims,
+    chat_recall,
     experiments,
     artifact_links,
     document_quotes,
@@ -358,6 +359,7 @@ class ChatTools(Runtime):
         self.planner_reminded = False
         # The pasted texts the count tool reads (document_stats).
         self.statistics_texts: tuple[document_stats.Text, ...] = ()
+        self.recall_messages: list[Any] | None = None
         self.terminal: TerminalClient | None = None
         if os.environ.get("ATLAS_TERMINAL_ENABLED") == "1":
             self.terminal = TerminalClient(item.request_id)
@@ -415,6 +417,22 @@ class ChatTools(Runtime):
     ) -> Message:
         # What ran backs the answer's claims of a deed (computation_claims).
         computation_claims.record((call.name,))
+        if call.name == chat_recall.NAME:
+            if self.recall_messages is None:
+                return {"error": "tool_unavailable"}
+            started = time.monotonic()
+            output: dict[str, object] = dict(
+                chat_recall.execute(call.arguments, self.recall_messages)
+            )
+            self.item.steps.append(
+                {
+                    "event": "chat_recall",
+                    "passages": output["passage_count"],
+                    "characters": output["passage_characters"],
+                    "seconds": time.monotonic() - started,
+                }
+            )
+            return output
         if call.name == document_stats.NAME:
             output = document_stats.execute(call.arguments, self.statistics_texts)
             for check in _collectors():
@@ -3100,6 +3118,7 @@ async def _process(
         and not explaining_image,
     )
     tools.daily_ledger = getattr(request, "daily_ledger", None)
+    tools.recall_messages = getattr(request, "chat_recall_messages", None)
     tools.daily_user = getattr(request, "daily_user", "unknown")
     tools.search_identities = getattr(request, "search_identities", ())
     tools.search_conversation = getattr(request, "native_chat_id", "")
@@ -3125,6 +3144,8 @@ async def _process(
         )
         if tools.skills.entries and not appearance:
             model.tools = offer(model.tools, tools.skills.declaration())
+    if tools.recall_messages is not None and not appearance:
+        model.tools.append(chat_recall.declaration())
     tools.model = model
     tools.terminal_code_disabled = structured_presentation
     file_context = ""
