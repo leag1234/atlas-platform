@@ -103,3 +103,22 @@ class LoopNudgeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NearMissLogTest(unittest.TestCase):
+    def test_repeated_call_with_changing_digits_is_logged_without_content(self) -> None:
+        import json as _json
+
+        from services.orchestrator import loop_nudge
+
+        turns = [("find / -name zz", f"took {i} ms\nnothing found") for i in range(4)]
+        with self.assertLogs("atlas.api", level="WARNING") as captured:
+            _, repeats = nudge_messages(history(*turns))
+        self.assertEqual(repeats, 0)
+        event = _json.loads(captured.output[-1].split(":", 2)[2])
+        self.assertEqual(event["event"], "devapi_loop_near")
+        self.assertEqual(event["same_arguments"], 4)
+        self.assertEqual(event["distinct_outputs_but_digits"], 1)
+        self.assertEqual(event["first_differing_line"], 0)
+        self.assertNotIn("nothing found", captured.output[-1])
+        self.assertTrue(hasattr(loop_nudge, "near_miss"))
