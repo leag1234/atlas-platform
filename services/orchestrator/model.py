@@ -147,7 +147,9 @@ def default_bound(url: str, payload: Message) -> Decimal | None:
 # (503).
 # A provider failure (502) or a timeout (504) may follow partial output: its cost
 # stays unknown.
-REFUSED_BEFORE_OUTPUT = frozenset({*range(400, 500), 503})
+# 408 and 499 report a timeout or a client gone, which can happen after the provider
+# started: they keep the conservative bound.
+REFUSED_BEFORE_OUTPUT = frozenset({*range(400, 500), 503}) - {408, 499}
 
 
 def refused_before_output(exc: BaseException) -> bool:
