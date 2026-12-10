@@ -221,6 +221,9 @@ class RefusedTurnBillingTests(unittest.TestCase):
         from services.orchestrator.model import GatewayModel
 
         refusals = {
+            "request_validation": FakeResponse(
+                400, {"code": "request_validation", "measured": 130, "max_length": 100}
+            ),
             "provider_quota": FakeResponse(
                 402, {"code": "provider_quota", "provider_status": 402}
             ),
@@ -253,6 +256,20 @@ class RefusedTurnBillingTests(unittest.TestCase):
                     row, reply, day = self.settle(refused, path, body)
                     self.assertEqual((row["charged"], row["state"]), (1200, "complete"))
                     self.assertEqual(day, 1200)
+
+    def test_any_gateway_4xx_before_provider_costs_nothing(self) -> None:
+        from services.orchestrator.model import GatewayModel
+
+        async def refused(payload: Any, item: Any) -> None:
+            await routed("0.0012")
+            item.cout_eur = 0.10
+            with gateway(FakeResponse(418, {"code": "fictional_refusal"})):
+                await GatewayModel.post("http://gateway.invalid/agent/complete", {}, 1)
+
+        path, body = routes(False)[0]
+        row, _, day = self.settle(refused, path, body)
+        self.assertEqual((row["charged"], row["state"]), (1200, "complete"))
+        self.assertEqual(day, 1200)
 
     def test_stream_refusal_before_output_costs_nothing(self) -> None:
         from services.orchestrator.stream_client import receive

@@ -142,19 +142,23 @@ def default_bound(url: str, payload: Message) -> Decimal | None:
     return one * 2
 
 
-# Gateway answers that refuse a call before any provider output: bad request,
-# provider account exhausted (402), refused access, size or context limit (413),
-# budget or rate refusal (429), provider not configured or unavailable (503).
+# Gateway answers that refuse a call before any provider output: every 4xx
+# validation or authorization refusal, and provider not configured or unavailable
+# (503).
 # A provider failure (502) or a timeout (504) may follow partial output: its cost
 # stays unknown.
-REFUSED_BEFORE_OUTPUT = frozenset({400, 401, 402, 403, 404, 409, 413, 422, 429, 503})
+# 408 and 499 report a timeout or a client gone, which can happen after the provider
+# started: they keep the conservative bound.
+REFUSED_BEFORE_OUTPUT = frozenset({*range(400, 500), 503}) - {408, 499}
 
 
 def refused_before_output(exc: BaseException) -> bool:
     """True for a gateway answer that refused a call before any provider output."""
     if isinstance(exc, (StrictPrivacyRefusal, OwnedServerAnswer)):
         return True
-    return isinstance(exc, GatewayError) and exc.status in REFUSED_BEFORE_OUTPUT
+    return isinstance(exc, (GatewayError, GatewayCallError)) and (
+        exc.status in REFUSED_BEFORE_OUTPUT
+    )
 
 
 # The longest single call the gateway accepts without a file or attachments is
@@ -518,7 +522,7 @@ class GatewayModel:
                 # The call came back whole: its cost is the one the gateway measured.
                 calls.answered(value.get("cost_eur"), bound)
             return value
-        except GatewayError as exc:
+        except (GatewayError, GatewayCallError) as exc:
             if calls is not None and refused_before_output(exc):
                 # The gateway refused the call before any provider output: the
                 # call consumed nothing (a refusal is never billed as an answer).
