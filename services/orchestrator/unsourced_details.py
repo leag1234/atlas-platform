@@ -92,6 +92,8 @@ Every pass over the answer and the sources is linear in their size.
 
 from __future__ import annotations
 
+from services.orchestrator import experiments
+
 import asyncio
 from bisect import bisect_left
 from contextvars import ContextVar
@@ -567,7 +569,8 @@ OWN_LINK = re.compile(
 
 
 def mode() -> str:
-    value = os.environ.get("ATLAS_UNSOURCED_DETAILS", "off").strip().lower()
+    value = experiments.layer_switch("ATLAS_UNSOURCED_DETAILS", "off", "off")
+    value = value.strip().lower()
     return value if value in MODES else "off"
 
 

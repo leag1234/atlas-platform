@@ -40,6 +40,7 @@ from typing import Any, Awaitable, Callable, Sequence
 
 from packages import privacy
 from services.orchestrator.constraints import checks, phrases, verify
+from services.orchestrator import experiments
 from services.orchestrator.constraints.model import (
     Constraint,
     fold,
@@ -77,7 +78,8 @@ REWRITABLE = frozenset(
 
 
 def mode() -> str:
-    value = os.environ.get("ATLAS_ANSWER_CONSTRAINTS", "code").strip().casefold()
+    value = experiments.layer_switch("ATLAS_ANSWER_CONSTRAINTS", "code", "off")
+    value = value.strip().casefold()
     chosen = value if value in {"off", "code", "full"} else "code"
     if chosen == "full" and privacy.owned_only() and not owned_review():
         # The model steps (reading, second reading, verdicts, rewrite) need a
@@ -97,8 +99,8 @@ def owned_review() -> bool:
 
 
 def before_enabled() -> bool:
-    value = os.environ.get("ATLAS_CONSTRAINTS_BEFORE", "off").strip().casefold()
-    return value == "on"
+    value = experiments.layer_switch("ATLAS_CONSTRAINTS_BEFORE", "off", "off")
+    return value.strip().casefold() == "on"
 
 
 def block(items: Sequence[Constraint]) -> str:

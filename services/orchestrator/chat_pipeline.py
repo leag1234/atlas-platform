@@ -36,6 +36,7 @@ from services.orchestrator.stream_client import Sink, sink_context
 from services.orchestrator.terminal_client import TerminalClient
 from services.orchestrator import (
     action_claims,
+    experiments,
     artifact_links,
     document_quotes,
     grounding,
@@ -1128,7 +1129,7 @@ async def process(request: ChatRequest, item: Interaction) -> None:
     # marked 28 of 58 correct factual answers as unverified. ATLAS_GROUNDING=on enables it.
     check = (
         grounding.Grounding()
-        if os.environ.get("ATLAS_GROUNDING", "off") == "on"
+        if experiments.layer_switch("ATLAS_GROUNDING", "off", "off") == "on"
         and (
             grounding.needs_grounding(request.user_text)
             or (

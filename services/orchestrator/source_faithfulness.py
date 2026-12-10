@@ -136,7 +136,7 @@ import time
 from typing import Any, Awaitable, Callable
 
 from packages import privacy
-from services.orchestrator import page_refs, scoped_claims
+from services.orchestrator import experiments, page_refs, scoped_claims
 from services.orchestrator.invisible_review import enabled as invisible_review
 from services.orchestrator.invisible_review import record as record_invisible
 
@@ -324,7 +324,8 @@ Complete = Callable[[dict[str, Any], float], Awaitable[dict[str, Any]]]
 
 
 def mode() -> str:
-    value = os.environ.get("ATLAS_SOURCE_FAITHFULNESS", "on").strip().lower()
+    value = experiments.layer_switch("ATLAS_SOURCE_FAITHFULNESS", "on", "off")
+    value = value.strip().lower()
     return value if value in MODES else "on"
 
 

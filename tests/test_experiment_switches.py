@@ -83,6 +83,80 @@ class ExperimentSwitchTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(experiments.switch(name, default), expected)
 
+    def test_check_layers_without_header_preserve_environment_values(self) -> None:
+        cases = (
+            ("ATLAS_GROUNDING", "off", "off"),
+            ("ATLAS_UNSOURCED_DETAILS", "revise", "revise"),
+            ("ATLAS_EXPECTATIONS", "0", "0"),
+            ("ATLAS_ANSWER_CONSTRAINTS", "full", "full"),
+            ("ATLAS_CONSTRAINTS_BEFORE", "on", "on"),
+            ("ATLAS_SOURCE_FAITHFULNESS", "log", "log"),
+        )
+        for name, env_value, expected in cases:
+            with self.subTest(name=name):
+                with patch.dict(os.environ, {name: env_value}):
+                    self.assertEqual(
+                        experiments.layer_switch(name, env_value, "off"), expected
+                    )
+
+    def test_check_layers_off_only_for_measurement_accounts(self) -> None:
+        cases = (
+            ("ATLAS_GROUNDING", "on", "off"),
+            ("ATLAS_UNSOURCED_DETAILS", "revise", "off"),
+            ("ATLAS_EXPECTATIONS", "1", "0"),
+            ("ATLAS_ANSWER_CONSTRAINTS", "full", "off"),
+            ("ATLAS_CONSTRAINTS_BEFORE", "on", "off"),
+            ("ATLAS_SOURCE_FAITHFULNESS", "on", "off"),
+        )
+        for name, env_value, off_value in cases:
+            with self.subTest(name=name):
+                environment_value = os.environ.get(name, env_value)
+                experiments.reset()
+                with patch.dict(
+                    os.environ,
+                    {
+                        "ATLAS_EXPERIMENT_ACCOUNTS": "measure@example.invalid",
+                        name: env_value,
+                    },
+                ):
+                    experiments.bind(f"{name}=off", ("measure@example.invalid",))
+                    self.assertEqual(
+                        experiments.layer_switch(name, env_value, off_value), off_value
+                    )
+                    experiments.reset()
+
+                experiments.reset()
+                experiments.bind(f"{name}=off", ("person@example.invalid",))
+                self.assertEqual(
+                    experiments.layer_switch(name, env_value, off_value),
+                    environment_value,
+                )
+                experiments.reset()
+
+    def test_check_layers_on_never_enable_an_off_layer(self) -> None:
+        cases = (
+            ("ATLAS_GROUNDING", "off", "off"),
+            ("ATLAS_UNSOURCED_DETAILS", "off", "off"),
+            ("ATLAS_EXPECTATIONS", "0", "0"),
+            ("ATLAS_ANSWER_CONSTRAINTS", "off", "off"),
+            ("ATLAS_CONSTRAINTS_BEFORE", "off", "off"),
+            ("ATLAS_SOURCE_FAITHFULNESS", "off", "off"),
+        )
+        for name, env_value, off_value in cases:
+            with self.subTest(name=name):
+                with patch.dict(
+                    os.environ,
+                    {
+                        "ATLAS_EXPERIMENT_ACCOUNTS": "measure@example.invalid",
+                        name: env_value,
+                    },
+                ):
+                    experiments.bind(f"{name}=on", ("measure@example.invalid",))
+                    self.assertEqual(
+                        experiments.layer_switch(name, env_value, off_value), env_value
+                    )
+                    experiments.reset()
+
 
 if __name__ == "__main__":
     unittest.main()

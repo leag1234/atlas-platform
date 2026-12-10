@@ -41,6 +41,8 @@ what failed.
 
 from __future__ import annotations
 
+from services.orchestrator import experiments
+
 import asyncio
 import json
 import logging
@@ -155,7 +157,8 @@ COMPLETE = Callable[[dict[str, Any], float], Awaitable[dict[str, Any]]]
 
 def enabled() -> bool:
     """ATLAS_EXPECTATIONS=0 turns the ledger off (the other checks stay)."""
-    return os.environ.get("ATLAS_EXPECTATIONS", "1").strip() != "0"
+    value = experiments.layer_switch("ATLAS_EXPECTATIONS", "1", "0")
+    return value.strip() != "0"
 
 
 # ---- data model --------------------------------------------------------------
