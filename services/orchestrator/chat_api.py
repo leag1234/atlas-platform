@@ -17,6 +17,7 @@ import time
 from collections.abc import AsyncIterator
 from decimal import Decimal
 from pathlib import Path
+from typing import cast
 from uuid import UUID
 
 from fastapi import FastAPI, Request
@@ -420,7 +421,46 @@ async def chat(request: Request) -> Response:
                                 for item in raw["messages"]
                             ),
                         )
-                        raw["messages"], _ = compact_messages(raw["messages"], window)
+                        original_messages = raw["messages"]
+                        state_enabled = (
+                            switch(
+                                "ATLAS_CHAT_STATE",
+                                os.environ.get("ATLAS_CHAT_STATE", "off"),
+                            )
+                            == "on"
+                        )
+                        if state_enabled:
+                            raw["messages"], compaction = compact_messages(
+                                original_messages,
+                                window,
+                                downstream_max_messages=92,
+                            )
+                            if compaction["dropped"]:
+                                from packages.chat_context import token_budget
+                                from services.orchestrator import chat_state
+
+                                # The state takes room in the budget, so this second pass
+                                # can drop more turns: the state covers what it drops.
+                                raw["messages"], compaction = compact_messages(
+                                    original_messages,
+                                    window,
+                                    token_budget_override=max(
+                                        1,
+                                        token_budget(window)
+                                        - chat_state.STATE_TOKEN_BUDGET,
+                                    ),
+                                    downstream_max_messages=92,
+                                )
+                                payload.__dict__["chat_state_dropped"] = [
+                                    original_messages[index]
+                                    for index in cast(
+                                        list[int], compaction["dropped_indices"]
+                                    )
+                                ]
+                        else:
+                            raw["messages"], _ = compact_messages(
+                                original_messages, window
+                            )
                 payload = ChatRequest.model_validate(raw)
                 payload._api_key_request = authenticated_key is not None
                 payload._project_subject = scoped_subject
@@ -601,6 +641,10 @@ async def chat(request: Request) -> Response:
                         str(payload.__dict__.get("native_chat_id", "")),
                     )
                 )
+            if payload.__dict__.get("chat_state_dropped"):
+                from services.orchestrator import chat_state
+
+                await chat_state.apply(payload)
             item.question = payload.user_text
             if payload.stream:
                 streaming = True
