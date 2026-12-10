@@ -12,7 +12,10 @@ from packages.evidence import estimated_tokens
 
 
 MAX_MESSAGES = 2000
-DOWNSTREAM_MAX_MESSAGES = 100
+# The internal agent request accepts 100 messages; the pipeline adds its own system and
+# context messages to the history (measured 2026-12-10: 100 sent became 101), so the
+# history keeps a margin for them.
+DOWNSTREAM_MAX_MESSAGES = 100 - 8
 FOLD_CHARACTERS = 2000
 DEFAULT_BUDGET = "0.5"
 DEFAULT_TOKENS = "24000"
