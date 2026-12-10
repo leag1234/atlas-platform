@@ -31,6 +31,12 @@ def _request(
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}",
+            # Experiment switches (honoured for experiment accounts only), e.g. NAME=on.
+            **(
+                {"X-Atlas-Experiment": os.environ["ATLAS_BENCH_EXPERIMENT"]}
+                if os.environ.get("ATLAS_BENCH_EXPERIMENT")
+                else {}
+            ),
         },
         method="POST",
     )
