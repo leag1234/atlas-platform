@@ -426,6 +426,8 @@ async def chat(request: Request) -> Response:
                             ),
                         )
                         original_messages = raw["messages"]
+                        # None until a compaction pass has run (the state step can fail first).
+                        compaction: dict[str, Any] | None = None
                         recall_enabled = (
                             switch(
                                 "ATLAS_CHAT_RECALL",
@@ -476,12 +478,10 @@ async def chat(request: Request) -> Response:
                             raw["messages"], compaction = compact_messages(
                                 original_messages, window
                             )
-                            if recall_enabled and (
-                                compaction["folded"] or compaction["dropped"]
-                            ):
-                                recall_messages = original_messages
-                        if recall_enabled and (
-                            compaction["folded"] or compaction["dropped"]
+                        if (
+                            recall_enabled
+                            and compaction is not None
+                            and (compaction["folded"] or compaction["dropped"])
                         ):
                             recall_messages = original_messages
                 payload = ChatRequest.model_validate(raw)

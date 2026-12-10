@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import string
 import time
+from collections import Counter
 from typing import Any, TypedDict
 
 from pydantic import BaseModel, Field
@@ -64,21 +66,36 @@ def _message_text(message: Any) -> str:
     return ""
 
 
+def _words(text: str) -> list[str]:
+    """Lower-cased words with surrounding punctuation removed (codes keep inner dashes)."""
+    return [
+        word
+        for word in (part.strip(string.punctuation) for part in text.casefold().split())
+        if word
+    ]
+
+
 def search(messages: list[Any], query: str) -> SearchResult:
     started = time.monotonic()
     parsed = Query.model_validate({"query": query})
     passages: list[Passage] = []
-    terms = set(parsed.query.casefold().split())
-    message_scores: list[tuple[float, int]] = []
+    terms = set(_words(parsed.query))
+    # Ranked by how many distinct query terms a turn contains, then by their density:
+    # a long pasted block holding the asked value must not lose to a short turn that
+    # shares one common word with the query.
+    message_scores: list[tuple[int, float, int]] = []
     for position, message in enumerate(messages):
         text = _message_text(message)
         if not text:
             continue
-        words = text.casefold().split()
-        counts = {word: words.count(word) for word in set(words)}
-        score = float(sum(1 for term in terms if counts.get(term))) / len(words)
-        if score:
-            message_scores.append((score, position))
+        words = _words(text)
+        counts = Counter(words)
+        matched = sum(1 for term in terms if counts.get(term))
+        if matched:
+            density = sum(counts[term] for term in terms) / max(1, len(words))
+            message_scores.append((matched, density, position))
+        else:
+            continue
         for passage in select_passages(
             text,
             parsed.query,
@@ -96,8 +113,10 @@ def search(messages: list[Any], query: str) -> SearchResult:
                     "text": passage.text,
                 }
             )
-    best_messages = sorted(message_scores, key=lambda entry: (-entry[0], entry[1]))
-    best_positions = {position for _, position in best_messages[:MAX_PASSAGES]}
+    best_messages = sorted(
+        message_scores, key=lambda entry: (-entry[0], -entry[1], entry[2])
+    )
+    best_positions = {position for _, _, position in best_messages[:MAX_PASSAGES]}
     selected_passages: list[Passage] = [
         passage for passage in passages if passage["turn_position"] in best_positions
     ][:MAX_PASSAGES]

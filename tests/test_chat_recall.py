@@ -1,3 +1,4 @@
+import time
 import unittest
 import asyncio
 from typing import Any
@@ -71,6 +72,30 @@ class ChatRecallTests(unittest.TestCase):
             declaration["function"]["parameters"]["properties"]["query"]["maxLength"],
             chat_recall.MAX_QUERY_CHARACTERS,
         )
+
+
+class RecallRankingTests(unittest.TestCase):
+    def test_long_block_holding_the_value_beats_a_short_turn_sharing_one_word(
+        self,
+    ) -> None:
+        from services.orchestrator import chat_recall
+
+        filler = " ".join(f"line {n} status ok" for n in range(12000))
+        messages = [
+            {"role": "user", "content": "fictional task about the depot reference"},
+            {
+                "role": "user",
+                "content": "Export pasted:\n"
+                + filler
+                + "\nreference=QX-40213, quantity 77.",
+            },
+            {"role": "assistant", "content": "Noted the reference."},
+        ]
+        started = time.monotonic()
+        result = chat_recall.search(messages, "depot reference QX-40213 quantity")
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertIn(1, [p["turn_position"] for p in result["passages"]])
+        self.assertTrue(any("QX-40213" in p["text"] for p in result["passages"]))
 
 
 if __name__ == "__main__":
