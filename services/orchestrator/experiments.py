@@ -55,6 +55,11 @@ def _parse(header: str) -> tuple[dict[str, str], int]:
             "ATLAS_HOLD_RESEARCH",
             "ATLAS_HOLD_ON_SOURCES",
             "ATLAS_CHAT_CONTEXT",
+            "ATLAS_GROUNDING",
+            "ATLAS_UNSOURCED_DETAILS",
+            "ATLAS_EXPECTATIONS",
+            "ATLAS_ANSWER_CONSTRAINTS",
+            "ATLAS_CONSTRAINTS_BEFORE",
         }:
             parsed[name] = value
         elif name:
@@ -91,3 +96,12 @@ def switch(name: str, env_default: str) -> str:
         if separator and switch_name == name:
             return value
     return env_default
+
+
+def layer_switch(name: str, env_default: str, off_value: str) -> str:
+    """Read a check layer, turning it off only for a measurement account."""
+    for override in _overrides.get() or ():
+        switch_name, separator, value = override.partition("=")
+        if separator and switch_name == name and value == "off":
+            return off_value
+    return os.environ.get(name, env_default)
