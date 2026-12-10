@@ -167,6 +167,17 @@ def _failure_reason(exc: Exception) -> str:
     return "update_failed"
 
 
+def log_failure(exc: Exception) -> None:
+    log.warning(
+        json.dumps(
+            {
+                "event": "chat_state_update_failed",
+                "reason": _failure_reason(exc),
+            }
+        )
+    )
+
+
 def _message_text(message: dict[str, Any]) -> str:
     content = message.get("content")
     if isinstance(content, str):
@@ -399,29 +410,27 @@ async def generate(dropped: list[dict[str, Any]]) -> tuple[ChatState, dict[str, 
 
 
 async def apply(payload: Any) -> None:
-    dropped = payload.__dict__.get("chat_state_dropped")
-    if not dropped:
-        return
     try:
+        dropped = payload.__dict__.get("chat_state_dropped")
+        if not dropped:
+            return
         state, _ = await generate(dropped)
-    except Exception as exc:
-        log.warning(
-            json.dumps(
-                {
-                    "event": "chat_state_update_failed",
-                    "reason": _failure_reason(exc),
-                }
-            )
-        )
-        return
-    text = render(state)
-    if not text.strip():
-        return
-    from packages.images import VisionMessage
+        text = render(state)
+        if not text.strip():
+            return
+        from packages.images import VisionMessage
 
-    message = VisionMessage.model_validate({"role": "system", "content": text})
-    first_user = next(
-        (index for index, item in enumerate(payload.messages) if item.role == "user"),
-        None,
-    )
-    payload.messages.insert(first_user + 1 if first_user is not None else 0, message)
+        message = VisionMessage.model_validate({"role": "system", "content": text})
+        first_user = next(
+            (
+                index
+                for index, item in enumerate(payload.messages)
+                if item.role == "user"
+            ),
+            None,
+        )
+        payload.messages.insert(
+            first_user + 1 if first_user is not None else 0, message
+        )
+    except Exception as exc:
+        log_failure(exc)

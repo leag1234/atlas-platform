@@ -17,6 +17,7 @@ import time
 from collections.abc import AsyncIterator
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 from fastapi import FastAPI, Request
@@ -388,6 +389,9 @@ async def chat(request: Request) -> Response:
                     reference = raw.pop("location_ref")
                     if isinstance(reference, str):
                         raw["location"] = location_tickets.take(reference)
+                # Turns the compaction drops, for the conversation state (None when the
+                # state is off or nothing was dropped).
+                state_dropped: list[Any] | None = None
                 if (
                     isinstance(raw, dict)
                     and isinstance(raw.get("messages"), list)
@@ -429,36 +433,44 @@ async def chat(request: Request) -> Response:
                             == "on"
                         )
                         if state_enabled:
-                            raw["messages"], compaction = compact_messages(
-                                original_messages,
-                                window,
-                                downstream_max_messages=92,
-                            )
-                            if compaction["dropped"]:
-                                from packages.chat_context import token_budget
-                                from services.orchestrator import chat_state
+                            from packages.chat_context import token_budget
+                            from services.orchestrator import chat_state
 
-                                # The state takes room in the budget, so this second pass
-                                # can drop more turns: the state covers what it drops.
+                            try:
                                 raw["messages"], compaction = compact_messages(
                                     original_messages,
                                     window,
-                                    token_budget_override=max(
-                                        1,
-                                        token_budget(window)
-                                        - chat_state.STATE_TOKEN_BUDGET,
-                                    ),
                                     downstream_max_messages=92,
                                 )
-                                payload.__dict__["chat_state_dropped"] = [
-                                    original_messages[index]
-                                    for index in compaction["dropped_indices"]
-                                ]
+                                if compaction["dropped"]:
+                                    # The state takes room in the budget, so this second pass
+                                    # can drop more turns: the state covers what it drops.
+                                    raw["messages"], compaction = compact_messages(
+                                        original_messages,
+                                        window,
+                                        token_budget_override=max(
+                                            1,
+                                            token_budget(window)
+                                            - chat_state.STATE_TOKEN_BUDGET,
+                                        ),
+                                        downstream_max_messages=91,
+                                    )
+                                    state_dropped = [
+                                        original_messages[index]
+                                        for index in compaction["dropped_indices"]
+                                    ]
+                            except Exception as exc:
+                                # Fail closed: the turn goes on with the compacted history
+                                # (or the original one) and no state.
+                                state_dropped = None
+                                chat_state.log_failure(exc)
                         else:
                             raw["messages"], _ = compact_messages(
                                 original_messages, window
                             )
                 payload = ChatRequest.model_validate(raw)
+                if state_dropped is not None:
+                    payload.__dict__["chat_state_dropped"] = state_dropped
                 payload._api_key_request = authenticated_key is not None
                 payload._project_subject = scoped_subject
                 payload._transcript_key = scoped_key
@@ -764,6 +776,7 @@ async def chat(request: Request) -> Response:
     except Exception as exc:
         # Never reflect provider/transport exception text into logs or the client.
         status, code = 502, "provider_error"
+        logging.getLogger(__name__).exception("chat endpoint failed")
         if guest_configuration_failure(exc):
             logging.getLogger(__name__).error(
                 "Configuration failure; variables=%s", configuration_names(exc)
