@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from typing import Any
+from unittest.mock import AsyncMock, patch
 
 from packages.chat_state import (
     ChatState,
@@ -214,6 +216,51 @@ class ChatStateCallTests(unittest.IsolatedAsyncioTestCase):
             chat_state, "generate", side_effect=RuntimeError("fictional failure")
         ):
             await chat_state.apply(payload)
+        self.assertEqual(len(payload.messages), 2)
+
+    async def test_apply_continues_when_rendering_fails(self) -> None:
+        payload = ChatRequest(
+            messages=[
+                VisionMessage(role="user", content="fictional first task"),
+                VisionMessage(role="user", content="fictional recent turn"),
+            ]
+        )
+        payload.__dict__["chat_state_dropped"] = [
+            {"role": "user", "content": "fictional dropped code AB12"}
+        ]
+        with patch.object(chat_state, "generate", return_value=(ChatState.empty(), {})):
+            with patch.object(chat_state, "render", side_effect=RuntimeError("render")):
+                with self.assertLogs("atlas.chat_state", level="WARNING") as logs:
+                    await chat_state.apply(payload)
+        event = json.loads(logs.output[0].split(":", 2)[2])
+        self.assertEqual(event["event"], "chat_state_update_failed")
+        self.assertEqual(event["reason"], "update_failed")
+        self.assertEqual(len(payload.messages), 2)
+
+    async def test_apply_continues_when_message_insertion_fails(self) -> None:
+        payload = ChatRequest(
+            messages=[
+                VisionMessage(role="user", content="fictional first task"),
+                VisionMessage(role="user", content="fictional recent turn"),
+            ]
+        )
+        payload.__dict__["chat_state_dropped"] = [
+            {"role": "user", "content": "fictional dropped code AB12"}
+        ]
+        state = update(
+            established_facts=[entry("fact", "fictional dropped code AB12", 0)]
+        )
+        with patch.object(chat_state, "generate", return_value=(state, {})):
+            with patch.object(
+                VisionMessage,
+                "model_validate",
+                side_effect=RuntimeError("validation"),
+            ):
+                with self.assertLogs("atlas.chat_state", level="WARNING") as logs:
+                    await chat_state.apply(payload)
+        event = json.loads(logs.output[0].split(":", 2)[2])
+        self.assertEqual(event["event"], "chat_state_update_failed")
+        self.assertEqual(event["reason"], "update_failed")
         self.assertEqual(len(payload.messages), 2)
 
     async def test_failure_after_one_piece_keeps_progress_and_previous_state(
@@ -425,6 +472,133 @@ class ChatStateSwitchTests(unittest.TestCase):
         self.assertIn("Condensed record of earlier turns", payload.messages[1].text)
         self.assertIn("fictional dropped code AB12", payload.messages[1].text)
         self.assertEqual(payload.messages[2].text, "fictional recent turn")
+
+    def test_long_context_case_stays_within_the_downstream_message_bound(self) -> None:
+        from packages.chat_context import compact_messages, token_budget
+        from packages.profiles import context_window, default_profile
+        from tools.long_context_bench.generate import generate_cases
+
+        case = generate_cases([100000], 1, 11)[0]
+        window = context_window(default_profile())
+        messages, compaction = compact_messages(
+            case.messages,
+            window,
+            token_budget_override=max(
+                1, token_budget(window) - chat_state.STATE_TOKEN_BUDGET
+            ),
+            downstream_max_messages=91,
+        )
+        payload = ChatRequest.model_validate({"messages": messages})
+        payload.__dict__["chat_state_dropped"] = [
+            case.messages[index] for index in compaction["dropped_indices"]
+        ]
+        state = update(
+            established_facts=[entry("fact", "fictional dropped code AB12", 0)]
+        )
+        with patch.object(chat_state, "generate", return_value=(state, {})):
+            asyncio.run(chat_state.apply(payload))
+        self.assertLessEqual(len(payload.messages), 92)
+
+    def test_long_context_case_answers_with_state_enabled(self) -> None:
+        from fastapi.testclient import TestClient
+        from services.orchestrator.chat_api import app
+        from tools.long_context_bench.generate import generate_cases
+
+        case = generate_cases([100000], 1, 11)[0]
+        with tempfile.TemporaryDirectory() as root:
+            environment = {
+                "ATLAS_CHAT_CONTEXT": "on",
+                "ATLAS_CHAT_STATE": "on",
+                "ATLAS_DATA_DIR": root,
+                "ATLAS_INTERACTION_DIR": str(Path(root) / "journal"),
+                "ATLAS_IMAGE_DIR": str(Path(root) / "images"),
+                "ATLAS_PUBLIC_URL": "http://testserver",
+                "ATLAS_PORT_BASE": "19001",
+                "ATLAS_STABLE": "0",
+                "ATLAS_TERMINAL_ENABLED": "0",
+                "ATLAS_EXTENDED_ENABLED": "0",
+            }
+            with (
+                patch.dict(os.environ, environment),
+                patch.object(
+                    chat_state,
+                    "generate",
+                    new=AsyncMock(
+                        return_value=(
+                            update(
+                                established_facts=[
+                                    entry("fact", "fictional dropped code AB12", 0)
+                                ]
+                            ),
+                            {},
+                        )
+                    ),
+                ) as state_call,
+                patch(
+                    "services.orchestrator.chat_api.process_request",
+                    side_effect=self.answer,
+                ) as turn_call,
+                TestClient(app) as client,
+            ):
+                response = client.post(
+                    "/v1/chat/completions",
+                    json={"messages": case.messages, "stream": False},
+                )
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(
+                response.json()["choices"][0]["message"]["content"],
+                "fictional answer",
+            )
+            state_call.assert_awaited_once()
+            sent = turn_call.call_args.args[0].messages
+            self.assertLessEqual(len(sent), 92)
+            # The recent turns are sent, never the dropped ones in their place.
+            self.assertEqual(sent[-1].content, case.messages[-1]["content"])
+            self.assertEqual(sent[0].content, case.messages[0]["content"])
+
+    def test_ordinary_chat_with_both_switches_off_answers(self) -> None:
+        from fastapi.testclient import TestClient
+        from services.orchestrator.chat_api import app
+
+        messages = [
+            {"role": "user", "content": "fictional question about a garden shed"},
+            {"role": "assistant", "content": "fictional answer"},
+            {"role": "user", "content": "fictional follow-up"},
+        ]
+        with tempfile.TemporaryDirectory() as root:
+            environment = {
+                "ATLAS_CHAT_CONTEXT": "off",
+                "ATLAS_CHAT_STATE": "off",
+                "ATLAS_DATA_DIR": root,
+                "ATLAS_INTERACTION_DIR": str(Path(root) / "journal"),
+                "ATLAS_IMAGE_DIR": str(Path(root) / "images"),
+                "ATLAS_PUBLIC_URL": "http://testserver",
+                "ATLAS_PORT_BASE": "19001",
+                "ATLAS_STABLE": "0",
+                "ATLAS_TERMINAL_ENABLED": "0",
+                "ATLAS_EXTENDED_ENABLED": "0",
+            }
+            with (
+                patch.dict(os.environ, environment),
+                patch(
+                    "services.orchestrator.chat_api.process_request",
+                    side_effect=self.answer,
+                ) as turn_call,
+                TestClient(app) as client,
+            ):
+                response = client.post(
+                    "/v1/chat/completions", json={"messages": messages, "stream": False}
+                )
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(len(turn_call.call_args.args[0].messages), 3)
+            self.assertIsNone(
+                turn_call.call_args.args[0].__dict__.get("chat_state_dropped")
+            )
+
+    @staticmethod
+    def answer(payload: ChatRequest, item: Any) -> None:
+        item.reponse = "fictional answer"
+        item.state = "done"
 
 
 if __name__ == "__main__":
