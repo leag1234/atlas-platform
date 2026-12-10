@@ -1002,7 +1002,7 @@
     },
     "services/orchestrator/loop_nudge.py": {
       "language_tables": 0,
-      "regex": 1,
+      "regex": 2,
       "word_tables": 0
     },
     "services/orchestrator/machine_connect.py": {
@@ -1755,11 +1755,18 @@
       "kind": "language_tables",
       "reason": "User sentences in five languages for an always-on owned server that does not answer or is loading its model (strict privacy POC with an owner-hosted server): the user reads the real outcome (D5), never a provider failure.",
       "to": 349
+    },
+    {
+      "date": "2026-12-10",
+      "from": 1734,
+      "kind": "regex",
+      "reason": "loop_nudge.DIGITS masks digits in tool arguments and outputs to diagnose why repeated calls are not counted as loops; it reads machine output, not natural language, and decides nothing (measurement only)",
+      "to": 1735
     }
   ],
   "totals": {
     "language_tables": 349,
-    "regex": 1734,
+    "regex": 1735,
     "word_tables": 284
   }
 }
