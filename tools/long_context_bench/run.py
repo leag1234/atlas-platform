@@ -59,7 +59,7 @@ def _request(
         "error_type": error_type,
         "latency_seconds": latency,
         "usage": usage,
-        "cost": body.get("cost"),
+        "cost": body.get("cost") or (body.get("atlas") or {}).get("cost_eur"),
         "answer": answer,
     }
 
