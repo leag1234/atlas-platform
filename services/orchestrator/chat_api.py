@@ -515,11 +515,6 @@ async def chat(request: Request) -> Response:
 
             def settle(result: Interaction) -> None:
                 measured = Decimal(str(result.cout_eur))
-                known = (
-                    result.state == "done"
-                    or result.cost_complete
-                    or not calls.unmeasured
-                )
                 if result.state != "done" and not result.cost_complete:
                     if calls.started and not calls.unmeasured:
                         # A refusal (budget, quota, provider unavailable) or a
@@ -535,6 +530,11 @@ async def chat(request: Request) -> Response:
                         # tracking (or a reservation it never replaced) keeps
                         # that figure, never less (conservative).
                         billing["kind"] = "reserved_upper_bound"
+                known = (
+                    result.state == "done"
+                    or result.cost_complete
+                    or not calls.unmeasured
+                )
                 if not known:
                     # A provider call may have consumed tokens that were never
                     # measured. When every pending call has its own token-and-price
