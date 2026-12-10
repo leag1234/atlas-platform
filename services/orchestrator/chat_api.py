@@ -17,7 +17,6 @@ import time
 from collections.abc import AsyncIterator
 from decimal import Decimal
 from pathlib import Path
-from typing import cast
 from uuid import UUID
 
 from fastapi import FastAPI, Request
@@ -453,9 +452,7 @@ async def chat(request: Request) -> Response:
                                 )
                                 payload.__dict__["chat_state_dropped"] = [
                                     original_messages[index]
-                                    for index in cast(
-                                        list[int], compaction["dropped_indices"]
-                                    )
+                                    for index in compaction["dropped_indices"]
                                 ]
                         else:
                             raw["messages"], _ = compact_messages(
