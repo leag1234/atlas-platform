@@ -439,7 +439,9 @@ async def chat(request: Request) -> Response:
                                 from packages.chat_context import token_budget
                                 from services.orchestrator import chat_state
 
-                                raw["messages"], _ = compact_messages(
+                                # The state takes room in the budget, so this second pass
+                                # can drop more turns: the state covers what it drops.
+                                raw["messages"], compaction = compact_messages(
                                     original_messages,
                                     window,
                                     token_budget_override=max(
