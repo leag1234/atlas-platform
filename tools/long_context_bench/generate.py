@@ -177,7 +177,9 @@ def generate_case(
                 f"status=ok\nreference={block_code}\nquantity={block_number}",
                 1,
             )
-            messages.append(_message("tool", block))
+            messages.append(
+                _message("user", "Output pasted from our export tool:\n" + block)
+            )
         else:
             messages.append(
                 _message(
