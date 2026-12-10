@@ -8,6 +8,9 @@ on 2026-10-31: a coding worker received the same empty search result 472 times a
 reran the search each time. Repeated calls whose outputs differ (tests rerun after an
 edit, a build that progresses) are never touched."""
 
+import hashlib
+import json
+import logging
 import re
 from typing import Any
 
@@ -33,6 +36,7 @@ DIRECTIVE = (
     "final report of what blocks you. Do not call {name} with the same arguments again."
 )
 TIMING = re.compile(r"^(?:Chunk ID: \S+|Wall time: [\d.]+ seconds?)\n", re.MULTILINE)
+DIGITS = re.compile(r"\d")
 
 
 def normalized(output: str | None) -> str:
@@ -67,6 +71,7 @@ def nudge_messages(messages: list[Any]) -> tuple[list[Any], int]:
         and normalized(outputs[call_id][1]) == normalized(last_output)
     ]
     if len(same) < REPEATS:
+        near_miss(calls[-WINDOW:], outputs, name, arguments, last_output)
         return messages, 0
     # Measured 2026-10-31: a model ignored the appended note about 20 times in a row;
     # from REPLACE_AT repeats the duplicate output is replaced by the note alone.
@@ -93,3 +98,62 @@ def nudge_messages(messages: list[Any]) -> tuple[list[Any], int]:
             )
         )
     return result, len(same)
+
+
+def _shape(value: str | None) -> str:
+    return DIGITS.sub("0", normalized(value))
+
+
+def near_miss(
+    window: list[tuple[str, str, str]],
+    outputs: dict[str, tuple[int, Any]],
+    name: str,
+    arguments: str,
+    last_output: Any,
+) -> None:
+    """Log, without any content, why a repeated call was not counted as a loop.
+
+    Measured 2026-12-10: loops of 12 to 25 identical commands reached clients while the
+    repeat count never went past 7. This event says what differed: the arguments only
+    in digits, or the outputs (only in digits or not, first differing line, sizes)."""
+    same_name = [entry for entry in window if entry[1] == name and entry[0] in outputs]
+    same_args = [entry for entry in same_name if entry[2] == arguments]
+    digit_args = [
+        entry
+        for entry in same_name
+        if DIGITS.sub("0", entry[2]) == DIGITS.sub("0", arguments)
+    ]
+    if len(same_args) < REPEATS and len(digit_args) < REPEATS:
+        return
+    compared = same_args if len(same_args) >= REPEATS else digit_args
+    texts = [outputs[entry[0]][1] for entry in compared]
+    previous = texts[-2] if len(texts) > 1 else None
+    first_line = -1
+    if isinstance(previous, str) and isinstance(last_output, str):
+        old, new = (
+            normalized(previous).splitlines(),
+            normalized(last_output).splitlines(),
+        )
+        first_line = next(
+            (i for i, (a, b) in enumerate(zip(old, new)) if a != b),
+            min(len(old), len(new)),
+        )
+    logging.getLogger("atlas.api").warning(
+        json.dumps(
+            {
+                "event": "devapi_loop_near",
+                "tool": hashlib.sha256(name.encode()).hexdigest()[:8],
+                "same_arguments": len(same_args),
+                "same_arguments_but_digits": len(digit_args),
+                "output_types": sorted({type(text).__name__ for text in texts}),
+                "distinct_outputs": len(
+                    {repr(normalized(t) if isinstance(t, str) else t) for t in texts}
+                ),
+                "distinct_outputs_but_digits": len(
+                    {_shape(t) if isinstance(t, str) else repr(t) for t in texts}
+                ),
+                "first_differing_line": first_line,
+                "sizes": [len(t) if isinstance(t, str) else -1 for t in texts][-4:],
+            }
+        )
+    )
