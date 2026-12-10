@@ -110,8 +110,48 @@ class ChatContextTests(unittest.TestCase):
     def test_history_under_budget_is_returned_unchanged(self) -> None:
         messages = [message("user", "fictional turn") for _ in range(200)]
         result, metadata = compact_messages(messages, 100_000)
-        self.assertEqual(result, messages)
-        self.assertEqual((metadata["folded"], metadata["dropped"]), (0, 0))
+        self.assertLessEqual(len(result), 100)
+        self.assertGreater(metadata["dropped"], 0)
+        self.assertEqual(result[-8:], messages[-8:])
+
+    def test_downstream_message_bound_drops_oldest_units_first(self) -> None:
+        call = {
+            "id": "old-call",
+            "type": "function",
+            "function": {"name": "fictional_tool", "arguments": "{}"},
+        }
+        first = message("user", "fictional first task")
+        messages = [
+            first,
+            message("assistant", "", tool_calls=[call]),
+            message("tool", "old fictional result", tool_call_id="old-call"),
+            *[message("user", f"fictional turn {index}") for index in range(105)],
+        ]
+        result, metadata = compact_messages(messages, 100_000)
+        self.assertLessEqual(len(result), 100)
+        self.assertEqual(result[0], first)
+        self.assertEqual(result[-8:], messages[-8:])
+        self.assertNotIn(messages[1], result)
+        self.assertNotIn(messages[2], result)
+        self.assertEqual(metadata["dropped"], len(messages) - len(result))
+
+    def test_compacted_history_does_not_expose_multiple_pasted_documents(self) -> None:
+        first = message("user", "fictional first task")
+        pasted = [
+            message("user", f"fictional pasted block {index}\n" + "x" * 500)
+            for index in range(20)
+        ]
+        recent = [
+            message("user", f"recent fictional turn {index}") for index in range(8)
+        ]
+        result, _ = compact_messages([first, *pasted, *recent], 100_000)
+        self.assertEqual(result, [first, *pasted, *recent])
+        long_user_texts = [
+            message
+            for message in result
+            if message["role"] == "user" and len(str(message["content"])) >= 400
+        ]
+        self.assertEqual(long_user_texts, pasted)
 
     def test_schema_bounds(self) -> None:
         messages = [message("user", "fictional turn") for _ in range(101)]

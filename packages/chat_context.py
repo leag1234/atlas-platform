@@ -12,6 +12,7 @@ from packages.evidence import estimated_tokens
 
 
 MAX_MESSAGES = 2000
+DOWNSTREAM_MAX_MESSAGES = 100
 FOLD_CHARACTERS = 2000
 DEFAULT_BUDGET = "0.5"
 DEFAULT_TOKENS = "24000"
@@ -101,9 +102,10 @@ def compact_messages(
     """Return the history to send and metadata containing no message content.
 
     The caller decides whether compaction applies (switch). Outside the recent window,
-    long messages are folded to a stub; if the history is still above the token budget,
-    the oldest turns outside the recent window are dropped, an assistant tool call
-    together with its results, always keeping the first user message."""
+    long messages are folded to a stub; if the history is still above the token budget
+    or the downstream message bound, the oldest turns outside the recent window are
+    dropped, an assistant tool call together with its results, always keeping the
+    first user message."""
     if model_window <= 0:
         raise ValueError("invalid_model_window")
 
@@ -127,7 +129,7 @@ def compact_messages(
     total = sum(size(message) for message in sent)
     removed: set[int] = set()
     for unit in _units(messages, boundary):
-        if total <= budget:
+        if total <= budget and len(messages) - len(removed) <= DOWNSTREAM_MAX_MESSAGES:
             break
         if first_user in unit:
             continue

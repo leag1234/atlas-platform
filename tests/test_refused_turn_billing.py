@@ -195,7 +195,27 @@ class RefusedTurnBillingTests(unittest.TestCase):
                         self.assertEqual(error["error"]["code"], "quota_exceeded")
                         self.assertIn("quota exhausted", error["error"]["message"])
                         self.assertEqual(error["atlas"]["cost_eur"], 0.0009)
-                        self.assertEqual(error["atlas"]["cost_kind"], "measured")
+                    self.assertEqual(error["atlas"]["cost_kind"], "measured")
+
+    def test_stopped_request_with_reservation_pays_only_measured_router_call(
+        self,
+    ) -> None:
+        from services.orchestrator.model import GatewayError
+
+        async def stopped(payload: Any, item: Any) -> None:
+            await routed("0.0014")
+            item.cout_eur = 0.10
+            raise GatewayError("request_stopped", 502, "Fictional downstream stop")
+
+        path, body = routes(False)[0]
+        row, reply, day = self.settle(stopped, path, body)
+        self.assertEqual(
+            (row["charged"], row["state"], row["estimated"]),
+            (1400, "complete", 0),
+        )
+        self.assertEqual(day, 1400)
+        self.assertEqual(reply.json()["atlas"]["cost_eur"], 0.0014)
+        self.assertEqual(reply.json()["atlas"]["cost_kind"], "measured")
 
     def test_gateway_refusals_cost_nothing(self) -> None:
         from services.orchestrator.model import GatewayModel
