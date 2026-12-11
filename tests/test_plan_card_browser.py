@@ -258,21 +258,17 @@ class PlanCardBrowserTest(unittest.TestCase):
         self.assertEqual(self.errors, [])
 
     def test_the_live_counter_is_drawn_and_removed(self) -> None:
-        self.send(
-            activity(
-                {
-                    "description": "Recherche web…",
-                    "action": "atlas_activity",
-                    "progress": {
-                        "elapsed_seconds": 2,
-                        "input_tokens": 11,
-                        "output_tokens": 4,
-                        "reasoning_tokens": 3,
-                        "phase": "searching",
-                    },
-                }
-            )
-        )
+        # What chat_stream sends: the progress sits next to the plan, not inside it.
+        live = activity(plan(1, ["in_progress", "pending", "pending", "pending"]))
+        live["data"]["data"]["progress"] = {
+            "elapsed_seconds": 2,
+            "input_tokens": 11,
+            "output_tokens": 4,
+            "reasoning_tokens": 3,
+            "phase": "searching",
+        }
+        self.send(live)
+        self.assertIsNotNone(self.card())
         counter = self.page.locator("#message-m1 .atlas-progress")
         self.assertEqual(counter.count(), 1)
         self.assertEqual(counter.get_attribute("role"), "status")

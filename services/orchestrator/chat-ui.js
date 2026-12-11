@@ -1609,7 +1609,8 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     if (data.progress) {
       counters.set(id, data.progress);
       schedule();
-      return;
+      // The same status can also carry the plan: keep going so the card stays current.
+      if (!data.atlas_plan) return;
     }
     // A status without a plan (a search, the start of the answer) leaves the card as it is.
     const entry = live.get(id);
@@ -1700,7 +1701,10 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     }
     const now = performance.now();
     for (const [id, progress] of [...counters]) {
-      const host = document.getElementById("message-" + id)?.querySelector('[id="response-content-container"]');
+      // During a long reasoning or a held answer the reply container may not exist yet:
+      // the counter then sits on the message itself, so something is always visible.
+      const message = document.getElementById("message-" + id);
+      const host = message?.querySelector('[id="response-content-container"]') || message;
       if (!host) continue;
       let counter = [...host.children].find(child => child.classList.contains("atlas-progress"));
       if (!counter) {
