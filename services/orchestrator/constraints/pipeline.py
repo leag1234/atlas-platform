@@ -936,7 +936,10 @@ async def enforce(
             )
             for part in parts_requested
             if part.strip()
-        ],
+        ]
+        # A single requested part is the request itself: only two or more are checked.
+        if sum(1 for part in parts_requested if part.strip()) >= 2
+        else [],
     )
     if current == "full" and phrases.worth_reading(latest) and left() > MIN_SECONDS:
         read = await calls.json(
@@ -1037,11 +1040,7 @@ async def enforce(
                 if not part:
                     outcome.unconfirmed.append(item.id)
                     if reason:
-                        answer = (
-                            answer.rstrip()
-                            + "\n\n"
-                            + f"{item.statement}: not covered — {reason}"
-                        )
+                        answer = answer.rstrip() + "\n\n" + reason.strip()
                         outcome.repaired = (outcome.repaired + "+part").lstrip("+")
                     continue
                 completed = answer.rstrip() + "\n\n" + part

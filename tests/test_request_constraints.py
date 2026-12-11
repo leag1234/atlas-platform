@@ -704,8 +704,9 @@ class ModelSteps(unittest.TestCase):
                 parts_requested=("a summary",),
             )
         )
-        self.assertEqual(len(outcome.constraints), 1)
-        self.assertEqual(outcome.calls, 3)
+        # One part left after the withdrawal is the request itself: nothing to check.
+        self.assertEqual(outcome.constraints, [])
+        self.assertNotIn("part", outcome.attempted)
 
     def test_verdict_without_evidence_in_the_reply_is_not_kept(self) -> None:
         item = Constraint(

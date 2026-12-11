@@ -140,8 +140,9 @@ COMPLETE_SYSTEM = """You write only the missing part of a reply.
 message last. "reply" is the part already delivered. Write the requested \
 part named under "missing", using only material already in the conversation, \
 tool results or sources. Do not repeat delivered content and do not edit the \
-existing reply. If there is not enough material, return {"part": null, \
-"reason": "<one sentence>"} without inventing facts.
+existing reply. If there is not enough material, do not invent facts: return \
+{"part": null, "reason": "<one sentence for the person, in the language of the \
+conversation, saying which part is not covered and why>"}.
 Return JSON {"part": "<the missing part in markdown>", "reason": null}."""
 
 
