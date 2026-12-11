@@ -27,6 +27,16 @@ if [[ "${GITHUB_ACTIONS:-}" == true && "${ATLAS_VERIFY_M0:-}" != 1 ]]; then
   if [[ "$shard" == all || "$shard" == milestones ]]; then
     python3 tests/ci_regressions.py
   fi
+  if [[ "$shard" == unitpart ]]; then
+    # One of the parallel unit-test parts (ATLAS_CI_PART="i/n", tools/ci_shard.py): every
+    # tests/test*.py module runs in exactly one part, as discover would run it.
+    mapfile -t modules < <(python3 tools/ci_shard.py "${ATLAS_CI_PART:?}")
+    PYTHONPATH=".:tests:$PYTHONPATH" python3 -m unittest -v "${modules[@]}"
+  fi
+elif [[ "${ATLAS_CI_SKIP_UNIT:-}" == 1 ]]; then
+  # The workflow's checks shard runs verify-m0 for lint, types, secrets and eval; the unit
+  # modules themselves run in the parallel unitpart shards of the same workflow run.
+  echo "unit tests: run by the parallel unitpart shards of this workflow"
 else
   python3 -m unittest discover -s tests -v
 fi
