@@ -201,6 +201,7 @@ class AppearanceRoutingTests(unittest.IsolatedAsyncioTestCase):
         for stable_images, expected_finish in (("0", False), ("1", True)):
             with self.subTest(stable_images=stable_images):
                 model = Mock(generation_ms=1.0, provider_retries=0, tools=[])
+                model.available_tools = lambda messages: model.tools
                 model.input_tokens, model.output_tokens = 3, 4
                 model.observations = [Observation(provider="local", route="simple")]
                 item = Interaction()
@@ -251,6 +252,7 @@ class AppearanceRoutingTests(unittest.IsolatedAsyncioTestCase):
         for stable_images, offered in (("0", False), ("1", True)):
             with self.subTest(stable_images=stable_images):
                 model = Mock(generation_ms=1.0, provider_retries=0, tools=[])
+                model.available_tools = lambda messages: model.tools
                 model.input_tokens, model.output_tokens = 3, 4
                 model.observations = [Observation(provider="local", route="simple")]
                 with (

@@ -1,6 +1,7 @@
 """Model-selected generation finishes on the same request ledger and deadline."""
 
 from packages.gpu_ownership import gpu_allowed, image_worker_address
+from collections.abc import Iterable
 from decimal import Decimal
 import os
 from pathlib import Path
@@ -109,13 +110,15 @@ def unavailable_reply(language: str) -> str:
     return labels[language]
 
 
-def guest_capability_instruction() -> str:
-    """State stable guest limits in pipeline-owned system text, not prompt artifacts."""
+def guest_capability_instruction(
+    offered_tools: Iterable[str] | None = None, privacy_level: str | None = None
+) -> str:
+    """State guest limits in pipeline-owned system text, not prompt artifacts."""
     from services.orchestrator import request_router
 
     if request_router.enabled():
         # With model routing, the statement says what the instance delivers.
-        return request_router.capability_statement()
+        return request_router.capability_statement(offered_tools, privacy_level)
     if os.environ.get("ATLAS_STABLE") != "1":
         return "\n\nImage generation is unavailable on this instance. Do not offer it."
     return (
