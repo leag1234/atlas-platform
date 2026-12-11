@@ -511,6 +511,7 @@ class Fake:
     def __init__(self, replies: dict[str, Any]) -> None:
         self.replies = replies
         self.payloads: list[dict[str, Any]] = []
+        self.verdicts: list[Any] = []
 
     async def __call__(self, payload: dict[str, Any], seconds: float) -> dict[str, Any]:
         self.payloads.append(payload)
@@ -520,6 +521,13 @@ class Fake:
             sent = json.loads(payload["messages"][1]["content"])
             ids = [item["id"] for item in sent.get("constraints", [])]
             return {"text": json.dumps({"confirmed": ids}), "cost_eur": "0.0001"}
+        if "You check a reply" in system:
+            if not self.verdicts:
+                return {"text": "{}", "cost_eur": "0.0004"}
+            return {
+                "text": json.dumps(self.verdicts.pop(0), ensure_ascii=False),
+                "cost_eur": "0.0004",
+            }
         for marker, reply in self.replies.items():
             if marker in system:
                 return {
@@ -601,6 +609,104 @@ class ModelSteps(unittest.TestCase):
         self.assertEqual(
             verify.parse_repair(json.dumps({"answer": LINK}), "Here: " + LINK), LINK
         )
+
+    def test_missing_requested_part_is_added(self) -> None:
+        person = (
+            "For the fictional Lumen Trail, give me a summary, then a table "
+            "of the three checkpoints, then a recommendation to visit at dawn."
+        )
+        verdicts = [
+            {
+                "results": [
+                    {"id": "K1", "met": True, "evidence": "Lumen Trail is quiet."},
+                    {"id": "K2", "met": True, "evidence": "| Checkpoint |"},
+                    {"id": "K3", "met": False, "evidence": "Lumen Trail is quiet."},
+                ]
+            },
+            {
+                "results": [
+                    {"id": "K1", "met": True, "evidence": "Lumen Trail is quiet."},
+                    {"id": "K2", "met": True, "evidence": "| Checkpoint |"},
+                    {"id": "K3", "met": True, "evidence": "visit at dawn"},
+                ]
+            },
+        ]
+        fake = Fake(
+            {
+                "another reader found": {"confirmed": ["K3"]},
+                "You write only the missing part": {
+                    "part": "Recommendation: visit at dawn.",
+                    "reason": None,
+                },
+            }
+        )
+        fake.verdicts = verdicts
+        answer = (
+            "Lumen Trail is quiet.\n\n"
+            "| Checkpoint |\n|---|\n| North Gate |\n"
+            "| Silver Ford |\n| Old Beacon |"
+        )
+        outcome = run(
+            pipeline.enforce(
+                [("user", person)],
+                answer,
+                language="en",
+                complete=fake,
+                run_mode="full",
+                parts_requested=(
+                    "a summary",
+                    "a table of the three checkpoints",
+                    "a recommendation to visit at dawn",
+                ),
+            )
+        )
+        self.assertEqual(outcome.repaired, "part")
+        self.assertIn("Recommendation: visit at dawn.", outcome.answer)
+        self.assertEqual(outcome.note, "")
+
+    def test_one_part_request_makes_no_extra_call(self) -> None:
+        class NoCalls:
+            async def __call__(
+                self, payload: dict[str, Any], seconds: float
+            ) -> dict[str, Any]:
+                raise AssertionError("no model call is expected")
+
+        outcome = run(
+            pipeline.enforce(
+                [("user", "Describe the fictional Lumen Trail.")],
+                "It is a quiet coastal path.",
+                language="en",
+                complete=NoCalls(),
+                run_mode="full",
+            )
+        )
+        self.assertEqual(outcome.calls, 0)
+        self.assertEqual(outcome.constraints, [])
+
+    def test_withdrawn_part_is_not_required(self) -> None:
+        person = (
+            "For the fictional Lumen Trail, give me a summary and a table "
+            "of the three checkpoints; actually, skip the table."
+        )
+        fake = Fake(
+            {
+                "another reader found": {"confirmed": []},
+            }
+        )
+        fake.verdicts = [{"results": []}]
+        outcome = run(
+            pipeline.enforce(
+                [("user", person)],
+                "Lumen Trail is quiet.",
+                language="en",
+                complete=fake,
+                run_mode="full",
+                parts_requested=("a summary",),
+            )
+        )
+        # One part left after the withdrawal is the request itself: nothing to check.
+        self.assertEqual(outcome.constraints, [])
+        self.assertNotIn("part", outcome.attempted)
 
     def test_verdict_without_evidence_in_the_reply_is_not_kept(self) -> None:
         item = Constraint(
