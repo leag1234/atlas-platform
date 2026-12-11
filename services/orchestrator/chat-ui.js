@@ -1713,12 +1713,14 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
         counter.setAttribute("aria-live", "off");
         host.append(counter);
       }
+      // Elapsed time always; tokens once the provider has reported some (many report them
+      // only at the end). The status line above already says what Atlas is doing.
       const words = counterWords();
-      const phase = Object.hasOwn(words, progress.phase) ? words[progress.phase] : words.thinking;
       const seconds = Math.max(0, Math.floor(Number(progress.elapsed_seconds) || 0));
       const input = Math.max(0, Math.floor(Number(progress.input_tokens) || 0));
       const output = Math.max(0, Math.floor(Number(progress.output_tokens) || 0));
-      counter.textContent = `${phase} · ${seconds}s · ${input + output} ${words.tokens}`;
+      const tokens = input + output;
+      counter.textContent = tokens > 0 ? `${seconds} s · ${tokens.toLocaleString()} ${words.tokens}` : `${seconds} s`;
     }
     for (const [id, entry] of [...live]) {
       const host = document.getElementById("message-" + id)?.querySelector('[id="response-content-container"]');
@@ -1726,6 +1728,8 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
       const drawn = [...host.children].find(child => child.classList.contains("atlas-plan"));
       if (drawn?.dataset.final === "true") { live.delete(id); continue; }
       if (entry.ended && now - entry.ended >= END_GRACE_MS) { drawn?.remove(); live.delete(id); continue; }
+      // A plan without steps (an ordinary chat turn) draws no card.
+      if (!entry.plan?.steps?.length) { drawn?.remove(); continue; }
       const card = cardOf(host);
       if (card.dataset.version !== String(entry.plan.version)) draw(card, entry.plan);
     }
