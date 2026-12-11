@@ -145,6 +145,7 @@ class StreamDecoder:
         allow_length: bool = False,
         ignore_calls: bool = False,
         max_tokens: int | None = None,
+        live_usage: bool = False,
     ) -> None:
         self.allow_length = allow_length
         self.ignore_calls = ignore_calls
@@ -153,6 +154,7 @@ class StreamDecoder:
         # stops: each streamed token costs a few hundred bytes of SSE envelope,
         # so the cap scales with max_tokens instead of cutting a long answer.
         self.max_tokens = max_tokens
+        self.live_usage = live_usage
         self.provider_id: str | None = None
         self.reasoning = ""
         self.buffer = bytearray()
@@ -227,6 +229,8 @@ class StreamDecoder:
                 validate_usage(frame.usage, self.usage)
                 Usage.model_validate(frame.usage)
                 self.usage = frame.usage
+                if self.live_usage:
+                    events.append({"atlas": {"usage": frame.usage}})
             for choice in frame.choices:
                 if self.reason is not None:
                     raise ValueError("delta_after_finish")

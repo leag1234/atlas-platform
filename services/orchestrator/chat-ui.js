@@ -1559,6 +1559,7 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
 (() => {
   "use strict";
   const live = new Map();
+  const counters = new Map();
   const SYMBOLS = { completed: "✓", in_progress: "◉", pending: "○", failed: "✗", skipped: "⊘" };
   const STATUS_OF = new Map(Object.entries(SYMBOLS).map(([status, symbol]) => [symbol, status]));
   // The state in words for screen readers when the plan is read back from the answer; the
@@ -1578,6 +1579,18 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
   // A completion that ended without the checked plan: the card waits this long for the final
   // content to be drawn before it goes away.
   const END_GRACE_MS = 1500;
+  const COUNTER_WORDS = {
+    en: { thinking: "thinking", searching: "searching", writing: "writing", checking: "checking", tokens: "tokens" },
+    fr: { thinking: "réflexion", searching: "recherche", writing: "rédaction", checking: "vérification", tokens: "jetons" },
+    de: { thinking: "Denken", searching: "Suche", writing: "Schreiben", checking: "Prüfung", tokens: "Token" },
+    es: { thinking: "pensando", searching: "buscando", writing: "escribiendo", checking: "comprobando", tokens: "tokens" },
+    it: { thinking: "pensando", searching: "ricerca", writing: "scrittura", checking: "verifica", tokens: "token" }
+  };
+  const counterWords = () => {
+    let stored = "";
+    try { stored = localStorage.getItem("locale") || ""; } catch { /* storage blocked: the page language */ }
+    return COUNTER_WORDS[(stored || document.documentElement.lang || navigator.language || "en").toLowerCase().split("-")[0]] || COUNTER_WORDS.en;
+  };
   const valid = plan => plan && typeof plan === "object" && Array.isArray(plan.steps) && plan.steps.length > 0 && plan.steps.length <= 7;
   const received = payload => {
     const id = payload?.message_id, event = payload?.data;
@@ -1585,12 +1598,20 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     if (event?.type === "chat:completion" && event.data?.done === true) {
       const entry = live.get(id);
       if (entry) { entry.ended = performance.now(); schedule(); setTimeout(schedule, END_GRACE_MS + 100); }
+      const counter = document.getElementById("message-" + id)?.querySelector(".atlas-progress");
+      counter?.remove();
+      counters.delete(id);
       return;
     }
     if (event?.type !== "status") return;
     const data = event.data || {};
+    if (data.action !== "atlas_activity") return;
+    if (data.progress) {
+      counters.set(id, data.progress);
+      schedule();
+      return;
+    }
     // A status without a plan (a search, the start of the answer) leaves the card as it is.
-    if (data.action !== "atlas_activity" || !valid(data.atlas_plan)) return;
     const entry = live.get(id);
     // A plan sent again for a page opened late never brings back an older state.
     if (entry && Number(data.atlas_plan.version) < Number(entry.plan.version)) return;
@@ -1678,6 +1699,23 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
       if (card.dataset.version !== plan.version) draw(card, plan);
     }
     const now = performance.now();
+    for (const [id, progress] of [...counters]) {
+      const host = document.getElementById("message-" + id)?.querySelector('[id="response-content-container"]');
+      if (!host) continue;
+      let counter = [...host.children].find(child => child.classList.contains("atlas-progress"));
+      if (!counter) {
+        counter = node("div", "atlas-progress");
+        counter.setAttribute("role", "status");
+        counter.setAttribute("aria-live", "off");
+        host.append(counter);
+      }
+      const words = counterWords();
+      const phase = Object.hasOwn(words, progress.phase) ? words[progress.phase] : words.thinking;
+      const seconds = Math.max(0, Math.floor(Number(progress.elapsed_seconds) || 0));
+      const input = Math.max(0, Math.floor(Number(progress.input_tokens) || 0));
+      const output = Math.max(0, Math.floor(Number(progress.output_tokens) || 0));
+      counter.textContent = `${phase} · ${seconds}s · ${input + output} ${words.tokens}`;
+    }
     for (const [id, entry] of [...live]) {
       const host = document.getElementById("message-" + id)?.querySelector('[id="response-content-container"]');
       if (!host) { if (entry.ended) live.delete(id); continue; }

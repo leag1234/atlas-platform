@@ -674,6 +674,7 @@ html.dark .atlas-privacy-error { color:#ff8a80; }
 
 /* Plan of a long turn (work_plan.py), drawn by chat-ui.js under the status line for the whole turn, then checked at the top of the answer. */
 .atlas-plan { margin:.25rem 0 .75rem; padding:.625rem .875rem; max-width:40rem; box-sizing:border-box; border:1px solid var(--atlas-border); border-radius:min(var(--atlas-radius),14px); background:var(--atlas-surface); color:var(--atlas-text); font-size:.875rem; line-height:1.4; }
+.atlas-progress { display:inline-flex; align-items:center; margin:.25rem 0 .5rem; padding:.25rem .5rem; max-width:100%; box-sizing:border-box; border:1px solid var(--atlas-border); border-radius:999px; background:var(--atlas-surface); color:var(--atlas-text); font-size:.75rem; line-height:1.2; }
 /* Connector approval card, above the answer while the member decides. */
 .atlas-connector-approval { margin:.25rem 0 .75rem; padding:.625rem .875rem; max-width:40rem; box-sizing:border-box; border:1px solid var(--atlas-border); border-radius:min(var(--atlas-radius),14px); background:var(--atlas-surface); color:var(--atlas-text); font-size:.875rem; line-height:1.4; }
 .atlas-connector-title { margin:0 0 .375rem; font-weight:600; color:var(--atlas-muted); }

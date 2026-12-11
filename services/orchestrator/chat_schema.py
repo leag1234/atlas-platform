@@ -144,6 +144,7 @@ class ChatRequest(VisionInput):
     code_mode: bool = False
     code_session_id: str | None = None
     atlas_ui: bool = False
+    atlas_progress: bool = False
     stream: bool = False
     cancel_id: str | None = Field(
         default=None,

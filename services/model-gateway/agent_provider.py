@@ -98,6 +98,7 @@ class AgentRequest(BaseModel):
     progress_timeout: float | None = Field(
         default=None, gt=0, le=86400, exclude_if=lambda value: value is None
     )
+    atlas_progress: bool = Field(default=False, exclude_if=lambda value: value is False)
     local_enabled: bool = True
     privacy: Literal["standard", "strict"] = Field(
         default="standard", exclude_if=lambda value: value == "standard"
