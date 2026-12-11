@@ -656,13 +656,15 @@ class Hook(unittest.TestCase):
         else:
             os.environ["ATLAS_ANSWER_CONSTRAINTS"] = self._mode
 
-    def hook(self, item: Any, plan: Any = None) -> None:
+    def hook(self, item: Any, plan: Any = None, request: Any = None) -> None:
         from services.orchestrator import chat_pipeline, work_plan
 
         token = work_plan.current.set(plan)
         try:
             asyncio.run(
-                chat_pipeline._answer_constraints(_request(self.PERSON), item, None)
+                chat_pipeline._answer_constraints(
+                    request or _request(self.PERSON), item, None
+                )
             )
         finally:
             work_plan.current.reset(token)
@@ -683,6 +685,35 @@ class Hook(unittest.TestCase):
         item = _item("Voici des balades le long de la côte.")
         self.hook(item)
         self.assertIn("elle ne commence pas par « Trois pistes »", item.reponse)
+
+    def test_router_parts_reach_the_answer_constraints_hook(self) -> None:
+        from services.orchestrator import request_router
+
+        person = (
+            "Give me a short definition of the fictional Lumen Trail, "
+            "a bulleted list of three causes, and one sentence on its history."
+        )
+        request = _request(person)
+        os.environ["ATLAS_MODEL_ROUTER"] = "1"
+        request.__dict__[request_router.DECISION_KEY] = request_router.Decision(
+            kind="answer",
+            requested_parts=(
+                "a short definition of the fictional Lumen Trail",
+                "a bulleted list of three causes",
+                "one sentence on its history",
+            ),
+        )
+        item = _item("The Lumen Trail is a quiet coastal path.")
+        empty = pipeline.Outcome(item.reponse)
+        with mock.patch.object(
+            pipeline, "enforce", new=mock.AsyncMock(return_value=empty)
+        ) as enforce:
+            self.hook(item, request=request)
+        self.assertEqual(
+            enforce.call_args.kwargs["parts_requested"],
+            request.__dict__[request_router.DECISION_KEY].requested_parts,
+        )
+        os.environ.pop("ATLAS_MODEL_ROUTER", None)
 
     def test_an_empty_result_never_replaces_the_reply(self) -> None:
         from services.orchestrator import chat_pipeline

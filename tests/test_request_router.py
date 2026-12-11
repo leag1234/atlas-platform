@@ -112,6 +112,36 @@ class ParseTests(unittest.TestCase):
         )
         self.assertIn("states_facts", request_router.SYSTEM)
 
+    def test_requested_parts_are_kept_from_the_persons_message(self) -> None:
+        message = (
+            "Give me a short definition of the fictional Lumen Trail, "
+            "a bulleted list of three causes, and one sentence on its history."
+        )
+        parts = (
+            "a short definition of the fictional Lumen Trail",
+            "a bulleted list of three causes",
+            "one sentence on its history",
+        )
+        reply = json.dumps(
+            {"kind": "answer", "requested_parts": list(parts)}, ensure_ascii=False
+        )
+        self.assertEqual(
+            request_router.parse(reply, message),
+            Decision(kind="answer", requested_parts=parts),
+        )
+        self.assertIn("Include every part", request_router.SYSTEM)
+
+    def test_requested_parts_fold_case_and_spacing(self) -> None:
+        message = "Donne une définition courte, puis trois causes en puces."
+        parts = ("une DÉFINITION courte", "trois causes en  puces")
+        reply = json.dumps(
+            {"kind": "answer", "requested_parts": list(parts)}, ensure_ascii=False
+        )
+        self.assertEqual(
+            request_router.parse(reply, message).requested_parts,
+            ("une DÉFINITION courte", "trois causes en  puces"),
+        )
+
     def test_the_model_decides_whether_the_message_provides_text(self) -> None:
         self.assertIsNone(request_router.parse('{"kind": "answer"}').provides_text)
         self.assertTrue(
@@ -481,6 +511,38 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("second_reading=skipped", logs.output[0])
         self.assertEqual(gateway.await_count, 2)
 
+    async def test_requested_parts_survive_the_router_and_are_logged(self) -> None:
+        message = (
+            "Give me a short definition of the fictional Lumen Trail, "
+            "a bulleted list of three causes, and one sentence on its history."
+        )
+        parts = (
+            "a short definition of the fictional Lumen Trail",
+            "a bulleted list of three causes",
+            "one sentence on its history",
+        )
+        gateway = AsyncMock(
+            return_value=reply(
+                json.dumps(
+                    {"kind": "answer", "requested_parts": list(parts)},
+                    ensure_ascii=False,
+                )
+            )
+        )
+        req = request(message)
+        with (
+            router_on(),
+            patch("services.orchestrator.request_router._gateway", gateway),
+            self.assertLogs("services.orchestrator.request_router", "WARNING") as logs,
+        ):
+            routed = await request_router.route(req)
+        assert routed is not None
+        self.assertEqual(routed.requested_parts, parts)
+        self.assertEqual(
+            req.__dict__[request_router.DECISION_KEY].requested_parts, parts
+        )
+        self.assertIn("parts=3", logs.output[0])
+
     async def test_second_reading_cost_is_added(self) -> None:
         history = [
             {"role": "user", "content": "make a small quiz"},
@@ -517,7 +579,9 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_valid_decision_is_stored_once_and_logged(self) -> None:
         gateway = AsyncMock(
-            return_value=reply('{"kind": "drawing", "follow_up": false}')
+            return_value=reply(
+                '{"kind": "drawing", "follow_up": false, "requested_parts": []}'
+            )
         )
         req = request("Draw me a lighthouse at dusk")
         with (
@@ -532,6 +596,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(gateway.await_count, 2)
         self.assertEqual(len(logs.output), 1)
         self.assertIn("request_router kind=drawing", logs.output[0])
+        self.assertIn("parts=0", logs.output[0])
         self.assertIn("fallback=none", logs.output[0])
         # Never the user's text.
         self.assertNotIn("sheep", logs.output[0])
