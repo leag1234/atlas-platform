@@ -257,6 +257,13 @@ class PlanCardBrowserTest(unittest.TestCase):
         )
         self.assertEqual(self.errors, [])
 
+    def test_a_plan_without_steps_draws_no_card(self) -> None:
+        # An ordinary chat turn carries a plan without steps: no empty card.
+        self.send(activity(plan(1, [])))
+        self.assertIsNone(self.card())
+        self.assertEqual(self.page.locator("#message-m1 .atlas-plan").count(), 0)
+        self.assertEqual(self.errors, [])
+
     def test_the_live_counter_is_drawn_and_removed(self) -> None:
         # What chat_stream sends: the progress sits next to the plan, not inside it.
         live = activity(plan(1, ["in_progress", "pending", "pending", "pending"]))
@@ -272,8 +279,7 @@ class PlanCardBrowserTest(unittest.TestCase):
         counter = self.page.locator("#message-m1 .atlas-progress")
         self.assertEqual(counter.count(), 1)
         self.assertEqual(counter.get_attribute("role"), "status")
-        self.assertIn("recherche", counter.inner_text())
-        self.assertIn("2s", counter.inner_text())
+        self.assertIn("2 s", counter.inner_text())
         self.assertIn("15 jetons", counter.inner_text())
         self.send(
             {

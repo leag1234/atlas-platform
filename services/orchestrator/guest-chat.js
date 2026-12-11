@@ -195,12 +195,10 @@
           (bubble.querySelector('#response-content-container') || bubble).append(created);
         }
         const labels = ({ fr: ['réflexion', 'recherche', 'rédaction', 'vérification', 'jetons'], de: ['Denken', 'Suche', 'Schreiben', 'Prüfung', 'Token'], es: ['pensando', 'buscando', 'escribiendo', 'comprobando', 'tokens'], it: ['pensando', 'ricerca', 'scrittura', 'verifica', 'token'] })[language()] || ['thinking', 'searching', 'writing', 'checking', 'tokens'];
-        const phase = ['thinking', 'searching', 'writing', 'checking'].includes(live.phase) ? live.phase : 'thinking';
         const seconds = Math.max(0, Math.floor(Number(live.elapsed_seconds) || 0));
         const input = Math.max(0, Math.floor(Number(live.input_tokens) || 0));
         const output = Math.max(0, Math.floor(Number(live.output_tokens) || 0));
-        const reasoning = Math.max(0, Math.floor(Number(live.reasoning_tokens) || 0));
-        setText(bubble.querySelector('.atlas-progress'), `${labels[['thinking', 'searching', 'writing', 'checking'].indexOf(phase)]} · ${seconds}s · ${input + output} ${labels[4]}`);
+        setText(bubble.querySelector('.atlas-progress'), input + output > 0 ? `${seconds} s · ${(input + output).toLocaleString()} ${labels[4]}` : `${seconds} s`);
       }
       bubble.classList.toggle('atlas-interrupted', turn.interrupted && !turn.done);
       let card = bubble.querySelector('.atlas-interruption');
