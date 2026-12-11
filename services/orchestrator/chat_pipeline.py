@@ -1820,6 +1820,9 @@ async def _answer_constraints(
     from services.orchestrator import work_plan
     from services.orchestrator.constraints import pipeline as answer_constraints
     from services.orchestrator.deadline import remaining as time_left
+    from services.orchestrator import request_router
+
+    routed = request_router.decision(request)
 
     if answer_constraints.mode() == "off":
         return
@@ -1860,6 +1863,7 @@ async def _answer_constraints(
         and plan.finished
         and not plan.success
         and bool(plan.steps),
+        parts_requested=routed.requested_parts if routed is not None else (),
     )
     logging.getLogger(__name__).warning(outcome.log_line())
     if spent:

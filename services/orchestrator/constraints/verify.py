@@ -77,7 +77,11 @@ the word ..."), never for a kind of content ("no explanations" is "only" or \
 of it (the second paragraph, each line) use "judge". Use "judge" with a \
 statement for any other form or content requirement (a table and its \
 columns, italics, separators, a tone or form of address, what each item must \
-or must not contain). If there is none, return {"constraints": []}."""
+or must not contain). When the person asks for several distinct parts in one \
+message, return one "judge" constraint for each part, with its exact words as \
+"quote" and a short "statement" naming that part; do not merge parts, and \
+omit a part the person withdrew in the same message. A request with only one \
+part is not a constraint. If there is none, return {"constraints": []}."""
 
 VERIFY_SYSTEM = """You check a reply against constraints the person stated. \
 For each constraint decide met true or false, ONLY from the reply text. \
@@ -127,6 +131,18 @@ Never state or deny a fact about this turn (that a file, app or picture was \
 or was not made, attached or delivered) unless the reply already states it. \
 "delivered" lists what this turn delivered: keep it and do not contradict it.
 Return JSON {"answer": "<the corrected reply in markdown>"}."""
+
+COMPLETE_TOKENS = 700
+
+COMPLETE_SYSTEM = """You write only the missing part of a reply.
+
+"conversation" is the conversation the reply answers, the person's last \
+message last. "reply" is the part already delivered. Write the requested \
+part named under "missing", using only material already in the conversation, \
+tool results or sources. Do not repeat delivered content and do not edit the \
+existing reply. If there is not enough material, return {"part": null, \
+"reason": "<one sentence>"} without inventing facts.
+Return JSON {"part": "<the missing part in markdown>", "reason": null}."""
 
 
 def reading_messages(
@@ -187,6 +203,38 @@ def verify_messages(items: Sequence[Constraint], answer: str) -> list[dict[str, 
         {"role": "system", "content": VERIFY_SYSTEM},
         {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
     ]
+
+
+def complete_messages(
+    item: Constraint, answer: str, messages: Sequence[tuple[str, str]]
+) -> list[dict[str, Any]]:
+    data = {
+        "conversation": [
+            {"role": role, "text": text[:MESSAGE_CHARACTERS]} for role, text in messages
+        ][-EARLIER_MESSAGES:],
+        "reply": answer[:ANSWER_CHARACTERS],
+        "missing": item.statement,
+    }
+    return [
+        {"role": "system", "content": COMPLETE_SYSTEM},
+        {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
+    ]
+
+
+def parse_completion(reply: str) -> tuple[str, str] | None:
+    from packages.model_json import object_content
+
+    try:
+        value = object_content(reply)
+    except ValueError:
+        return None
+    part = value.get("part")
+    reason = value.get("reason")
+    if part is None:
+        return ("", reason) if isinstance(reason, str) else ("", "")
+    if not isinstance(part, str) or not part.strip():
+        return None
+    return part.strip(), ""
 
 
 def _found_in(evidence: str, answer: str) -> bool:
@@ -308,6 +356,13 @@ def repair_messages(
                 ),
                 **({"part": "one part of the reply"} if item.part == "one" else {}),
                 **({"part": "each part of the reply"} if item.part == "each" else {}),
+                **(
+                    {"requested_part": True}
+                    if item.kind == "judge"
+                    and item.source == "model"
+                    and item.part == "one"
+                    else {}
+                ),
                 "found": result.evidence,
             }
             for item, result in failed

@@ -103,7 +103,9 @@ class Constraint:
             self.each,
             self.part,
             # Two parts asked with the same count are two requirements.
-            fold(self.quote) if self.part else "",
+            fold(self.quote)
+            if self.part or (self.source == "model" and self.kind == "judge")
+            else "",
         )
 
 

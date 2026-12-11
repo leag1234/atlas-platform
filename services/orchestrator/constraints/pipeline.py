@@ -485,6 +485,15 @@ def part_scoped(found: Sequence[Constraint]) -> list[Constraint]:
     return marked
 
 
+def requested_parts(found: Sequence[Constraint]) -> list[Constraint]:
+    """Model-read judge constraints that name one requested answer part."""
+    return [
+        item
+        for item in found
+        if item.kind == "judge" and item.source == "model" and item.part == "one"
+    ]
+
+
 def _apart(first: Constraint, second: Constraint) -> bool:
     """Two exact counts of the same thing that cannot both describe the whole
     reply: different numbers, or the same number in separate words (one
@@ -802,6 +811,7 @@ def refusal(
     person: Sequence[str],
     shown: str,
     allowed: Sequence[str],
+    requested_parts: Sequence[Constraint] = (),
 ) -> str:
     """Why a repaired reply may not replace the original ("" when it may).
 
@@ -814,14 +824,20 @@ def refusal(
     if not delivered(original) <= delivered(repaired):
         return "lost_delivered"
     sources = set().union(
-        *(_words(text) for text in [original, shown, *person, *allowed])
+        *(
+            _words(text)
+            for text in [original, shown, *person, *allowed]
+            + [item.statement for item in requested_parts]
+        )
     )
     added = _words(repaired) - sources
     if len(added) > max(NEW_WORDS_FLOOR, NEW_WORDS_SHARE * len(_words(repaired))):
         return "new_content"
     asked = [fold(text) for text in person[-1:]]
     kept = fold(original)
-    exact = [fold(text) for text in allowed if text]
+    exact = [fold(text) for text in allowed if text] + [
+        fold(item.statement) for item in requested_parts
+    ]
     for line in re.split(r"[\n.!?;:]+", repaired):
         folded = fold(line)
         if (
@@ -878,6 +894,7 @@ async def enforce(
     reasoning_room: int = 0,
     run_mode: str | None = None,
     stopped: bool = False,
+    parts_requested: Sequence[str] = (),
 ) -> Outcome:
     """The reply checked against the person's constraints, repaired once.
 
@@ -905,6 +922,22 @@ async def enforce(
         return seconds - (time.monotonic() - started)
 
     found = phrases.read(latest, turn)
+    found = verify.deduplicated(
+        found,
+        [
+            Constraint(
+                "judge",
+                "answer",
+                part,
+                turn,
+                statement=part,
+                part="one",
+                source="model",
+            )
+            for part in parts_requested
+            if part.strip()
+        ],
+    )
     if current == "full" and phrases.worth_reading(latest) and left() > MIN_SECONDS:
         read = await calls.json(
             verify.reading_messages(person, shown, found),
@@ -973,9 +1006,9 @@ async def enforce(
                     and value.by == "model"
                 ):
                     again[key] = value
-            why = refusal(answer, repaired, person, shown, allowed) or (
-                "" if better(results, again) else "no_gain"
-            )
+            why = refusal(
+                answer, repaired, person, shown, allowed, requested_parts(items)
+            ) or ("" if better(results, again) else "no_gain")
             if why:
                 outcome.dropped.append("code:" + why)
             else:
@@ -987,10 +1020,45 @@ async def enforce(
             for item in items
             if results[item.id].passed is False and item.id not in outcome.unconfirmed
         ]
+        missing_parts = requested_parts(failed)
+        if current == "full" and missing_parts and left() > MIN_SECONDS:
+            outcome.attempted.append("part")
+            for item in missing_parts:
+                completion = await calls.json(
+                    verify.complete_messages(item, answer, messages),
+                    verify.COMPLETE_TOKENS,
+                    min(VERIFY_SECONDS, left()),
+                    verify.parse_completion,
+                )
+                if completion is None:
+                    outcome.dropped.append("part:invalid")
+                    continue
+                part, reason = completion
+                if not part:
+                    outcome.unconfirmed.append(item.id)
+                    if reason:
+                        answer = (
+                            answer.rstrip()
+                            + "\n\n"
+                            + f"{item.statement}: not covered — {reason}"
+                        )
+                        outcome.repaired = (outcome.repaired + "+part").lstrip("+")
+                    continue
+                completed = answer.rstrip() + "\n\n" + part
+                again = await judged(completed)
+                if not better(results, again):
+                    outcome.dropped.append("part:no_gain")
+                    continue
+                answer, results = completed, again
+                outcome.repaired = (outcome.repaired + "+part").lstrip("+")
         rewritable = [item for item in failed if item.kind in REWRITABLE]
         if current == "full" and rewritable and left() > MIN_SECONDS:
             outcome.attempted.append("model")
-            numbers = [str(item.count) for item in items if item.count is not None]
+            numbers = [
+                str(item.count)
+                for item in items
+                if item.count is not None or item.quote
+            ]
             rewritten = await calls.json(
                 verify.repair_messages(
                     answer,
@@ -1005,7 +1073,9 @@ async def enforce(
             if not rewritten:
                 outcome.dropped.append("model:no_valid_rewrite")
             else:
-                why = refusal(answer, rewritten, person, shown, allowed)
+                why = refusal(
+                    answer, rewritten, person, shown, allowed, requested_parts(items)
+                )
                 if not why and _new_failure(rewritten, answer):
                     why = "new_failure"
                 again = await judged(rewritten) if not why else results
