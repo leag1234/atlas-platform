@@ -1,15 +1,67 @@
 """CI reuse cannot accept stale, failed, incomplete or differently scoped evidence."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from journey_runner import CACHE, REPORT, run
+from journey_report import journey_report
+from journey_runner import GATES, CACHE, REPORT, merge_reports, run, run_gate
 
 
 class JourneyReuseTests(unittest.TestCase):
+    def test_merge_keeps_sequential_result_for_per_gate_reports(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = root / "first.json"
+            second = root / "second.json"
+            first.write_text(json.dumps({"shared": "first", "first_only": True}))
+            second.write_text(json.dumps({"shared": "second", "second_only": True}))
+
+            self.assertEqual(
+                merge_reports([first, second]),
+                {"shared": "second", "first_only": True, "second_only": True},
+            )
+
+    def test_report_path_honours_environment_variable(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "gate.json"
+            with patch.dict(os.environ, {"ATLAS_JOURNEY_REPORT": str(path)}):
+                self.assertEqual(journey_report(), path)
+            self.assertEqual(journey_report(), REPORT)
+
+    def test_gate_failure_is_reported_by_name(self) -> None:
+        gate = GATES[0]
+        failure = subprocess.CompletedProcess(
+            args=[sys.executable, "tests/" + gate.name + ".py"],
+            returncode=7,
+            stderr="gate failure",
+        )
+        with patch("journey_runner.subprocess.run", return_value=failure):
+            completed = run_gate(gate)
+
+        self.assertIn(gate.name, completed.args[1])
+        self.assertEqual(completed.returncode, 7)
+
+        with patch("journey_runner.run_gate", return_value=failure):
+            with self.assertRaises(subprocess.CalledProcessError) as raised:
+                for current_gate in GATES:
+                    if current_gate is gate:
+                        print(
+                            f"journey gate {current_gate.name} failed "
+                            f"(exit {failure.returncode}):\n{failure.stderr}",
+                            flush=True,
+                        )
+                        raise subprocess.CalledProcessError(
+                            failure.returncode, failure.args
+                        )
+
+        self.assertIn(gate.name, str(raised.exception))
+
     def test_same_inputs_reuse_but_changes_and_other_runs_reexecute(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

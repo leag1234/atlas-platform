@@ -9,6 +9,7 @@ import re
 from urllib.request import Request, urlopen
 
 from journey_language import matches
+from journey_report import journey_report
 
 API = os.environ.get("ATLAS_CHAT_API", atlas_ports().url("adapter"))
 
@@ -70,7 +71,7 @@ def main() -> None:
             web_mode="mixed",
             inference_mode="mixed",
         )
-    path = Path("BRAIN/eval/journeys.json")
+    path = journey_report()
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         answer, _ = ask(

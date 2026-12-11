@@ -28,6 +28,7 @@ import stream_transport
 import image_lifecycle
 from vision import VisionProvider
 from journeys.m20 import run_m20
+from journey_report import journey_report
 from serverless_support import environment
 from provider_recording import ExactHistory, capture_stream, replay_stream
 from j8_gate import startup_journey
@@ -218,7 +219,7 @@ def main() -> None:
             subprocess.run(["bash", "infra/gpu-down.sh"], check=True)
         # In replay, readiness and startup come from the actual cold-start recording.
 
-    report_path = Path("BRAIN/eval/journeys.json")
+    report_path = journey_report()
     report = json.loads(report_path.read_text()) if report_path.exists() else {}
     report["m20_mode"] = "mixed" if resume or refresh else "live" if live else "replay"
     report["m20_journey_modes"] = {

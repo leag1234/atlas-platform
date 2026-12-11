@@ -9,6 +9,7 @@ import tempfile
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from journey_report import journey_report
 from m25_capture import main as replay
 from m25_scores import corpus_means
 from serverless_support import environment
@@ -88,7 +89,7 @@ def main() -> None:
     }, "public_corpus_measured_with_different_prompts"
     before = [6.5, 5.6, 5.4]
     after = corpus_means(corpus["cases"])
-    path = Path("BRAIN/eval/journeys.json")
+    path = journey_report()
     report = json.loads(path.read_text())
     report.update(
         J50_prompt_clean=True,
