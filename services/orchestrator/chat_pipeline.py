@@ -2367,6 +2367,7 @@ async def _process_simple_drawing(request: ChatRequest, item: Interaction) -> No
         os.environ.get("ATLAS_GATEWAY_URL", atlas_ports().url("gateway")),
         local_enabled=os.environ.get("GPU_LOCAL", "0") == "1",
     )
+    model.privacy = str(privacy.current())
     model.tools = []
     model.observing = True
     model.sink = None
@@ -3349,7 +3350,14 @@ async def _process(
             # not pictures are enabled (staging -187: with pictures enabled the
             # chat was never told that files are made, and denied it).
             + (
-                guest_capability_instruction()
+                guest_capability_instruction(
+                    [
+                        str(function.get("name", ""))
+                        for tool in model.available_tools([])
+                        if isinstance(function := tool.get("function"), dict)
+                    ],
+                    str(privacy.current()),
+                )
                 if not images_enabled() or request_router.enabled()
                 else ""
             )

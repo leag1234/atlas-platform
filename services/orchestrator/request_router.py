@@ -35,7 +35,7 @@ import os
 import re
 import time
 import unicodedata
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -1200,16 +1200,53 @@ async def _second_reading(
     return settled, cost, outcome
 
 
-def capability_statement() -> str:
-    """What this instance delivers, for the chat system text (ATLAS_MODEL_ROUTER=1).
+def capability_statement(
+    offered_tools: Iterable[str] | None = None, privacy_level: str | None = None
+) -> str:
+    """What this conversation delivers, for the chat system text.
 
     It replaces "unavailable here. Do not offer it": with drawings routed to SVG and
     files and code runs to Work, a denial made the chat refuse whatever reached it.
     """
-    from services.orchestrator.chat_work import chat_work_enabled, work_gate_open
+    from packages import privacy
     from services.orchestrator.image_tool import images_enabled
+    from services.orchestrator.chat_work import chat_work_enabled, work_gate_open
 
+    offered = set(offered_tools or ())
+    level = privacy.parse(privacy_level) or privacy.current()
     parts = []
+    if level == privacy.STRICT:
+        parts.append(
+            "This conversation can answer, reason, write complete content, and "
+            "read the attachments and conversation facts already provided. It "
+            "cannot browse or use external sources at this privacy level."
+        )
+    else:
+        if {"web_search", "web_fetch"} & offered:
+            parts.append(
+                "This conversation can search the web and read a web page the "
+                "person gives."
+            )
+        if "mcp_call" in offered or any(name.startswith("mcp_") for name in offered):
+            parts.append("This conversation can use the connectors offered to it.")
+    if "publish_document" in offered or "terminal_command" in offered:
+        parts.append(
+            "This conversation can create and deliver real files, including "
+            "documents, spreadsheets, presentations and code."
+        )
+    elif chat_work_enabled() and work_gate_open():
+        parts.append(
+            "Real files (Word, Excel, PowerPoint, PDF, CSV) and code runs are "
+            "delivered by this assistant's Work mode. If one reaches this answer, "
+            "give the requested content itself; never say the capability does "
+            "not exist."
+        )
+    elif os.environ.get("ATLAS_TERMINAL_ENABLED") == "1":
+        parts.append(
+            "A requested file (Word, Excel, PowerPoint, PDF, CSV) is rendered by "
+            "the service from your answer: write its complete content in the "
+            "answer and never say that you cannot create files."
+        )
     if not images_enabled():
         parts.append(
             "Photographic image generation is not available on this instance: a "
@@ -1217,12 +1254,6 @@ def capability_statement() -> str:
             "you cannot draw."
         )
     if chat_work_enabled() and work_gate_open():
-        parts.append(
-            "Real files (Word, Excel, PowerPoint, PDF, CSV) and code runs are "
-            "delivered by this assistant's Work mode. If one reaches this answer, "
-            "give the requested content itself; never say the capability does not "
-            "exist."
-        )
         parts.append(
             "The member's own machines are reached by this assistant's machine "
             "tools: it can declare, connect, verify, use, rename or remove them. "
@@ -1236,13 +1267,6 @@ def capability_statement() -> str:
                 "tools are then used here. Never send the member to configure "
                 "another client for that."
             )
-    elif os.environ.get("ATLAS_TERMINAL_ENABLED") == "1":
-        # The service renders a requested file from the answer (stable included).
-        parts.append(
-            "A requested file (Word, Excel, PowerPoint, PDF, CSV) is rendered by the "
-            "service from your answer: write its complete content in the answer and "
-            "never say that you cannot create files."
-        )
     elif os.environ.get("ATLAS_STABLE") == "1":
         parts.append(
             "In this conversation files are not published and code is not executed: "

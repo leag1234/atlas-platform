@@ -926,10 +926,17 @@ class SchemaGateTests(unittest.IsolatedAsyncioTestCase):
         return run, image, inline_svg, item
 
     def model(self) -> Mock:
+        from services.orchestrator.model import GatewayModel
+        from services.orchestrator.tools import declarations
+
         model = Mock(generation_ms=1.0, provider_retries=0)
         model.input_tokens, model.output_tokens = 10, 5
         model.observations = []
-        model.tools = []
+        model.privacy = "standard"
+        model.tools = declarations()
+        model.available_tools = lambda messages: GatewayModel.available_tools(
+            model, messages
+        )
         model.prefix = []
         model.sink = None
         model.spent = Decimal(0)
@@ -1132,16 +1139,24 @@ class PipelineGateTests(unittest.IsolatedAsyncioTestCase):
                 "ATLAS_ARTIFACTS": "1",
                 "ATLAS_DATA_DIR": self.directory.name,
                 "ATLAS_WEB_CACHE": str(Path(self.directory.name) / "web.sqlite"),
+                "ATLAS_PRIVACY_MINIMUM": "",
             },
         )
         self.environment.start()
         self.addCleanup(self.environment.stop)
 
     def model(self) -> Mock:
+        from services.orchestrator.model import GatewayModel
+        from services.orchestrator.tools import declarations
+
         model = Mock(generation_ms=1.0, provider_retries=0)
         model.input_tokens, model.output_tokens = 10, 5
         model.observations = []
-        model.tools = []
+        model.privacy = "standard"
+        model.tools = declarations()
+        model.available_tools = lambda messages: GatewayModel.available_tools(
+            model, messages
+        )
         model.prefix = []
         model.sink = None
         model.spent = Decimal(0)
@@ -1329,6 +1344,64 @@ class PipelineGateTests(unittest.IsolatedAsyncioTestCase):
             [tool["function"]["name"] for tool in run.call_args.args[1].tools],
         )
 
+    async def test_the_capability_statement_follows_the_offered_tools(self) -> None:
+        from packages import privacy
+
+        req = routed(
+            request("Please open https://example.test/fictional-report"),
+            kind="research",
+        )
+        run, _, _, _ = await self.process(req)
+        offered = {
+            function.get("name")
+            for tool in run.call_args.args[1].available_tools([])
+            if isinstance(function := tool.get("function"), dict)
+        }
+        self.assertIn("web_search", offered)
+        self.assertIn("web_fetch", offered)
+        system_text = run.call_args.args[3]
+        self.assertIn("read a web page", system_text)
+        self.assertIn("search the web", system_text)
+
+        token = privacy.elevate(privacy.STRICT)
+        try:
+            self.assertEqual(privacy.current(), "strict")
+            req = routed(
+                request("Please open https://example.test/fictional-report"),
+                kind="research",
+            )
+            run, _, _, _ = await self.process(req)
+            self.assertEqual(privacy.current(), "strict")
+            offered = {
+                function.get("name")
+                for tool in run.call_args.args[1].available_tools([])
+                if isinstance(function := tool.get("function"), dict)
+            }
+            self.assertNotIn("web_search", offered)
+            self.assertNotIn("web_fetch", offered)
+            system_text = run.call_args.args[3]
+            self.assertIn("cannot browse or use external sources", system_text)
+            self.assertNotIn("read a web page", system_text)
+            self.assertNotIn("search the web", system_text)
+        finally:
+            privacy.reset(token)
+
+    async def test_the_capability_statement_uses_the_harness_model_tools(self) -> None:
+        req = routed(
+            request("Please open https://example.test/fictional-report"),
+            kind="research",
+        )
+        run, _, _, _ = await self.process(req)
+        offered = {
+            function.get("name")
+            for tool in run.call_args.args[1].available_tools([])
+            if isinstance(function := tool.get("function"), dict)
+        }
+        self.assertIn("web_search", offered)
+        self.assertIn("web_fetch", offered)
+        self.assertIn("read a web page", run.call_args.args[3])
+        self.assertIn("search the web", run.call_args.args[3])
+
     async def test_file_kind_sets_the_file_flags_and_format(self) -> None:
         run, _, _, _ = await self.process(
             routed(
@@ -1370,6 +1443,32 @@ class CapabilityStatementTests(unittest.TestCase):
                 self.assertNotIn("Do not offer", text)
                 self.assertNotIn("unavailable here", text)
                 self.assertEqual("Work mode" in text, work)
+
+    def test_statement_reflects_offered_tools_and_strict_privacy(self) -> None:
+        from services.orchestrator.request_router import capability_statement
+
+        standard = capability_statement(
+            ["web_fetch", "publish_document", "mcp_call"], "standard"
+        )
+        self.assertIn("read a web page", standard)
+        self.assertIn("connectors", standard)
+        self.assertIn("create and deliver real files", standard)
+        self.assertNotIn("cannot browse", standard)
+
+        strict = capability_statement(["web_fetch", "publish_document"], "strict")
+        self.assertIn("cannot browse or use external sources", strict)
+        self.assertIn("create and deliver real files", strict)
+        self.assertNotIn("read a web page", strict)
+        self.assertNotIn("connectors", strict)
+
+    def test_statement_does_not_claim_an_unoffered_capability(self) -> None:
+        from services.orchestrator.request_router import capability_statement
+
+        with patch.dict(os.environ, {"ATLAS_CHAT_WORK": "0"}):
+            text = capability_statement([], "standard")
+        self.assertNotIn("read a web page", text)
+        self.assertNotIn("connectors", text)
+        self.assertNotIn("create and deliver real files", text)
 
 
 class DeadlineTests(unittest.IsolatedAsyncioTestCase):

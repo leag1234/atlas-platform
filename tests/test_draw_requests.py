@@ -249,6 +249,7 @@ class DrawingRequestTests(unittest.IsolatedAsyncioTestCase):
         for stable_images, expected in (("0", True), ("1", False)):
             with self.subTest(stable_images=stable_images):
                 model = Mock(generation_ms=1.0, provider_retries=0, tools=[])
+                model.available_tools = lambda messages: model.tools
                 model.input_tokens, model.output_tokens = 3, 4
                 model.observations = [Observation(provider="local", route="simple")]
                 with (
