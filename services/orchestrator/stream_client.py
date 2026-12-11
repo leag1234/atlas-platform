@@ -14,6 +14,7 @@ import aiohttp
 Sink = Callable[[dict[str, object]], Awaitable[None]]
 metadata_only_context: ContextVar[bool] = ContextVar("metadata_only", default=False)
 sink_context: ContextVar[Sink | None] = ContextVar("stream_sink", default=None)
+progress_context: ContextVar[bool] = ContextVar("stream_progress", default=False)
 
 
 def provider_credit_detail(status: object) -> str:
@@ -150,6 +151,13 @@ async def receive(
                         )
                     if set(event) == {"result"} and isinstance(event["result"], dict):
                         result = event["result"]
+                    elif (
+                        set(event) == {"atlas"}
+                        and isinstance(event["atlas"], dict)
+                        and isinstance(event["atlas"].get("usage"), dict)
+                        and progress_context.get()
+                    ):
+                        await sink(event)
                     elif set(event) == {"phase"} and event["phase"] in {
                         "reasoning_fallback",
                         "provider_fallback",

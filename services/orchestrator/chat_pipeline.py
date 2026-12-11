@@ -3030,6 +3030,7 @@ async def _process(
     image_discussion = image_topic(request.user_text) or any(
         image_topic(message.text) for message in request.messages[-3:-1]
     )
+    model.progress_enabled = request.atlas_ui or request.atlas_progress
     model.sink = (
         None
         if appearance or image_discussion or technical_diagram or links

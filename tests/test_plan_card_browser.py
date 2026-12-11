@@ -257,6 +257,37 @@ class PlanCardBrowserTest(unittest.TestCase):
         )
         self.assertEqual(self.errors, [])
 
+    def test_the_live_counter_is_drawn_and_removed(self) -> None:
+        self.send(
+            activity(
+                {
+                    "description": "Recherche web…",
+                    "action": "atlas_activity",
+                    "progress": {
+                        "elapsed_seconds": 2,
+                        "input_tokens": 11,
+                        "output_tokens": 4,
+                        "reasoning_tokens": 3,
+                        "phase": "searching",
+                    },
+                }
+            )
+        )
+        counter = self.page.locator("#message-m1 .atlas-progress")
+        self.assertEqual(counter.count(), 1)
+        self.assertEqual(counter.get_attribute("role"), "status")
+        self.assertIn("recherche", counter.inner_text())
+        self.assertIn("2s", counter.inner_text())
+        self.assertIn("15 jetons", counter.inner_text())
+        self.send(
+            {
+                "message_id": "m1",
+                "data": {"type": "chat:completion", "data": {"done": True}},
+            }
+        )
+        self.assertEqual(counter.count(), 0)
+        self.assertEqual(self.errors, [])
+
     def test_a_turn_ending_without_its_plan_loses_the_card(self) -> None:
         self.send(activity(plan(1, ["in_progress", "pending", "pending", "pending"])))
         self.assertIsNotNone(self.card())

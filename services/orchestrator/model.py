@@ -38,6 +38,7 @@ from services.orchestrator import time_cut
 from services.orchestrator.tools import declarations
 from services.orchestrator.stream_client import (
     Sink,
+    progress_context,
     provider_credit_detail,
     receive,
 )
@@ -219,6 +220,10 @@ class GatewayModel:
         self.prompt_tokens = 0
         self.input_tokens = 0
         self.output_tokens = 0
+        self.live_input_tokens = 0
+        self.live_output_tokens = 0
+        self.live_reasoning_tokens = 0
+        self.progress_enabled = False
         self.observations: list[Observation] = []
         self.local_enabled = True
         self.privacy = "standard"
@@ -730,6 +735,8 @@ class GatewayModel:
         ):
             payload["progress_timeout"] = progress
             transport = progress
+            if self.progress_enabled:
+                payload["atlas_progress"] = True
         if self.observing:
             payload.update(local_enabled=self.local_enabled, observe=True)
         context = (
@@ -785,6 +792,42 @@ class GatewayModel:
                 answer: Sink = hold if hold is not None else sink
 
                 async def filtered(event: dict[str, object]) -> None:
+                    atlas = event.get("atlas")
+                    usage = atlas.get("usage") if isinstance(atlas, dict) else None
+                    if isinstance(usage, dict):
+                        prompt = usage.get("prompt_tokens")
+                        completion = usage.get("completion_tokens")
+                        details = usage.get("completion_tokens_details")
+                        reasoning = (
+                            details.get("reasoning_tokens")
+                            if isinstance(details, dict)
+                            else None
+                        )
+                        if type(prompt) is int and type(completion) is int:
+                            self.live_input_tokens = self.input_tokens + prompt
+                            self.live_output_tokens = self.output_tokens + completion
+                            if type(reasoning) is int:
+                                self.live_reasoning_tokens = reasoning
+                        if sink is not None and self.progress_enabled:
+                            await sink(
+                                {
+                                    "phase": "token_progress",
+                                    "progress": {
+                                        "input_tokens": self.live_input_tokens,
+                                        "output_tokens": self.live_output_tokens,
+                                        **(
+                                            {
+                                                "reasoning_tokens": (
+                                                    self.live_reasoning_tokens
+                                                )
+                                            }
+                                            if type(reasoning) is int
+                                            else {}
+                                        ),
+                                    },
+                                }
+                            )
+                        return
                     delta = event.get("delta")
                     if isinstance(delta, dict) and isinstance(
                         delta.get("content"), str
@@ -808,12 +851,14 @@ class GatewayModel:
                 # with its status on the turn's stream, and is made again: the
                 # refusal comes before any answer text.
                 with bounded(reserved.cost):
+                    progress_token = progress_context.set(self.progress_enabled)
                     wire = await owned_wait.call(
                         lambda: receive(
                             self.url + "/agent/stream", payload, transport, filtered
                         ),
                         sink,
                     )
+                    progress_context.reset(progress_token)
                 tail = parser.finish()
                 if tail:
                     if draft is not None:
@@ -889,6 +934,8 @@ class GatewayModel:
             self.observations.append(result.observation)
         self.input_tokens += result.usage.prompt_tokens
         self.output_tokens += result.usage.completion_tokens
+        self.live_input_tokens = self.input_tokens
+        self.live_output_tokens = self.output_tokens
         usage = result.usage
         self.observe(messages, usage.prompt_tokens)
         cost = (

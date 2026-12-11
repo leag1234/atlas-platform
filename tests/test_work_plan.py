@@ -672,6 +672,67 @@ class ChatStreamPlanTests(StreamTurns):
         # Never more than one copy of the plan per change plus the refresh.
         self.assertLessEqual(len(plans), 6)
 
+    async def test_progress_is_content_free_and_bounded(self) -> None:
+        async def work(request: ChatRequest, item: Interaction) -> None:
+            sink = sink_context.get()
+            assert sink is not None
+            await sink(
+                {
+                    "phase": "token_progress",
+                    "progress": {
+                        "input_tokens": 12,
+                        "output_tokens": 7,
+                        "reasoning_tokens": 3,
+                    },
+                }
+            )
+            item.reponse, item.state = "Done.", "done"
+
+        rows = await self.rows(self.payload("count the live work"), work)
+        progress = [
+            row["event"]["data"]["progress"]
+            for row in rows
+            if "progress" in ((row.get("event") or {}).get("data") or {})
+        ]
+        self.assertTrue(progress)
+        self.assertTrue(
+            all(
+                set(item)
+                in [
+                    {"elapsed_seconds", "input_tokens", "output_tokens", "phase"},
+                    {
+                        "elapsed_seconds",
+                        "input_tokens",
+                        "output_tokens",
+                        "reasoning_tokens",
+                        "phase",
+                    },
+                ]
+                for item in progress[1:]
+            )
+        )
+        self.assertEqual(progress[-1]["input_tokens"], 12)
+        self.assertEqual(progress[-1]["output_tokens"], 7)
+        self.assertEqual(progress[-1]["reasoning_tokens"], 3)
+        self.assertGreaterEqual(progress[-1]["elapsed_seconds"], 0)
+        self.assertLessEqual(len(progress), 3)
+        self.assertNotIn("count the live work", json.dumps(progress))
+
+    async def test_api_progress_is_opt_in(self) -> None:
+        async def work(request: ChatRequest, item: Interaction) -> None:
+            item.reponse, item.state = "Done.", "done"
+
+        payload = self.payload("plain answer")
+        payload.atlas_ui = False
+        payload.atlas_progress = False
+        rows = await self.rows(payload, work)
+        self.assertFalse(
+            any(
+                "progress" in ((row.get("event") or {}).get("data") or {})
+                for row in rows
+            )
+        )
+
     async def test_no_plan_for_a_plain_answer(self) -> None:
         async def answer(request: ChatRequest, item: Interaction) -> None:
             item.reponse, item.state = "Paris.", "done"

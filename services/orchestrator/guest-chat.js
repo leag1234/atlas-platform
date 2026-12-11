@@ -15,6 +15,7 @@
   const setText = (node, value) => { if (node && node.textContent !== value) node.textContent = value; };
   const attr = (node, key, value) => { if (node.getAttribute(key) !== value) node.setAttribute(key, value); };
   const turns = new Map();
+  const progress = new Map();
   const host = turn => document.getElementById('message-' + turn.id);
   const stop = () => document.getElementById('stop-response-button');
   function interrupt(turn) {
@@ -27,11 +28,13 @@
     if (!turn || (turn.chat && turn.chat !== event.chat_id) || turn.done) return;
     turn.chat ||= event.chat_id;
     const { type, data } = event.data || {};
+    if (type === 'status' && data?.action === 'atlas_activity' && data.progress) progress.set(event.message_id, data.progress);
     if (type === 'status' || type === 'chat:completion' || type === 'response:completion' || type === 'chat:message:delta') {
       turn.last = Date.now();
       turn.closedAt = 0;
       if (data?.error) interrupt(turn);
       else if (data?.done && type !== 'status' && !turn.interrupted) { turn.done = true; turn.interrupted = false; }
+      if (data?.done && type !== 'status') progress.delete(event.message_id);
     }
     refresh();
   }
@@ -181,6 +184,24 @@
     turns.forEach(turn => {
       const bubble = host(turn);
       if (!bubble) { if (turn.done) turns.delete(turn.id); return; }
+      const counter = bubble.querySelector('.atlas-progress');
+      const live = progress.get(turn.id);
+      if (!live || turn.done || turn.interrupted) { counter?.remove(); progress.delete(turn.id); }
+      else {
+        if (!counter) {
+          const created = document.createElement('div');
+          created.className = 'atlas-progress';
+          created.setAttribute('role', 'status');
+          (bubble.querySelector('#response-content-container') || bubble).append(created);
+        }
+        const labels = ({ fr: ['réflexion', 'recherche', 'rédaction', 'vérification', 'jetons'], de: ['Denken', 'Suche', 'Schreiben', 'Prüfung', 'Token'], es: ['pensando', 'buscando', 'escribiendo', 'comprobando', 'tokens'], it: ['pensando', 'ricerca', 'scrittura', 'verifica', 'token'] })[language()] || ['thinking', 'searching', 'writing', 'checking', 'tokens'];
+        const phase = ['thinking', 'searching', 'writing', 'checking'].includes(live.phase) ? live.phase : 'thinking';
+        const seconds = Math.max(0, Math.floor(Number(live.elapsed_seconds) || 0));
+        const input = Math.max(0, Math.floor(Number(live.input_tokens) || 0));
+        const output = Math.max(0, Math.floor(Number(live.output_tokens) || 0));
+        const reasoning = Math.max(0, Math.floor(Number(live.reasoning_tokens) || 0));
+        setText(bubble.querySelector('.atlas-progress'), `${labels[['thinking', 'searching', 'writing', 'checking'].indexOf(phase)]} · ${seconds}s · ${input + output} ${labels[4]}`);
+      }
       bubble.classList.toggle('atlas-interrupted', turn.interrupted && !turn.done);
       let card = bubble.querySelector('.atlas-interruption');
       if (!turn.interrupted || turn.done) { card?.remove(); return; }

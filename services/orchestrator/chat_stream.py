@@ -182,6 +182,7 @@ def response(
         draft = time_cut.Draft()
         turn = 0
         activity = "reading_document" if payload.has_attachments else "thinking"
+        progress_tokens = {"input": 0, "output": 0, "reasoning": 0}
         answer_started = False
         activity_urls: list[str] = []
         activity_description = ""
@@ -304,11 +305,35 @@ def response(
                     "action": "atlas_activity",
                     "hidden": done and answer_started,
                     "urls": activity_urls,
+                    **(
+                        {
+                            "progress": {
+                                "elapsed_seconds": elapsed,
+                                "input_tokens": progress_tokens["input"],
+                                "output_tokens": progress_tokens["output"],
+                                **(
+                                    {"reasoning_tokens": progress_tokens["reasoning"]}
+                                    if progress_tokens["reasoning"]
+                                    else {}
+                                ),
+                                "phase": activity,
+                            }
+                        }
+                        if payload.atlas_ui or payload.atlas_progress
+                        else {}
+                    ),
                     **({} if plan is None else {"atlas_plan": plan}),
                 },
             }
 
         def heartbeat() -> str:
+            status = status_event()
+            status_data = status["data"]
+            progress = (
+                status_data["progress"]
+                if isinstance(status_data, dict) and "progress" in status_data
+                else None
+            )
             return (
                 "data: "
                 + json.dumps(
@@ -318,8 +343,9 @@ def response(
                         "atlas": {
                             "phase": activity,
                             "elapsed_seconds": round(time.monotonic() - started, 1),
+                            **({} if progress is None else {"progress": progress}),
                         },
-                        "event": status_event(),
+                        "event": status,
                     }
                 )
                 + "\n\n"
@@ -499,6 +525,19 @@ def response(
             if event.get("phase") == "connector_approval":
                 await queue.put({"atlas": event})
                 return
+            if event.get("phase") == "token_progress":
+                live = event.get("progress")
+                if isinstance(live, dict):
+                    progress_tokens["input"] = live.get(
+                        "input_tokens", progress_tokens["input"]
+                    )
+                    progress_tokens["output"] = live.get(
+                        "output_tokens", progress_tokens["output"]
+                    )
+                    reasoning = live.get("reasoning_tokens")
+                    if type(reasoning) is int:
+                        progress_tokens["reasoning"] = reasoning
+                return
             if event.get("work_step") == {"phase": "waiting_for_approval"}:
                 if relay_work:
                     await show_work(work_progress.phase("waiting_for_approval"))
@@ -511,7 +550,10 @@ def response(
                     activity = "answer_progress"
                     activity_description = _written(language, written.get("words"))
                     await queue.put(
-                        {"atlas": {"phase": "answer_progress"}, "event": status_event()}
+                        {
+                            "atlas": {"phase": "answer_progress"},
+                            "event": status_event(),
+                        }
                     )
                 return
             announced = event.get("work_step")
