@@ -101,10 +101,13 @@ the reply being written now. Text the person gives to work on (to rephrase, \
 translate, summarise, correct or extract from) is material, not text the reply \
 must contain; the instruction itself is not content of the reply.
 
-Input JSON: "message" (the person's last message) and "constraints" (id, \
-statement, the person's words).
-Return JSON {"confirmed": ["<id>", ...]} listing only the ids the person \
-really asked for."""
+Input JSON: "message" (the person's last message) and "constraints" (the typed \
+constraint, including its kind and exact text, with id, statement and the \
+person's words). Confirm an id only when the person asked for that exact \
+constraint, with the same polarity: required text is "contains", \
+"starts_with" or "ends_with"; forbidden text is "excludes". If the typed \
+constraint, its polarity or its exact text is doubtful, omit it.
+Return JSON {"confirmed": ["<id>", ...]}."""
 
 REPAIR_SYSTEM = """You correct a reply so that it meets the person's \
 constraints listed under "failed", each with what a checker found.
@@ -232,12 +235,30 @@ def parse_verdicts(
 
 
 def confirm_messages(message: str, items: Sequence[Constraint]) -> list[dict[str, Any]]:
+    def typed(item: Constraint) -> dict[str, Any]:
+        value: dict[str, Any] = {
+            "id": item.id,
+            "kind": item.kind,
+            "scope": item.scope,
+            "statement": item.label(),
+            "person": item.quote,
+        }
+        if item.text:
+            value["text"] = item.text
+        if item.items:
+            value["items"] = list(item.items)
+        if item.count is not None:
+            value["count"] = item.count
+            value["relation"] = item.relation
+        if item.style:
+            value["style"] = item.style
+        if item.condition:
+            value["condition"] = item.condition
+        return value
+
     data = {
         "message": message[:MESSAGE_CHARACTERS],
-        "constraints": [
-            {"id": item.id, "statement": item.label(), "person": item.quote}
-            for item in items
-        ],
+        "constraints": [typed(item) for item in items],
     }
     return [
         {"role": "system", "content": CONFIRM_SYSTEM},

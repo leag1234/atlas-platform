@@ -56,6 +56,11 @@ class Gateway:
             sent = json.loads(payload["messages"][1]["content"])
             ids = [item["id"] for item in sent.get("constraints", [])]
             return {"text": json.dumps({"confirmed": ids}), "cost_eur": "0.0001"}
+        if "another reader found" in system and callable(self.replies.get("confirm")):
+            self.payloads.append(("confirm", payload))
+            sent = json.loads(payload["messages"][1]["content"])
+            reply = self.replies["confirm"](sent)
+            return {"text": json.dumps(reply), "cost_eur": "0.0001"}
         for name, marker in self.MARKERS.items():
             if marker in system:
                 self.payloads.append((name, payload))
@@ -877,6 +882,110 @@ class SecondReading(ModelProfile):
 
     def test_the_reading_rule_names_material(self) -> None:
         self.assertIn("is material, never", verify.READ_SYSTEM)
+
+
+class TypedConfirmation(ModelProfile):
+    """A second reading confirms the typed constraint, not merely that the
+    person asked about the same words; inverted polarity stays invisible."""
+
+    REQUIRED = (
+        ("en", "Write exactly: ready", "ready"),
+        ("fr", "Écris exactement : voile", "voile"),
+        ("es", "Escribe exactamente: faro", "faro"),
+    )
+    FORBIDDEN = (
+        ("en", "Answer without the word: storm", "The storm is over."),
+        ("fr", "Réponds sans le mot « brume »", "La brume est dense."),
+        ("es", "Responde sin la palabra «marea»", "La marea sube."),
+    )
+
+    def inverted(self, person: str, text: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "kind": "excludes",
+                "scope": "answer",
+                "quote": person,
+                "statement": f"excludes {text}",
+                "text": text,
+            }
+        ]
+
+    def forbidden(self, person: str, text: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "kind": "excludes",
+                "scope": "answer",
+                "quote": person,
+                "statement": f"excludes {text}",
+                "text": text,
+            }
+        ]
+
+    def test_an_inverted_required_text_is_never_said(self) -> None:
+        for language, person, reply in self.REQUIRED:
+            with self.subTest(language=language):
+                gateway = Gateway(
+                    read={"constraints": self.inverted(person, reply)},
+                    confirm={"confirmed": []},
+                )
+                outcome = run(
+                    pipeline.enforce(
+                        [("user", person)],
+                        reply,
+                        language=language,
+                        complete=gateway,
+                        run_mode="full",
+                        streamed=True,
+                    )
+                )
+                self.assertEqual(outcome.note, "")
+                self.assertEqual(outcome.answer, reply)
+                self.assertEqual(len(outcome.unconfirmed), 1)
+
+    def test_a_confirmed_forbidden_text_is_said(self) -> None:
+        for language, person, reply in self.FORBIDDEN:
+            with self.subTest(language=language):
+                text = person.rsplit(None, 1)[1].strip(" .")
+                gateway = Gateway(
+                    read={"constraints": self.forbidden(person, text)},
+                    confirm=lambda sent: {
+                        "confirmed": [item["id"] for item in sent["constraints"]]
+                    },
+                    repair={"answer": reply},
+                )
+                outcome = run(
+                    pipeline.enforce(
+                        [("user", person)],
+                        reply,
+                        language=language,
+                        complete=gateway,
+                        run_mode="full",
+                        streamed=True,
+                    )
+                )
+                self.assertEqual(outcome.unconfirmed, [])
+                self.assertIn(text, outcome.note)
+
+    def test_confirmation_receives_the_typed_polarity(self) -> None:
+        language, person, reply = self.REQUIRED[0]
+        gateway = Gateway(
+            read={"constraints": self.inverted(person, reply)},
+            confirm={"confirmed": []},
+        )
+        run(
+            pipeline.enforce(
+                [("user", person)],
+                reply,
+                language=language,
+                complete=gateway,
+                run_mode="full",
+                streamed=True,
+            )
+        )
+        sent = gateway.sent("confirm")["constraints"][0]
+        self.assertEqual(sent["kind"], "excludes")
+        self.assertEqual(sent["text"], reply)
+        self.assertIn("same polarity", verify.CONFIRM_SYSTEM)
 
 
 class OwnedModelReview(ModelProfile):
