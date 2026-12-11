@@ -16,6 +16,7 @@ from unittest.mock import patch
 from urllib.request import Request, urlopen
 
 from packages.ports import atlas_ports
+from journey_report import journey_report
 import stream_transport
 from serverless_support import environment
 from provider_recording import capture_stream, capture_tool, replay_stream
@@ -112,7 +113,7 @@ def main() -> None:
 
         return patch.object(Runtime, name, transport)
 
-    report_path = Path("BRAIN/eval/journeys.json")
+    report_path = journey_report()
     report = json.loads(report_path.read_text()) if report_path.exists() else {}
     report["mode"] = "live" if live else "replay"
     report["m22_acquisition"] = "mixed" if resume else report["mode"]

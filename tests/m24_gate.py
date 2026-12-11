@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 from gateway_cpu import CPUModels
 from http_gateway import serve
+from journey_report import journey_report
 from m24_artifacts import validate
 from serverless_support import environment
 from services.orchestrator.chat_api import app
@@ -359,7 +360,7 @@ def main() -> None:
         "J47": "J47_large_attachment",
         "J48": "J48_cpc_search",
     }
-    path = Path("BRAIN/eval/journeys.json")
+    path = journey_report()
     combined = json.loads(path.read_text()) if path.exists() else {}
     previous = json.loads(Path("BRAIN/eval/m23.json").read_text())
     for number in range(39, 42):
