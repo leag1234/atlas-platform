@@ -38,10 +38,16 @@ class GateGroup:
 
 
 GATE_GROUPS = (
+    # m24_gate reads BRAIN/eval/m23.json written by m23_gate, and m25_gate reads
+    # what m24_gate wrote: the three run in one sequence.
     GateGroup(
-        "m23_gate",
+        "m23_m24_m25",
         1000,
-        (Gate("m23_gate", 1000, Path("BRAIN/eval/journeys-m23.json")),),
+        (
+            Gate("m23_gate", 1000, Path("BRAIN/eval/journeys-m23.json")),
+            Gate("m24_gate", 1000, Path("BRAIN/eval/journeys-m24.json")),
+            Gate("m25_gate", 1000, Path("BRAIN/eval/journeys-m24.json")),
+        ),
     ),
     GateGroup(
         "m21_gate",
@@ -62,14 +68,6 @@ GATE_GROUPS = (
         "journey_server",
         5000,
         (Gate("journey_server", 5000, Path("BRAIN/eval/journeys-server.json")),),
-    ),
-    GateGroup(
-        "m24_then_m25",
-        6000,
-        (
-            Gate("m24_gate", 6000, Path("BRAIN/eval/journeys-m24.json")),
-            Gate("m25_gate", 6000, Path("BRAIN/eval/journeys-m24.json")),
-        ),
     ),
 )
 GATES = tuple(gate for group in GATE_GROUPS for gate in group.gates)
