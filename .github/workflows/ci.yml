@@ -82,9 +82,10 @@ jobs:
           - { shard: unitpart, milestones: "", part: "5/6" }
           - { shard: unitpart, milestones: "", part: "6/6" }
           # Every gate that reads the journey report (M17 to M22, M24 to M26) shares one shard,
-          # so the journeys run once per workflow (tests/journey_runner.py reuses them).
-          - { shard: milestones, milestones: "5-6,7-12,13-16,23", part: "" }
-          - { shard: milestones, milestones: "17-22,24-26", part: "" }
+          # so the journeys run once per workflow (tests/journey_runner.py reuses them). M13 to
+          # M16 stay with them: next to M5 (2026-12-11 run) they delayed its end by 12 minutes.
+          - { shard: milestones, milestones: "5-6,7-12", part: "" }
+          - { shard: milestones, milestones: "13-26", part: "" }
     name: tests (${{ matrix.shard }} ${{ matrix.milestones }}${{ matrix.part }})
     steps:
       - uses: actions/checkout@v4
