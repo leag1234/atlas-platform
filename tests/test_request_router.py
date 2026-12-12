@@ -1535,6 +1535,44 @@ class CapabilityStatementTests(unittest.TestCase):
         self.assertNotIn("connectors", text)
         self.assertNotIn("create and deliver real files", text)
 
+    def test_entity_context_lesson_is_present_for_research_tools(self) -> None:
+        from services.orchestrator.request_router import capability_statement
+
+        text = capability_statement(["web_search", "web_fetch"], "standard")
+        self.assertIn("A name can belong to several entities", text)
+        self.assertIn("Results about a namesake are not facts", text)
+
+    def test_entity_context_lesson_can_be_disabled_for_measurement_accounts(
+        self,
+    ) -> None:
+        from services.orchestrator.request_router import capability_statement
+        from services.orchestrator import experiments
+
+        with patch.dict(
+            os.environ, {"ATLAS_EXPERIMENT_ACCOUNTS": "measure@example.invalid"}
+        ):
+            experiments.bind("ATLAS_ENTITY_CONTEXT=off", ("measure@example.invalid",))
+            try:
+                text = capability_statement(["web_search"], "standard")
+            finally:
+                experiments.reset()
+        self.assertIn("read a web page", text)
+        self.assertNotIn("A name can belong to several entities", text)
+
+    def test_entity_context_header_is_ignored_for_normal_accounts(self) -> None:
+        from services.orchestrator.request_router import capability_statement
+        from services.orchestrator import experiments
+
+        with patch.dict(
+            os.environ, {"ATLAS_EXPERIMENT_ACCOUNTS": "measure@example.invalid"}
+        ):
+            experiments.bind("ATLAS_ENTITY_CONTEXT=off", ("person@example.invalid",))
+            try:
+                text = capability_statement(["web_search"], "standard")
+            finally:
+                experiments.reset()
+        self.assertIn("A name can belong to several entities", text)
+
 
 class DeadlineTests(unittest.IsolatedAsyncioTestCase):
     async def test_extend_moves_the_current_deadline(self) -> None:
