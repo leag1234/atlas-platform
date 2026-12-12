@@ -29,6 +29,7 @@ services:
     volumes:
       - ./generate_config.py:/app/generate_config.py:ro
       - ./kratos.yml:/app/kratos.yml:ro
+      - ./registration-body.jsonnet:/etc/config/registration-body.jsonnet:ro
       - ./identity.schema.json:/etc/config/identity.schema.json:ro
 
   kratos:
@@ -54,6 +55,7 @@ services:
     volumes:
       - ./generate_config.py:/app/generate_config.py:ro
       - ./kratos.yml:/app/kratos.yml:ro
+      - ./registration-body.jsonnet:/etc/config/registration-body.jsonnet:ro
       - ./identity.schema.json:/etc/config/identity.schema.json:ro
 
   signup_hook:

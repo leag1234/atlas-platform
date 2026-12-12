@@ -15,14 +15,17 @@ selfservice:
     registration:
       enabled: ${ATLAS_SIGNUP_REGISTRATION_ENABLED}
       ui_url: ${ATLAS_PUBLIC_BASE_URL}/account/pages/sign-up
-      before:
-        hooks:
-          - hook: web_hook
-            config:
-              url: http://signup_hook:8080/registration
-              method: POST
-              response:
-                parse: true
+      enable_legacy_one_step: true
+      after:
+        password:
+          hooks:
+            - hook: web_hook
+              config:
+                url: http://signup_hook:8080/registration
+                method: POST
+                body: file:///etc/config/registration-body.jsonnet
+                response:
+                  parse: true
     login:
       ui_url: ${ATLAS_PUBLIC_BASE_URL}/account/pages/sign-in
     verification:
@@ -37,12 +40,13 @@ selfservice:
       ui_url: ${ATLAS_PUBLIC_BASE_URL}/account/pages/settings
     error:
       ui_url: ${ATLAS_PUBLIC_BASE_URL}/account/pages/error
-
-methods:
-  password:
-    enabled: true
-  code:
-    enabled: true
+  methods:
+    password:
+      enabled: true
+    code:
+      enabled: true
+      passwordless_enabled: false
+      mfa_enabled: false
 
 session:
   lifespan: 336h

@@ -23,7 +23,7 @@ The compose example uses PostgreSQL 16 and runs migrations before Kratos. Every 
 - `invite` requires an invitation code in the registration `transient_payload`.
 - `open` requires only the ALTCHA proof-of-work solution.
 
-The signup hook serves `GET /challenge` and `POST /registration`. Kratos calls the latter as a registration `before` webhook with `response.parse: true`, so a `409` response with a `messages` array interrupts registration before the identity is stored.
+The signup hook serves `GET /challenge` and `POST /registration`. Kratos calls the latter from the password registration flow's `after.password` hook with `response.parse: true`. In Kratos v1.3.1 this runs before the identity is stored and can interrupt registration. The Jsonnet body sends only the flow's `transient_payload`, which contains the ALTCHA solution and, in invite mode, the invitation code.
 
 Invitation codes are stored as one SHA-256 hash per line in `invitation-hashes.txt`. A valid hash is removed from that file and appended to `used-invitation-hashes.txt` under a file lock, so each code can be consumed once even when concurrent registrations race. ALTCHA challenges are also consumed once under a file lock.
 
@@ -52,6 +52,25 @@ cd infra/kratos
 docker compose -f compose.example.yml up -d --build
 docker compose -f compose.example.yml down
 ```
+
+Validate the generated configuration with the pinned Kratos image:
+
+```sh
+docker run --rm --network host \
+  -e ATLAS_PUBLIC_BASE_URL=https://atlas.example \
+  -e ATLAS_SIGNUP=open \
+  -e KRATOS_DSN=postgres://kratos:example@127.0.0.1:5432/kratos \
+  -e KRATOS_SMTP_URL=smtp://127.0.0.1:1025/?disable_starttls=true \
+  -e KRATOS_SMTP_FROM_ADDRESS=accounts@atlas.example \
+  -e KRATOS_SECRET=example-secret \
+  -v "$PWD/generate_config.py:/app/generate_config.py:ro" \
+  -v "$PWD/kratos.yml:/app/kratos.yml:ro" \
+  -v "$PWD/registration-body.jsonnet:/etc/config/registration-body.jsonnet:ro" \
+  -v "$PWD/identity.schema.json:/etc/config/identity.schema.json:ro" \
+  oryd/kratos:v1.3.1 sh -c "python /app/generate_config.py /app/kratos.yml /tmp/kratos.yml && kratos serve -c /tmp/kratos.yml --config-validate-only"
+```
+
+Kratos v1.3.1 validates the full configuration while starting `kratos serve`. The command above uses `--config-validate-only`, which exits after validation without starting a daemon.
 
 For a test-only mail catcher, keep the commented `mailpit` service enabled and set `KRATOS_SMTP_URL=smtp://mailpit:1025/?disable_starttls=true`. Remove Mailpit and use a real SMTP server for production.
 

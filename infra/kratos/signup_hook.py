@@ -92,15 +92,15 @@ def verify_solution(settings: Settings, solution: Any, now: int | None = None) -
         return False
     if expires_at < now:
         return False
-    if not consume_challenge(settings, solution):
-        return False
     expected_challenge = hashlib.sha256((salt + str(number)).encode()).hexdigest()
     expected_signature = hmac.new(
         settings.hmac_key, expected_challenge.encode(), hashlib.sha256
     ).hexdigest()
     if not hmac.compare_digest(signature, expected_signature):
         return False
-    return hmac.compare_digest(challenge, expected_challenge)
+    if not hmac.compare_digest(challenge, expected_challenge):
+        return False
+    return consume_challenge(settings, solution)
 
 
 def consume_challenge(settings: Settings, solution: dict[str, Any]) -> bool:
@@ -195,14 +195,9 @@ class SignupHookHandler(BaseHTTPRequestHandler):
         if not verify_solution(self.settings, transient_payload.get("altcha")):
             self.send_json(
                 409,
-                {
-                    "messages": [
-                        {
-                            "id": 4000001,
-                            "text": "The anti-bot check could not be verified.",
-                        }
-                    ]
-                },
+                interrupt_response(
+                    4000001, "The anti-bot check could not be verified."
+                ),
             )
             return
         if self.settings.signup_mode == "invite" and not consume_invitation(
@@ -210,14 +205,7 @@ class SignupHookHandler(BaseHTTPRequestHandler):
         ):
             self.send_json(
                 409,
-                {
-                    "messages": [
-                        {
-                            "id": 4000002,
-                            "text": "This invitation code is not available.",
-                        }
-                    ]
-                },
+                interrupt_response(4000002, "This invitation code is not available."),
             )
             return
         self.send_json(200, {})
@@ -252,6 +240,23 @@ def main() -> None:
         pass
     finally:
         server.server_close()
+
+
+def interrupt_response(message_id: int, text: str) -> dict[str, Any]:
+    return {
+        "messages": [
+            {
+                "instance_ptr": "",
+                "messages": [
+                    {
+                        "id": message_id,
+                        "text": text,
+                        "type": "error",
+                    }
+                ],
+            }
+        ]
+    }
 
 
 if __name__ == "__main__":
