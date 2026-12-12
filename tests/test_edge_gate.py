@@ -5,6 +5,10 @@ Basic credentials on the page's own fetch calls)."""
 from __future__ import annotations
 
 import base64
+import contextlib
+import hashlib
+import io
+import json
 import importlib.util
 import tempfile
 import threading
@@ -12,7 +16,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +40,34 @@ class Table:
 
     def check_password(self, member: str, password: str) -> bool:
         return self.members.get(member) == password
+
+
+class KratosHandler(BaseHTTPRequestHandler):
+    server: KratosServer
+
+    def do_GET(self) -> None:  # noqa: N802 (http.server API)
+        self.server.requests.append(
+            dict(path=self.path, cookie=self.headers.get("Cookie", ""))
+        )
+        if self.server.delay:
+            time.sleep(self.server.delay)
+        body = json.dumps(self.server.response).encode()
+        self.send_response(self.server.status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        with contextlib.suppress(BrokenPipeError):
+            self.wfile.write(body)
+
+    def log_message(self, *args: object) -> None:
+        return
+
+
+class KratosServer(ThreadingHTTPServer):
+    response: dict[str, Any]
+    status: int
+    delay: float
+    requests: list[dict[str, str]]
 
 
 class GateTests(unittest.TestCase):
@@ -67,6 +99,33 @@ class GateTests(unittest.TestCase):
     @staticmethod
     def basic(member: str, password: str) -> str:
         return "Basic " + base64.b64encode(f"{member}:{password}".encode()).decode()
+
+    def start_kratos(
+        self, response: dict[str, Any], status: int = 200
+    ) -> tuple[Any, str]:
+        server = KratosServer(("127.0.0.1", 0), KratosHandler)
+        server.response = response
+        server.status = status
+        server.delay = 0.0
+        server.requests = []
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+    @staticmethod
+    def kratos_response(
+        active: bool, verified: bool, identity_id: str
+    ) -> dict[str, Any]:
+        return {
+            "active": active,
+            "identity": {
+                "id": identity_id,
+                "verifiable_addresses": [
+                    {"address": "fictional-member@example.test", "verified": verified}
+                ],
+            },
+        }
 
     def test_basic_credentials_issue_a_cookie_that_then_suffices(self) -> None:
         status, headers = self.ask(Authorization=self.basic("ada", "first-pass"))
@@ -113,6 +172,97 @@ class GateTests(unittest.TestCase):
     def test_the_api_key_path_lets_bearer_requests_through_only_there(self) -> None:
         self.assertEqual(self.ask("/api-key", Authorization="Bearer sk-x")[0], 200)
         self.assertEqual(self.ask("/check", Authorization="Bearer sk-x")[0], 401)
+
+    def test_an_active_verified_kratos_session_is_accepted_and_cached(self) -> None:
+        identity_id = "fictional-identity-7f3a"
+        expected = "k-" + hashlib.sha256(identity_id.encode()).hexdigest()[:16]
+        kratos, base = self.start_kratos(self.kratos_response(True, True, identity_id))
+        self.gate.kratos_url = base
+        logs = io.StringIO()
+        with contextlib.redirect_stderr(logs):
+            status, headers = self.ask(
+                Cookie="ory_kratos_session=fictional-session-value"
+            )
+            status, headers = self.ask(
+                Cookie="ory_kratos_session=fictional-session-value"
+            )
+        self.assertEqual((status, headers["X-Atlas-Gate-User"]), (200, expected))
+        self.assertIsNone(headers["X-Atlas-Gate-Cookie"])
+        self.assertEqual(len(kratos.requests), 1)
+        self.assertEqual(kratos.requests[0]["path"], "/sessions/whoami")
+        self.assertEqual(
+            kratos.requests[0]["cookie"], "ory_kratos_session=fictional-session-value"
+        )
+        self.assertNotIn("fictional-session-value", logs.getvalue())
+        self.assertNotIn("fictional-member@example.test", logs.getvalue())
+
+    def test_an_unverified_or_inactive_kratos_session_is_refused(self) -> None:
+        for response in (
+            self.kratos_response(True, False, "fictional-identity-unverified"),
+            self.kratos_response(False, True, "fictional-identity-inactive"),
+        ):
+            with self.subTest(active=response["active"]):
+                _, base = self.start_kratos(response)
+                self.gate.kratos_url = base
+                status, headers = self.ask(
+                    Cookie="ory_kratos_session=fictional-session-value"
+                )
+                self.assertEqual(status, 401)
+                self.assertEqual(headers["WWW-Authenticate"], 'Basic realm="Atlas"')
+
+    def test_kratos_failures_are_cached_for_at_most_one_second(self) -> None:
+        kratos, base = self.start_kratos(
+            self.kratos_response(True, False, "fictional-identity-late")
+        )
+        self.gate.kratos_url = base
+        self.assertEqual(
+            self.ask(Cookie="ory_kratos_session=fictional-session-value")[0], 401
+        )
+        self.assertEqual(
+            self.ask(Cookie="ory_kratos_session=fictional-session-value")[0], 401
+        )
+        self.assertEqual(len(kratos.requests), 1)
+        kratos.response = self.kratos_response(True, True, "fictional-identity-late")
+        key = hashlib.sha256(b"fictional-session-value").hexdigest()
+        self.gate.kratos_verified[key] = (None, time.monotonic() - 1.01)
+        status, headers = self.ask(Cookie="ory_kratos_session=fictional-session-value")
+        expected = "k-" + hashlib.sha256(b"fictional-identity-late").hexdigest()[:16]
+        self.assertEqual((status, headers["X-Atlas-Gate-User"]), (200, expected))
+        self.assertEqual(len(kratos.requests), 2)
+
+    def test_a_kratos_outage_does_not_lock_out_basic_members(self) -> None:
+        original_timeout = edge_gate.KRATOS_TIMEOUT
+        edge_gate.KRATOS_TIMEOUT = 0.05
+        self.addCleanup(setattr, edge_gate, "KRATOS_TIMEOUT", original_timeout)
+        kratos, base = self.start_kratos({})
+        kratos.delay = 0.2
+        self.gate.kratos_url = base
+        status, headers = self.ask(
+            Cookie="ory_kratos_session=fictional-session-value",
+            Authorization=self.basic("ada", "first-pass"),
+        )
+        self.assertEqual((status, headers["X-Atlas-Gate-User"]), (200, "ada"))
+        self.assertIn("atlas_gate=", headers["X-Atlas-Gate-Cookie"])
+
+    def test_without_the_setting_kratos_cookies_do_not_change_the_gate(self) -> None:
+        status, headers = self.ask(
+            Cookie="ory_kratos_session=fictional-session-value",
+            Authorization=self.basic("ada", "first-pass"),
+        )
+        self.assertEqual((status, headers["X-Atlas-Gate-User"]), (200, "ada"))
+        status, headers = self.ask(Cookie="ory_kratos_session=fictional-session-value")
+        self.assertEqual(status, 401)
+
+    def test_the_atlas_cookie_takes_precedence_over_kratos(self) -> None:
+        _, base = self.start_kratos(
+            self.kratos_response(True, True, "fictional-identity-other")
+        )
+        self.gate.kratos_url = base
+        atlas_cookie = self.gate.sign("ada", int(time.time()) + 60)
+        status, headers = self.ask(
+            Cookie=f"ory_kratos_session=fictional-session-value; atlas_gate={atlas_cookie}"
+        )
+        self.assertEqual((status, headers["X-Atlas-Gate-User"]), (200, "ada"))
 
 
 if __name__ == "__main__":

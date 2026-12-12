@@ -22,16 +22,24 @@ import argparse
 import base64
 import hashlib
 import hmac
+import json
 import os
 import threading
 import time
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+import urllib.error
+import urllib.request
 
 COOKIE = "atlas_gate"
+KRATOS_COOKIE = "ory_kratos_session"
 LIFETIME = 14 * 24 * 3600
 CACHE_SECONDS = 600
+KRATOS_CACHE_SECONDS = 5
+KRATOS_FAILURE_SECONDS = 1
+KRATOS_CACHE_SIZE = 1024
+KRATOS_TIMEOUT = 2
 
 
 def htpasswd_table(path: str) -> Any:
@@ -48,8 +56,10 @@ class Gate:
         secret_file: str,
         realm: str,
         load: Callable[[str], Any] = htpasswd_table,
+        kratos_url: str | None = None,
     ) -> None:
         self.path, self.realm, self.load = htpasswd, realm, load
+        self.kratos_url = kratos_url.rstrip("/") if kratos_url else None
         with open(secret_file, "rb") as handle:
             self.secret = handle.read().strip()
         if len(self.secret) < 32:
@@ -59,6 +69,8 @@ class Gate:
         self.users: Any = None
         # sha256(Authorization header) -> (member, verified_at): bcrypt once per 10 min.
         self.verified: dict[str, tuple[str, float]] = {}
+        # sha256(session cookie) -> (member, verified_at): whoami once per 5 s.
+        self.kratos_verified: dict[str, tuple[str | None, float]] = {}
 
     def table(self) -> Any:
         mtime = os.stat(self.path).st_mtime
@@ -112,6 +124,74 @@ class Gate:
             self.verified[key] = (member, time.time())
         return member
 
+    def kratos_member(self, cookie_header: str) -> str | None:
+        if not self.kratos_url:
+            return None
+        session = ""
+        for part in cookie_header.split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == KRATOS_COOKIE and value:
+                session = value
+                break
+        if not session:
+            return None
+        key = hashlib.sha256(session.encode()).hexdigest()
+        now = time.monotonic()
+        with self.lock:
+            hit = self.kratos_verified.get(key)
+        if hit:
+            age = now - hit[1]
+            if age < (KRATOS_CACHE_SECONDS if hit[0] else KRATOS_FAILURE_SECONDS):
+                return hit[0]
+        request = urllib.request.Request(
+            self.kratos_url + "/sessions/whoami",
+            headers={"Cookie": f"{KRATOS_COOKIE}={session}"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=KRATOS_TIMEOUT) as reply:
+                if reply.status != 200:
+                    self.cache_kratos_failure(key)
+                    return None
+                payload = json.loads(reply.read().decode())
+        except (OSError, UnicodeDecodeError, ValueError, urllib.error.URLError):
+            self.cache_kratos_failure(key)
+            return None
+        if not isinstance(payload, dict) or payload.get("active") is not True:
+            self.cache_kratos_failure(key)
+            return None
+        identity = payload.get("identity")
+        if not isinstance(identity, dict):
+            self.cache_kratos_failure(key)
+            return None
+        identity_id = identity.get("id")
+        if not isinstance(identity_id, str) or not identity_id:
+            self.cache_kratos_failure(key)
+            return None
+        addresses = identity.get("verifiable_addresses")
+        if not isinstance(addresses, list):
+            self.cache_kratos_failure(key)
+            return None
+        if not any(
+            isinstance(address, dict) and address.get("verified") is True
+            for address in addresses
+        ):
+            self.cache_kratos_failure(key)
+            return None
+        member = "k-" + hashlib.sha256(identity_id.encode()).hexdigest()[:16]
+        with self.lock:
+            if len(self.kratos_verified) >= KRATOS_CACHE_SIZE:
+                oldest = min(self.kratos_verified, key=lambda item: self.kratos_verified[item][1])
+                del self.kratos_verified[oldest]
+            self.kratos_verified[key] = (member, time.monotonic())
+        return member
+
+    def cache_kratos_failure(self, key: str) -> None:
+        with self.lock:
+            if len(self.kratos_verified) >= KRATOS_CACHE_SIZE:
+                oldest = min(self.kratos_verified, key=lambda item: self.kratos_verified[item][1])
+                del self.kratos_verified[oldest]
+            self.kratos_verified[key] = (None, time.monotonic())
+
 
 def handler(gate: Gate) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
@@ -121,6 +201,8 @@ def handler(gate: Gate) -> type[BaseHTTPRequestHandler]:
                 return self.answer(200, "")
             member = gate.cookie_member(self.headers.get("Cookie", ""))
             fresh = None
+            if member is None:
+                member = gate.kratos_member(self.headers.get("Cookie", ""))
             if member is None:
                 member = gate.basic_member(authorization)
                 if member is not None:
@@ -163,8 +245,13 @@ def main() -> None:
     parser.add_argument("--secret-file", required=True)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--realm", default="Atlas")
+    parser.add_argument(
+        "--kratos-url",
+        default=os.environ.get("ATLAS_GATE_KRATOS_URL"),
+        help="optional Kratos public URL, for example http://127.0.0.1:4433",
+    )
     args = parser.parse_args()
-    gate = Gate(args.htpasswd, args.secret_file, args.realm)
+    gate = Gate(args.htpasswd, args.secret_file, args.realm, kratos_url=args.kratos_url)
     gate.table()
     Server(("127.0.0.1", args.port), handler(gate)).serve_forever()
 

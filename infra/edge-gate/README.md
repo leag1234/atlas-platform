@@ -9,6 +9,14 @@ the page makes; the interface's own calls got 401 and a Chrome member never got 
   against the htpasswd file (passlib, bcrypt or apr1, cached 10 minutes); on Basic success it
   returns the cookie for nginx to set. `/api-key` lets `Bearer` requests through (the key edge
   behind nginx checks the key). Never logs a credential or a cookie.
+- Optional Kratos sessions: set `ATLAS_GATE_KRATOS_URL` (or pass `--kratos-url`) to the Kratos
+  public URL reachable from the host, for example `http://127.0.0.1:4433`. The gate accepts an
+  `ory_kratos_session` cookie only after Kratos reports an active session with a verified
+  address, and passes a stable identifier derived from the identity ID in
+  `X-Atlas-Gate-User` (never the address). Positive checks are cached for 5 seconds; failures
+  for at most 1 second. Credential order is `atlas_gate`, Kratos session, then Basic, so a
+  Kratos outage cannot lock out cookie or Basic members. When the setting is unset, behaviour
+  is unchanged.
 - `gate_vhost.py SRC DST PORT PREFIX`: rewrites an Atlas vhost from `auth_basic` to the gate
   (server-level `auth_request`, `auth_request off` where `auth_basic off` was, the API-key
   location on `/_atlas_gate_api`, member headers and role map on `$atlas_gate_user`, never the
