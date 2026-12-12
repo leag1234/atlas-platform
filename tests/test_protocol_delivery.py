@@ -9,9 +9,7 @@ from services.orchestrator.loop import Call, Limits, Query, Reservation, Turn, r
 class FixtureModel:
     def __init__(self, turns: list[Turn]) -> None:
         self.turns = turns
-        self.tools = [
-            {"type": "function", "function": {"name": "web_search"}},
-        ]
+        self.tools: list[dict[str, object]] = []
         self.messages: list[list[dict[str, object]]] = []
 
     def estimate(self, messages: list[dict[str, object]]) -> Reservation:
@@ -35,6 +33,88 @@ class FixtureTools:
 
 
 class ProtocolDeliveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_offered_tool_announcement_gets_one_continuation_that_calls_it(
+        self,
+    ) -> None:
+        model = FixtureModel(
+            [
+                Turn("I will search for an existing issue first."),
+                Turn(
+                    "",
+                    (
+                        Call(
+                            "search",
+                            "web_search",
+                            '{"query":"fictional connector issue"}',
+                        ),
+                    ),
+                ),
+                Turn("The fictional connector has no open issue."),
+            ]
+        )
+        model.tools = [{"type": "function", "function": {"name": "web_search"}}]
+        tools = FixtureTools()
+        result = await run(
+            Query(question="Check the fictional connector.", lang="en"),
+            model,
+            tools,
+            "system",
+            Limits(),
+        )
+        self.assertEqual(result.state, "done")
+        self.assertEqual(result.text, "The fictional connector has no open issue.")
+        self.assertEqual([call.name for call in tools.calls], ["web_search"])
+        self.assertEqual(len(model.messages), 3)
+
+    async def test_announcement_without_offered_tool_gets_one_answer_continuation(
+        self,
+    ) -> None:
+        model = FixtureModel(
+            [
+                Turn("I will check the fictional archive first."),
+                Turn("The fictional archive lists two open routes."),
+            ]
+        )
+        tools = FixtureTools()
+        result = await run(
+            Query(question="Check the fictional archive.", lang="en"),
+            model,
+            tools,
+            "system",
+            Limits(),
+        )
+        self.assertEqual(result.state, "done")
+        self.assertEqual(result.text, "The fictional archive lists two open routes.")
+        self.assertEqual(tools.calls, [])
+        self.assertEqual(len(model.messages), 2)
+
+    async def test_genuine_clarification_is_kept_without_continuation(self) -> None:
+        model = FixtureModel([Turn("Which fictional region should the report cover?")])
+        result = await run(
+            Query(question="Prepare the fictional regional report.", lang="en"),
+            model,
+            FixtureTools(),
+            "system",
+            Limits(),
+        )
+        self.assertEqual(result.state, "done")
+        self.assertEqual(result.text, "Which fictional region should the report cover?")
+        self.assertEqual(len(model.messages), 1)
+
+    async def test_normal_final_answer_needs_no_continuation(self) -> None:
+        model = FixtureModel([Turn("The fictional archive has two open routes.")])
+        model.tools = [{"type": "function", "function": {"name": "web_search"}}]
+        result = await run(
+            Query(question="How many routes are open?", lang="en"),
+            model,
+            FixtureTools(),
+            "system",
+            Limits(),
+        )
+        self.assertEqual(result.state, "done")
+        self.assertEqual(result.text, "The fictional archive has two open routes.")
+        self.assertEqual(len(model.messages), 1)
+
     async def test_raw_offered_tool_call_executes_before_a_real_answer(self) -> None:
         model = FixtureModel(
             [
@@ -42,6 +122,7 @@ class ProtocolDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 Turn("The retrieved result is unavailable."),
             ]
         )
+        model.tools = [{"type": "function", "function": {"name": "web_search"}}]
         tools = FixtureTools()
         result = await run(
             Query(question="Weather?", lang="en"), model, tools, "system", Limits()
