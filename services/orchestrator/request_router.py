@@ -50,6 +50,7 @@ from packages.deferred_intent import creation_deferred
 from packages.model_json import object_content, unique_object
 from packages.work_intent import manages_machine
 from packages.writing_intent import plain_writing
+from services.orchestrator.constraints.model import said
 from services.orchestrator.second_reading import log_outcome, question, read
 
 if TYPE_CHECKING:
@@ -286,7 +287,7 @@ origin: when needs_location is true and the last message or an earlier user turn
 states_facts (decide kind, needs_research and the other keys first, exactly as if this key did not exist; it changes none of them): true when the person expects the reply to tell what is true about the real world (a question, an explanation, advice resting on facts, a summary of sources, a report or article on a real subject); false when the person asks for content to be written whose details they supply or that may be invented (a fictional or promotional text, a story, a poem, a message, a template, a slogan), even if it is long.
 provides_text (decide it after the other keys; it changes none of them): is there, in the last message, a text that someone already wrote and that the reply must work on, such as an email, an article, notes or a document pasted in to be summarised, translated, corrected, counted or answered? true only then, for instance a request to summarise, translate, correct, shorten or count followed by the text itself. A request to write something new is false even when it lists the exact sentences, names, numbers, references and rules the new text must contain.
 wants_document (decide it last; it changes none of the other keys): true when the person wants a complete document to keep and use as such, written now or revised from one made earlier in this conversation: a brief, report, analysis, study, review, plan, specification, guide, documentation or meeting notes; also a request to add to, extend or correct such a document. false for an answer to a question, advice, an explanation, a comparison, small talk, and for a text to send or post (message, email, letter, post, reply), whatever its length.
-requested_parts: the distinct parts the LAST message asks the reply to contain, in order, each as a short exact substring of that message. Include a part only when the message asks for two or more distinct parts; use [] for one part. Omit a part the same message later withdraws or replaces.
+requested_parts: the distinct parts the LAST message asks the reply to contain, in order, each as a short exact substring of that message. Include every part whenever the message asks for two or more distinct parts, in every language and whatever connective wording separates them (for example a definition, a list, and a sentence about another point). Use [] for one part. Omit a part the same message later withdraws or replaces.
 
 Rules:
 - The ORDER decides. Proposals, plans, options or variants asked for BEFORE anything is made are "answer"; a deliverable asked for NOW keeps its kind when the message also asks for proposals, options, variants or questions AFTER it ("build it, then suggest two variants", "make the deck, and afterwards tell me what you would improve").
@@ -463,7 +464,7 @@ def messages(
     ]
 
 
-def parse(text: object) -> Decision:
+def parse(text: object, message: str = "") -> Decision:
     """Strict on the fields, tolerant of fences or prose around one JSON object."""
     if not isinstance(text, str) or not text.strip():
         raise ValueError("router_empty_output")
@@ -486,15 +487,16 @@ def parse(text: object) -> Decision:
     routed = Decision.model_validate(value)
     if routed.kind not in ("file", "drawing") and routed.file_format is not None:
         routed = routed.model_copy(update={"file_format": None})
-    routed = routed.model_copy(
-        update={
-            "requested_parts": tuple(
-                part
-                for part in routed.requested_parts
-                if isinstance(part, str) and part.strip() and part in text
-            )
-        }
-    )
+    if message.strip():
+        routed = routed.model_copy(
+            update={
+                "requested_parts": tuple(
+                    part
+                    for part in routed.requested_parts
+                    if isinstance(part, str) and part.strip() and said(part, (message,))
+                )
+            }
+        )
     return routed
 
 
@@ -679,7 +681,7 @@ async def _attempt(
             cost = Decimal(0)
         if result.get("calls"):
             raise ValueError("router_tool_call")
-        return parse(result.get("text")), cost, ""
+        return parse(result.get("text"), text), cost, ""
     except TimeoutError:
         return None, cost, "timeout"
     except ValidationError:
@@ -1151,7 +1153,7 @@ def _log(
     """
     log.warning(
         "request_router kind=%s source=%s rule=%s format=%s follow_up=%s "
-        "research=%s location=%s states_facts=%s provides_text=%s "
+        "research=%s location=%s states_facts=%s provides_text=%s parts=%d "
         "ms=%.0f cost_eur=%s "
         "fallback=%s privacy=%s "
         "attempts=%d second_reading=%s",
@@ -1169,6 +1171,7 @@ def _log(
         ),
         str(routed.states_facts).lower() if routed else "none",
         str(routed.provides_text).lower() if routed else "none",
+        len(routed.requested_parts) if routed else 0,
         milliseconds,
         cost,
         reason or "none",
