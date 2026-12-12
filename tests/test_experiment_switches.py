@@ -91,6 +91,7 @@ class ExperimentSwitchTests(unittest.TestCase):
             ("ATLAS_ANSWER_CONSTRAINTS", "full", "full"),
             ("ATLAS_CONSTRAINTS_BEFORE", "on", "on"),
             ("ATLAS_SOURCE_FAITHFULNESS", "log", "log"),
+            ("ATLAS_ENTITY_CONTEXT", "on", "on"),
         )
         for name, env_value, expected in cases:
             with self.subTest(name=name):
@@ -107,6 +108,7 @@ class ExperimentSwitchTests(unittest.TestCase):
             ("ATLAS_ANSWER_CONSTRAINTS", "full", "off"),
             ("ATLAS_CONSTRAINTS_BEFORE", "on", "off"),
             ("ATLAS_SOURCE_FAITHFULNESS", "on", "off"),
+            ("ATLAS_ENTITY_CONTEXT", "on", "off"),
         )
         for name, env_value, off_value in cases:
             with self.subTest(name=name):
@@ -141,6 +143,7 @@ class ExperimentSwitchTests(unittest.TestCase):
             ("ATLAS_ANSWER_CONSTRAINTS", "off", "off"),
             ("ATLAS_CONSTRAINTS_BEFORE", "off", "off"),
             ("ATLAS_SOURCE_FAITHFULNESS", "off", "off"),
+            ("ATLAS_ENTITY_CONTEXT", "off", "off"),
         )
         for name, env_value, off_value in cases:
             with self.subTest(name=name):

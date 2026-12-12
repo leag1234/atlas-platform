@@ -50,6 +50,7 @@ from packages.deferred_intent import creation_deferred
 from packages.model_json import object_content, unique_object
 from packages.work_intent import manages_machine
 from packages.writing_intent import plain_writing
+from services.orchestrator import experiments
 from services.orchestrator.constraints.model import said
 from services.orchestrator.second_reading import log_outcome, question, read
 
@@ -1242,6 +1243,16 @@ def capability_statement(
                 "This conversation can search the web and read a web page the "
                 "person gives."
             )
+            if experiments.layer_switch("ATLAS_ENTITY_CONTEXT", "on", "off") == "on":
+                parts.append(
+                    "A name can belong to several entities. Use the identifying "
+                    "context the conversation already gives—field, organisation, "
+                    "place, or period—in search queries. Before using a result as "
+                    "a fact about the subject, check that it describes the same "
+                    "entity as the conversation. Results about a namesake are not "
+                    "facts about the subject: search again with that context or "
+                    "say what could not be confirmed."
+                )
         if "mcp_call" in offered or any(name.startswith("mcp_") for name in offered):
             parts.append("This conversation can use the connectors offered to it.")
     if "publish_document" in offered or "terminal_command" in offered:

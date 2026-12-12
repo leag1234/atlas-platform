@@ -63,6 +63,7 @@ def _parse(header: str) -> tuple[dict[str, str], int]:
             "ATLAS_ANSWER_CONSTRAINTS",
             "ATLAS_CONSTRAINTS_BEFORE",
             "ATLAS_SOURCE_FAITHFULNESS",
+            "ATLAS_ENTITY_CONTEXT",
         }:
             parsed[name] = value
         elif name:
