@@ -1,0 +1,67 @@
+serve:
+  public:
+    base_url: ${ATLAS_PUBLIC_BASE_URL}/account/api
+    host: 0.0.0.0
+    port: 4433
+  admin:
+    host: 127.0.0.1
+    port: 4434
+
+dsn: ${KRATOS_DSN}
+
+selfservice:
+  default_browser_return_url: ${ATLAS_PUBLIC_BASE_URL}/account/
+  flows:
+    registration:
+      enabled: ${ATLAS_SIGNUP_REGISTRATION_ENABLED}
+      ui_url: ${ATLAS_PUBLIC_BASE_URL}/account/pages/sign-up
+      enable_legacy_one_step: true
+      after:
+        password:
+          hooks:
+            - hook: web_hook
+              config:
+                url: http://signup_hook:8080/registration
+                method: POST
+                body: file:///etc/config/registration-body.jsonnet
+                response:
+                  parse: true
+    login:
+      ui_url: ${ATLAS_PUBLIC_BASE_URL}/account/pages/sign-in
+    verification:
+      enabled: true
+      ui_url: ${ATLAS_PUBLIC_BASE_URL}/account/pages/verification
+      use: code
+    recovery:
+      enabled: true
+      ui_url: ${ATLAS_PUBLIC_BASE_URL}/account/pages/recovery
+      use: code
+    settings:
+      ui_url: ${ATLAS_PUBLIC_BASE_URL}/account/pages/settings
+    error:
+      ui_url: ${ATLAS_PUBLIC_BASE_URL}/account/pages/error
+  methods:
+    password:
+      enabled: true
+    code:
+      enabled: true
+      passwordless_enabled: false
+      mfa_enabled: false
+
+session:
+  lifespan: 336h
+
+courier:
+  smtp:
+    connection_uri: ${KRATOS_SMTP_URL}
+    from_address: ${KRATOS_SMTP_FROM_ADDRESS}
+
+identity:
+  default_schema_id: account
+  schemas:
+    - id: account
+      url: file:///etc/config/identity.schema.json
+
+secrets:
+  default:
+    - ${KRATOS_SECRET}

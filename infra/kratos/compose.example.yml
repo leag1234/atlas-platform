@@ -1,0 +1,95 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: kratos
+      POSTGRES_USER: kratos
+      POSTGRES_PASSWORD: ${KRATOS_POSTGRES_PASSWORD:?set KRATOS_POSTGRES_PASSWORD}
+    volumes:
+      - kratos-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kratos"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  kratos-migrate:
+    image: oryd/kratos:v1.3.1
+    command: sh -c "python /app/generate_config.py /app/kratos.yml /tmp/kratos.yml && kratos migrate -c /tmp/kratos.yml"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ATLAS_PUBLIC_BASE_URL: ${ATLAS_PUBLIC_BASE_URL:?set ATLAS_PUBLIC_BASE_URL}
+      ATLAS_SIGNUP: ${ATLAS_SIGNUP:?set ATLAS_SIGNUP}
+      KRATOS_DSN: postgres://kratos:${KRATOS_POSTGRES_PASSWORD}@postgres:5432/kratos?sslmode=disable
+      KRATOS_SMTP_URL: ${KRATOS_SMTP_URL:?set KRATOS_SMTP_URL}
+      KRATOS_SMTP_FROM_ADDRESS: ${KRATOS_SMTP_FROM_ADDRESS:?set KRATOS_SMTP_FROM_ADDRESS}
+      KRATOS_SECRET: ${KRATOS_SECRET:?set KRATOS_SECRET}
+    volumes:
+      - ./generate_config.py:/app/generate_config.py:ro
+      - ./kratos.yml:/app/kratos.yml:ro
+      - ./registration-body.jsonnet:/etc/config/registration-body.jsonnet:ro
+      - ./identity.schema.json:/etc/config/identity.schema.json:ro
+
+  kratos:
+    image: oryd/kratos:v1.3.1
+    command: sh -c "python /app/generate_config.py /app/kratos.yml /tmp/kratos.yml && kratos serve -c /tmp/kratos.yml --watch-courier"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kratos-migrate:
+        condition: service_completed_successfully
+      signup_hook:
+        condition: service_healthy
+    environment:
+      ATLAS_PUBLIC_BASE_URL: ${ATLAS_PUBLIC_BASE_URL:?set ATLAS_PUBLIC_BASE_URL}
+      ATLAS_SIGNUP: ${ATLAS_SIGNUP:?set ATLAS_SIGNUP}
+      KRATOS_DSN: postgres://kratos:${KRATOS_POSTGRES_PASSWORD}@postgres:5432/kratos?sslmode=disable
+      KRATOS_SMTP_URL: ${KRATOS_SMTP_URL:?set KRATOS_SMTP_URL}
+      KRATOS_SMTP_FROM_ADDRESS: ${KRATOS_SMTP_FROM_ADDRESS:?set KRATOS_SMTP_FROM_ADDRESS}
+      KRATOS_SECRET: ${KRATOS_SECRET:?set KRATOS_SECRET}
+    ports:
+      - "127.0.0.1:4433:4433"
+      - "127.0.0.1:4434:4434"
+    volumes:
+      - ./generate_config.py:/app/generate_config.py:ro
+      - ./kratos.yml:/app/kratos.yml:ro
+      - ./registration-body.jsonnet:/etc/config/registration-body.jsonnet:ro
+      - ./identity.schema.json:/etc/config/identity.schema.json:ro
+
+  signup_hook:
+    build:
+      context: .
+      dockerfile: Dockerfile.signup-hook
+    command: ["python", "/app/signup_hook.py", "--host", "0.0.0.0", "--port", "8080"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ATLAS_SIGNUP: ${ATLAS_SIGNUP:?set ATLAS_SIGNUP}
+      ATLAS_ALTCHA_HMAC_KEY: ${ATLAS_ALTCHA_HMAC_KEY:?set ATLAS_ALTCHA_HMAC_KEY}
+      ATLAS_ALTCHA_CHALLENGE_STORE: /data/altcha-challenges.json
+      ATLAS_INVITATION_HASHES: /data/invitation-hashes.txt
+      ATLAS_USED_INVITATION_HASHES: /data/used-invitation-hashes.txt
+    volumes:
+      - signup-hook-data:/data
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/challenge')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Test-only SMTP catcher. Remove this service and point KRATOS_SMTP_URL
+  # at your real SMTP server before production use.
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "127.0.0.1:8025:8025"
+      - "127.0.0.1:1025:1025"
+
+volumes:
+  kratos-postgres:
+  signup-hook-data:
