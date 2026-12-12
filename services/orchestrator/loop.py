@@ -790,12 +790,22 @@ async def run(
                     if protocol_recovered or not retry_protocol:
                         raise Stop("protocol_completion_limit")
                     protocol_recovered = True
-                    messages.append(
-                        {
-                            "role": "user",
-                            "content": "Return only the bounded final answer. Do not include internal request scope, tool history, or tool-call JSON.",
-                        }
-                    )
+                    if protocol_material(complete_text) or final_only:
+                        continuation_request = "Return only the bounded final answer. Do not include internal request scope, tool history, or tool-call JSON."
+                    else:
+                        # An announcement ("I will search ...") is not a result: the
+                        # one continuation either does it with an offered tool or
+                        # answers; the model decides, keeping a clarification only
+                        # when an essential fact is missing.
+                        messages.append({"role": "assistant", "content": turn.text})
+                        continuation_request = (
+                            "The last response announced an action without a result. "
+                            "Do it now with an offered tool if one is needed, otherwise "
+                            "return the final answer. If an essential fact is missing, "
+                            "ask only for it. Do not include internal request scope, "
+                            "tool history, or tool-call JSON."
+                        )
+                    messages.append({"role": "user", "content": continuation_request})
                     continue
                 else:
                     from services.orchestrator.citation_cleanup import cleanup, hollow
