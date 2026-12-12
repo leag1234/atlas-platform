@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en" data-page="settings">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-i18n="settings.title">Account settings</title>
+  <link rel="stylesheet" href="/account/assets/account.css">
+  <script src="/account/js/translations.js" defer></script>
+  <script src="/account/js/account.js" defer></script>
+</head>
+<body>
+  <main class="account-shell">
+    <a class="account-brand" href="/">
+      <img src="/account/assets/atlas-symbol.svg" alt="" width="36" height="36">
+      <span data-i18n="app.name">Atlas</span>
+    </a>
+    <section class="account-card">
+      <h1 data-i18n="settings.title">Account settings</h1>
+      <p data-i18n="settings.description">Change your password or delete your account.</p>
+      <div class="account-status" data-account-status hidden tabindex="-1">
+        <ul data-account-status-list></ul>
+      </div>
+      <form class="account-form" data-account-form novalidate>
+        <div class="account-fields" data-account-fields></div>
+        <button class="account-actions" type="submit" data-i18n="action.save" data-label="Save">Save</button>
+      </form>
+      <div class="account-continue" data-account-continue hidden></div>
+      <div class="account-field">
+        <button class="account-actions" type="button" data-account-delete data-i18n="action.delete">Delete account</button>
+        <p class="account-note" data-account-delete-note data-i18n="delete.note">Account deletion is not enabled on this instance yet.</p>
+      </div>
+      <label class="account-language" data-i18n-label="language.label">
+        <span data-i18n="language.label">Language</span>
+        <select data-account-language>
+          <option value="fr">Français</option>
+          <option value="en">English</option>
+          <option value="de">Deutsch</option>
+          <option value="es">Español</option>
+          <option value="it">Italiano</option>
+        </select>
+      </label>
+    </section>
+  </main>
+</body>
+</html>

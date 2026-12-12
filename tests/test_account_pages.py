@@ -1,0 +1,249 @@
+"""Static and browser tests for the self-service account pages."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+import unittest
+from typing import Any
+
+from browser_lifecycle import SharedPlaywright
+
+ROOT = Path(__file__).resolve().parents[1]
+ACCOUNT = ROOT / "infra/account-ui"
+ORIGIN = "http://atlas.test"
+PAGES = ["sign-up", "sign-in", "verification", "recovery", "settings", "error"]
+
+
+class AccountPagesStaticTest(unittest.TestCase):
+    def test_every_page_exists_and_uses_only_local_references(self) -> None:
+        for name in PAGES:
+            page = (ACCOUNT / "pages" / f"{name}.html").read_text()
+            self.assertIn("<!doctype html>", page)
+            self.assertIn('data-page="' + name + '"', page)
+            self.assertNotRegex(page, r"https?://")
+            self.assertIn('href="/account/assets/account.css"', page)
+            self.assertIn('src="/account/assets/atlas-symbol.svg"', page)
+
+    def test_visible_page_strings_exist_in_all_five_languages(self) -> None:
+        script = (ACCOUNT / "js/translations.js").read_text()
+        blocks = dict(re.findall(r"(fr|en|de|es|it): \{(.*?)\n    \}", script, re.S))
+        self.assertEqual(set(blocks), {"fr", "en", "de", "es", "it"})
+        for key in [
+            "signup.title",
+            "signin.title",
+            "verification.title",
+            "recovery.title",
+            "settings.title",
+            "error.title",
+            "action.sign-up",
+            "action.sign-in",
+            "action.verify",
+            "action.recover",
+            "action.save",
+            "action.delete",
+            "delete.note",
+            "status.loading",
+            "status.solving",
+        ]:
+            for language in ["fr", "en", "de", "es", "it"]:
+                self.assertIn(f'"{key}":', blocks[language])
+
+    def test_config_template_documents_both_flags(self) -> None:
+        config = json.loads((ACCOUNT / "config.example.json").read_text())
+        self.assertEqual(
+            config,
+            {
+                "signup_mode": "open",
+                "account_deletion_enabled": False,
+            },
+        )
+
+
+class AccountPagesBrowserTest(unittest.TestCase):
+    browser: Any
+    playwright: Any
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        try:
+            cls.browser, cls.playwright = SharedPlaywright.start()
+        except Exception as error:  # noqa: BLE001
+            raise unittest.SkipTest(f"no browser: {type(error).__name__}")
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        SharedPlaywright.stop()
+
+    def setUp(self) -> None:
+        self.page = self.browser.new_page(locale="fr-FR")
+        self.errors: list[str] = []
+        self.requests: list[dict[str, Any]] = []
+        self.page.on("pageerror", lambda error: self.errors.append(str(error)))
+        self.serve_files()
+
+    def tearDown(self) -> None:
+        self.page.close()
+
+    def serve_files(self) -> None:
+        def serve(route: Any) -> None:
+            path = route.request.url.removeprefix(ORIGIN).split("?")[0]
+            if path == "/account/api/self-service/registration/flows":
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "ui": {
+                                "nodes": [
+                                    {
+                                        "type": "input",
+                                        "attributes": {
+                                            "name": "csrf_token",
+                                            "type": "hidden",
+                                            "value": "csrf-1",
+                                        },
+                                    },
+                                    {
+                                        "type": "input",
+                                        "attributes": {
+                                            "name": "traits.email",
+                                            "type": "email",
+                                            "autocomplete": "email",
+                                        },
+                                        "meta": {"label": "E-mail address"},
+                                    },
+                                    {
+                                        "type": "input",
+                                        "attributes": {
+                                            "name": "password",
+                                            "type": "password",
+                                            "autocomplete": "new-password",
+                                        },
+                                        "meta": {"label": "Password"},
+                                    },
+                                ],
+                                "messages": [],
+                            }
+                        }
+                    ),
+                )
+                return
+            if path == "/account/config.json":
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body='{"signup_mode":"invite","account_deletion_enabled":false}',
+                )
+                return
+            if path == "/account/hook/challenge":
+                self.requests.append({"path": path})
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "algorithm": "SHA-256",
+                            "challenge": "0".ljust(64, "0"),
+                            "maxnumber": 2,
+                            "salt": "test-salt",
+                            "signature": "test-signature",
+                        }
+                    ),
+                )
+                return
+            if path == "/account/api/self-service/registration":
+                self.requests.append(
+                    {
+                        "path": path,
+                        "body": route.request.post_data_json,
+                        "csrf": route.request.headers.get("x-csrf-token"),
+                    }
+                )
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "ui": {"nodes": [], "messages": []},
+                            "continue_with": [
+                                {
+                                    "action": "show_verification_ui",
+                                    "redirect_to": "/account/pages/verification?flow=vf-1",
+                                }
+                            ],
+                        }
+                    ),
+                )
+                return
+            relative = path.removeprefix("/account/")
+            file = ACCOUNT / relative
+            if file.is_file():
+                route.fulfill(
+                    status=200,
+                    content_type="text/html; charset=utf-8"
+                    if file.suffix == ".html"
+                    else "text/plain",
+                    body=file.read_text(),
+                )
+                return
+            route.fulfill(status=404, body="")
+
+        self.page.route("**/*", serve)
+
+    def test_signup_renders_generic_fields_solves_altcha_and_submits_json(self) -> None:
+        self.page.goto(ORIGIN + "/account/pages/sign-up.html?flow=reg-1")
+        self.page.wait_for_selector('[name="traits.email"]')
+        self.assertEqual(self.page.locator("h1").inner_text(), "Créer un compte")
+        self.assertEqual(
+            self.page.locator('[for="field-traits.email"]').inner_text(),
+            "E-mail address",
+        )
+        self.assertEqual(
+            self.page.locator('[name="csrf_token"]').input_value(), "csrf-1"
+        )
+        self.page.fill('[name="traits.email"]', "person@example.test")
+        self.page.fill('[name="password"]', "correct-horse-battery")
+        self.page.fill('[name="invitation_code"]', "fictional-invite")
+        self.page.wait_for_selector('[name="altcha"]')
+        self.page.click('button[type="submit"]')
+        self.page.wait_for_function(
+            "document.querySelector('[data-account-continue]') && !document.querySelector('[data-account-continue]').hidden"
+        )
+        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(self.requests[0]["path"], "/account/hook/challenge")
+        self.assertEqual(self.requests[1]["csrf"], "csrf-1")
+        self.assertEqual(self.requests[1]["body"]["method"], "password")
+        self.assertEqual(
+            self.requests[1]["body"]["traits.email"], "person@example.test"
+        )
+        self.assertEqual(
+            self.requests[1]["body"]["transient_payload"]["invitation_code"],
+            "fictional-invite",
+        )
+        self.assertEqual(
+            self.requests[1]["body"]["transient_payload"]["altcha"]["algorithm"],
+            "SHA-256",
+        )
+        self.assertEqual(
+            self.requests[1]["body"]["transient_payload"]["altcha"]["number"], 0
+        )
+        self.assertEqual(
+            self.page.locator("[data-account-continue] a").get_attribute("href"),
+            "/account/pages/verification?flow=vf-1",
+        )
+        self.assertEqual(self.errors, [])
+
+    def test_settings_delete_is_disabled_behind_config_flag(self) -> None:
+        self.page.goto(ORIGIN + "/account/pages/settings.html")
+        self.page.wait_for_selector("[data-account-delete]")
+        self.page.wait_for_function(
+            "!document.querySelector('[data-account-delete]').disabled === false"
+        )
+        self.assertTrue(self.page.locator("[data-account-delete]").is_disabled())
+        self.assertFalse(self.page.locator("[data-account-delete-note]").is_hidden())
+
+
+if __name__ == "__main__":
+    unittest.main()
