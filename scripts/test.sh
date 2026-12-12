@@ -31,6 +31,10 @@ if [[ "${GITHUB_ACTIONS:-}" == true && "${ATLAS_VERIFY_M0:-}" != 1 ]]; then
     # One of the parallel unit-test parts (ATLAS_CI_PART="i/n", tools/ci_shard.py): every
     # tests/test*.py module runs in exactly one part, as discover would run it.
     mapfile -t modules < <(python3 tools/ci_shard.py "${ATLAS_CI_PART:?}")
+    # Several tests make their temporary directories under BRAIN/ (gitignored, absent on a
+    # fresh checkout). In one sequential run an earlier module created it; a part may start
+    # with any module, so the part creates it first.
+    mkdir -p BRAIN
     PYTHONPATH=".:tests:$PYTHONPATH" python3 -m unittest -v "${modules[@]}"
   fi
 elif [[ "${ATLAS_CI_SKIP_UNIT:-}" == 1 ]]; then
