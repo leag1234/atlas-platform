@@ -13,7 +13,8 @@ What: nginx asks this gate for every protected request (auth_request). The gate 
   - on the API-key path only (/api-key variant): any "Bearer" request, unchanged
     behaviour (the key edge behind nginx checks the key).
 Otherwise 401 with WWW-Authenticate Basic, so browsers still show their password prompt.
-The member name goes back to nginx in X-Atlas-Gate-User. Never logs a credential.
+  The member identifier goes back to nginx in X-Atlas-Gate-User; Kratos members also
+  receive a display name in X-Atlas-Gate-Name. Never logs a credential.
 """
 
 from __future__ import annotations
@@ -69,8 +70,8 @@ class Gate:
         self.users: Any = None
         # sha256(Authorization header) -> (member, verified_at): bcrypt once per 10 min.
         self.verified: dict[str, tuple[str, float]] = {}
-        # sha256(session cookie) -> (member, verified_at): whoami once per 5 s.
-        self.kratos_verified: dict[str, tuple[str | None, float]] = {}
+        # sha256(session cookie) -> (member, display name, verified_at): whoami once per 5 s.
+        self.kratos_verified: dict[str, tuple[str | None, str | None, float]] = {}
 
     def table(self) -> Any:
         mtime = os.stat(self.path).st_mtime
@@ -124,9 +125,9 @@ class Gate:
             self.verified[key] = (member, time.time())
         return member
 
-    def kratos_member(self, cookie_header: str) -> str | None:
+    def kratos_member(self, cookie_header: str) -> tuple[str | None, str | None]:
         if not self.kratos_url:
-            return None
+            return None, None
         session = ""
         for part in cookie_header.split(";"):
             name, _, value = part.strip().partition("=")
@@ -134,15 +135,15 @@ class Gate:
                 session = value
                 break
         if not session:
-            return None
+            return None, None
         key = hashlib.sha256(session.encode()).hexdigest()
         now = time.monotonic()
         with self.lock:
             hit = self.kratos_verified.get(key)
         if hit:
-            age = now - hit[1]
+            age = now - hit[2]
             if age < (KRATOS_CACHE_SECONDS if hit[0] else KRATOS_FAILURE_SECONDS):
-                return hit[0]
+                return hit[0], hit[1]
         request = urllib.request.Request(
             self.kratos_url + "/sessions/whoami",
             headers={"Cookie": f"{KRATOS_COOKIE}={session}"},
@@ -151,46 +152,64 @@ class Gate:
             with urllib.request.urlopen(request, timeout=KRATOS_TIMEOUT) as reply:
                 if reply.status != 200:
                     self.cache_kratos_failure(key)
-                    return None
+                    return None, None
                 payload = json.loads(reply.read().decode())
         except (OSError, UnicodeDecodeError, ValueError, urllib.error.URLError):
             self.cache_kratos_failure(key)
-            return None
+            return None, None
         if not isinstance(payload, dict) or payload.get("active") is not True:
             self.cache_kratos_failure(key)
-            return None
+            return None, None
         identity = payload.get("identity")
         if not isinstance(identity, dict):
             self.cache_kratos_failure(key)
-            return None
+            return None, None
         identity_id = identity.get("id")
         if not isinstance(identity_id, str) or not identity_id:
             self.cache_kratos_failure(key)
-            return None
+            return None, None
         addresses = identity.get("verifiable_addresses")
         if not isinstance(addresses, list):
             self.cache_kratos_failure(key)
-            return None
+            return None, None
         if not any(
             isinstance(address, dict) and address.get("verified") is True
             for address in addresses
         ):
             self.cache_kratos_failure(key)
-            return None
+            return None, None
         member = "k-" + hashlib.sha256(identity_id.encode()).hexdigest()[:16]
+        traits = identity.get("traits")
+        display_name = None
+        if isinstance(traits, dict):
+            name_trait = traits.get("name")
+            if isinstance(name_trait, str) and name_trait.strip():
+                display_name = name_trait.strip()
+        if display_name is None:
+            display_name = next(
+                (
+                    address.get("address")
+                    for address in addresses
+                    if isinstance(address, dict)
+                    and address.get("verified") is True
+                    and isinstance(address.get("address"), str)
+                    and address["address"].strip()
+                ),
+                None,
+            )
         with self.lock:
             if len(self.kratos_verified) >= KRATOS_CACHE_SIZE:
                 oldest = min(self.kratos_verified, key=lambda item: self.kratos_verified[item][1])
                 del self.kratos_verified[oldest]
-            self.kratos_verified[key] = (member, time.monotonic())
-        return member
+            self.kratos_verified[key] = (member, display_name, time.monotonic())
+        return member, display_name
 
     def cache_kratos_failure(self, key: str) -> None:
         with self.lock:
             if len(self.kratos_verified) >= KRATOS_CACHE_SIZE:
                 oldest = min(self.kratos_verified, key=lambda item: self.kratos_verified[item][1])
                 del self.kratos_verified[oldest]
-            self.kratos_verified[key] = (None, time.monotonic())
+            self.kratos_verified[key] = (None, None, time.monotonic())
 
 
 def handler(gate: Gate) -> type[BaseHTTPRequestHandler]:
@@ -201,22 +220,31 @@ def handler(gate: Gate) -> type[BaseHTTPRequestHandler]:
                 return self.answer(200, "")
             member = gate.cookie_member(self.headers.get("Cookie", ""))
             fresh = None
+            display_name = None
             if member is None:
-                member = gate.kratos_member(self.headers.get("Cookie", ""))
+                member, display_name = gate.kratos_member(self.headers.get("Cookie", ""))
             if member is None:
                 member = gate.basic_member(authorization)
                 if member is not None:
                     fresh = gate.sign(member, int(time.time()) + LIFETIME)
             if member is None:
                 return self.answer(401, "")
-            return self.answer(200, member, fresh)
+            return self.answer(200, member, fresh, display_name)
 
-        def answer(self, status: int, member: str, cookie: str | None = None) -> None:
+        def answer(
+            self,
+            status: int,
+            member: str,
+            cookie: str | None = None,
+            display_name: str | None = None,
+        ) -> None:
             self.send_response(status)
             if status == 401:
                 self.send_header("WWW-Authenticate", f'Basic realm="{gate.realm}"')
             if member:
                 self.send_header("X-Atlas-Gate-User", member)
+            if display_name:
+                self.send_header("X-Atlas-Gate-Name", display_name)
             if cookie:
                 self.send_header(
                     "X-Atlas-Gate-Cookie",

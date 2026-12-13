@@ -26,6 +26,7 @@ gate = f"""    # Front door: edge_gate.py checks the HTTP Basic credentials agai
     # still reaches the interface (2026-12-05). The verified member is $atlas_gate_user.
     auth_request /_atlas_gate;
     auth_request_set $atlas_gate_user $upstream_http_x_atlas_gate_user;
+    auth_request_set $atlas_gate_name $upstream_http_x_atlas_gate_name;
     auth_request_set $atlas_gate_cookie $upstream_http_x_atlas_gate_cookie;
     add_header Set-Cookie $atlas_gate_cookie always;
 
@@ -57,6 +58,13 @@ text = sub(
     1,
 )
 text = sub(
+    "member name header",
+    r'proxy_set_header X-Atlas-User "[^"]+";',
+    'proxy_set_header X-Atlas-User "$atlas_gate_user@'
+    f'{email_domain}";\n        proxy_set_header X-Atlas-User-Name "$atlas_gate_name";',
+    text,
+)
+text = sub(
     "auth_basic off", r"(\n(\s+)auth_basic off;)", r"\1\n\2auth_request off;", text
 )
 text = sub(
@@ -81,7 +89,20 @@ text = sub(
 text = sub(
     "welcome map",
     rf'map "\$request_uri:\$http_authorization" \${prefix}_welcome \{{\n    "/:" 1;',
-    f'map "$request_uri:$http_authorization:$cookie_atlas_gate" ${prefix}_welcome {{\n    "/::" 1;',
+    f'map "$request_uri:$http_authorization:$cookie_atlas_gate:$cookie_ory_kratos_session" ${prefix}_welcome {{\n    "/:::" 1;',
+    text,
+)
+text = sub(
+    "welcome cache",
+    r'(location = /welcome\.html \{[^}]*try_files[^\n]*\n)',
+    r'\1        add_header Cache-Control "no-store" always;\n',
+    text,
+)
+text = sub(
+    "welcome signup links",
+    r'<a class="btn" id="b" href="/\?connexion">Sign in</a>',
+    '<a class="btn" id="b" href="/account/api/self-service/login/browser">Sign in</a>\n'
+    '<a class="btn" id="signup" href="/account/api/self-service/registration/browser">Create an account</a>',
     text,
 )
 if "$remote_user" in re.sub(r"log_format[^;]+;", "", text):

@@ -50,11 +50,15 @@ def main() -> None:
             if message.type == "error" and "404" not in message.text
             else None,
         )
-        page.on("requestfailed", lambda request: errors.append(f"request failed: {request.url}"))
+        page.on(
+            "requestfailed",
+            lambda request: errors.append(f"request failed: {request.url}"),
+        )
         page.on(
             "response",
             lambda response: errors.append(f"HTTP {response.status}: {response.url}")
-            if response.status >= 400 and response.url != args.origin + "/account/config.json"
+            if response.status >= 400
+            and response.url != args.origin + "/account/config.json"
             else None,
         )
         page.on("pageerror", lambda error: errors.append(str(error)))
@@ -76,6 +80,25 @@ def main() -> None:
                 + page.locator("[data-account-status]").inner_text()
             )
         expect(page.locator("h1")).to_have_text("Créer un compte")
+        page.wait_for_function(
+            "() => Boolean(document.querySelector('[name=\"altcha\"]')"
+            " && document.querySelector('button[type=\"submit\"]'))"
+        )
+        page.wait_for_function(
+            "() => document.querySelector('[name=\"altcha\"]')?.value.startsWith('{')"
+        )
+        field_order = page.evaluate(
+            "() => Array.from(document.querySelectorAll('[data-account-fields] input'))"
+            ".map((node) => node.name || node.getAttribute('name') || '')"
+        )
+        submit_index = len(field_order)
+        if (
+            "invitation_code" in field_order
+            and field_order.index("invitation_code") > submit_index
+        ):
+            raise RuntimeError("sign-up invitation field follows submit")
+        if field_order.index("altcha") > field_order.index("password"):
+            raise RuntimeError("sign-up hidden or invitation fields follow submit")
         page.fill('[name="traits.email"]', address)
         page.fill('[name="password"]', password)
         page.wait_for_function(
@@ -84,7 +107,7 @@ def main() -> None:
         page.click('[data-account-fields] button[type="submit"]')
         page.wait_for_timeout(2000)
         page.screenshot(path="/tmp/account-after-signup.png")
-        page.wait_for_url("**/account/pages/settings*")
+        page.wait_for_url("**/account/pages/verification?flow=*")
 
         code = mailpit_code(address)
         page.goto(args.origin + "/account/api/self-service/verification/browser")
@@ -93,6 +116,11 @@ def main() -> None:
         page.fill('[name="email"]', address)
         page.click('[data-account-fields] button[type="submit"]')
         page.wait_for_selector('[name="code"]')
+        expect(page.locator('[for="field-email"]')).to_have_text("Adresse e-mail")
+        expect(
+            page.locator('[data-account-fields] button[type="submit"]')
+        ).to_have_text("Continuer")
+        expect(page.locator('[for="field-code"]')).to_have_text("Code de vérification")
         code = mailpit_code(address)
         page.fill('[name="code"]', code)
         page.click('[data-account-fields] button[type="submit"]')
@@ -101,6 +129,8 @@ def main() -> None:
         verification_status = page.locator("[data-account-status]").inner_text()
         if "vérifiée" not in verification_status.lower():
             raise RuntimeError("verification status: " + verification_status)
+        if "Loading" in verification_status or "Chargement" in verification_status:
+            raise RuntimeError("verification status is stuck: " + verification_status)
 
         page.goto(args.origin + "/account/api/self-service/login/browser")
         page.wait_for_url("**/account/pages/sign-in?flow=*")
@@ -109,6 +139,10 @@ def main() -> None:
         page.fill('[name="password"]', password)
         page.click('[data-account-fields] button[type="submit"]')
         page.wait_for_url("**/account/pages/settings*")
+        expect(page.locator('[for="field-identifier"]')).to_have_text("Adresse e-mail")
+        expect(
+            page.locator('[data-account-fields] button[type="submit"]')
+        ).to_have_text("Se connecter avec un mot de passe")
         response = page.evaluate(
             "async () => {"
             "  const response = await fetch('/account/api/sessions/whoami',"
@@ -122,14 +156,19 @@ def main() -> None:
         if response["status"] != 200 or not body.get("active"):
             raise RuntimeError("session is not active")
         verified = any(
-            identity.get("verifiable_addresses", []) and
-            all(address_data.get("verified") for address_data in identity["verifiable_addresses"])
+            identity.get("verifiable_addresses", [])
+            and all(
+                address_data.get("verified")
+                for address_data in identity["verifiable_addresses"]
+            )
             for identity in [body.get("identity", {})]
         )
         if not verified:
             raise RuntimeError("address is not verified")
 
         page.wait_for_selector("[data-account-delete]")
+        if page.locator("[data-account-delete-dialog]").is_visible():
+            raise RuntimeError("account deletion dialog is open on page load")
         if page.locator("[data-account-delete]").is_disabled():
             raise RuntimeError("account deletion is disabled")
         page.click("[data-account-delete]")
@@ -140,8 +179,7 @@ def main() -> None:
         page.click("[data-account-delete-confirm]")
         page.wait_for_url("**/account/pages/goodbye*")
         page.wait_for_function(
-            "document.querySelector('h1')?.textContent ==="
-            " 'Votre compte est supprimé'"
+            "document.querySelector('h1')?.textContent === 'Votre compte est supprimé'"
         )
         expect(page.locator("h1")).to_have_text("Votre compte est supprimé")
         response = page.evaluate(

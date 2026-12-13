@@ -32,11 +32,13 @@ services:
       SELFSERVICE_FLOWS_ERROR_UI_URL: ${ATLAS_PUBLIC_BASE_URL:?set ATLAS_PUBLIC_BASE_URL}/account/pages/error
       COURIER_SMTP_CONNECTION_URI: ${KRATOS_SMTP_URL:?set KRATOS_SMTP_URL}
       COURIER_SMTP_FROM_ADDRESS: ${KRATOS_SMTP_FROM_ADDRESS:?set KRATOS_SMTP_FROM_ADDRESS}
+      COURIER_TEMPLATES_ROOT: /etc/config/courier/templates
       SECRETS_DEFAULT: ${KRATOS_SECRET:?set KRATOS_SECRET}
     volumes:
       - ./kratos.yml:/app/kratos.yml:ro
       - ./registration-body.jsonnet:/etc/config/registration-body.jsonnet:ro
       - ./identity.schema.json:/etc/config/identity.schema.json:ro
+      - ./courier/templates:/etc/config/courier/templates:ro
 
   kratos:
     image: oryd/kratos:v1.3.1
@@ -61,6 +63,7 @@ services:
       SELFSERVICE_FLOWS_ERROR_UI_URL: ${ATLAS_PUBLIC_BASE_URL:?set ATLAS_PUBLIC_BASE_URL}/account/pages/error
       COURIER_SMTP_CONNECTION_URI: ${KRATOS_SMTP_URL:?set KRATOS_SMTP_URL}
       COURIER_SMTP_FROM_ADDRESS: ${KRATOS_SMTP_FROM_ADDRESS:?set KRATOS_SMTP_FROM_ADDRESS}
+      COURIER_TEMPLATES_ROOT: /etc/config/courier/templates
       SECRETS_DEFAULT: ${KRATOS_SECRET:?set KRATOS_SECRET}
     ports:
       - "127.0.0.1:4433:4433"
@@ -69,6 +72,7 @@ services:
       - ./kratos.yml:/app/kratos.yml:ro
       - ./registration-body.jsonnet:/etc/config/registration-body.jsonnet:ro
       - ./identity.schema.json:/etc/config/identity.schema.json:ro
+      - ./courier/templates:/etc/config/courier/templates:ro
 
   signup_hook:
     build:

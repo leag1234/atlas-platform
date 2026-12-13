@@ -115,12 +115,17 @@ class GateTests(unittest.TestCase):
 
     @staticmethod
     def kratos_response(
-        active: bool, verified: bool, identity_id: str
+        active: bool,
+        verified: bool,
+        identity_id: str,
+        name: str | None = None,
     ) -> dict[str, Any]:
+        traits = {"name": name} if name is not None else {}
         return {
             "active": active,
             "identity": {
                 "id": identity_id,
+                "traits": traits,
                 "verifiable_addresses": [
                     {"address": "fictional-member@example.test", "verified": verified}
                 ],
@@ -176,7 +181,9 @@ class GateTests(unittest.TestCase):
     def test_an_active_verified_kratos_session_is_accepted_and_cached(self) -> None:
         identity_id = "fictional-identity-7f3a"
         expected = "k-" + hashlib.sha256(identity_id.encode()).hexdigest()[:16]
-        kratos, base = self.start_kratos(self.kratos_response(True, True, identity_id))
+        kratos, base = self.start_kratos(
+            self.kratos_response(True, True, identity_id, "Fictional Member")
+        )
         self.gate.kratos_url = base
         logs = io.StringIO()
         with contextlib.redirect_stderr(logs):
@@ -187,6 +194,7 @@ class GateTests(unittest.TestCase):
                 Cookie="ory_kratos_session=fictional-session-value"
             )
         self.assertEqual((status, headers["X-Atlas-Gate-User"]), (200, expected))
+        self.assertEqual(headers["X-Atlas-Gate-Name"], "Fictional Member")
         self.assertIsNone(headers["X-Atlas-Gate-Cookie"])
         self.assertEqual(len(kratos.requests), 1)
         self.assertEqual(kratos.requests[0]["path"], "/sessions/whoami")
@@ -195,6 +203,19 @@ class GateTests(unittest.TestCase):
         )
         self.assertNotIn("fictional-session-value", logs.getvalue())
         self.assertNotIn("fictional-member@example.test", logs.getvalue())
+
+    def test_a_kratos_member_without_a_name_trait_uses_the_verified_address(
+        self,
+    ) -> None:
+        kratos, base = self.start_kratos(
+            self.kratos_response(True, True, "fictional-identity-address")
+        )
+        self.gate.kratos_url = base
+        status, headers = self.ask(
+            Cookie="ory_kratos_session=fictional-session-address"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["X-Atlas-Gate-Name"], "fictional-member@example.test")
 
     def test_an_unverified_or_inactive_kratos_session_is_refused(self) -> None:
         for response in (
@@ -224,7 +245,7 @@ class GateTests(unittest.TestCase):
         self.assertEqual(len(kratos.requests), 1)
         kratos.response = self.kratos_response(True, True, "fictional-identity-late")
         key = hashlib.sha256(b"fictional-session-value").hexdigest()
-        self.gate.kratos_verified[key] = (None, time.monotonic() - 1.01)
+        self.gate.kratos_verified[key] = (None, None, time.monotonic() - 1.01)
         status, headers = self.ask(Cookie="ory_kratos_session=fictional-session-value")
         expected = "k-" + hashlib.sha256(b"fictional-identity-late").hexdigest()[:16]
         self.assertEqual((status, headers["X-Atlas-Gate-User"]), (200, expected))
