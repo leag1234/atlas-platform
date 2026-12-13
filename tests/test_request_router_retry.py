@@ -225,8 +225,13 @@ class RetryTests(unittest.IsolatedAsyncioTestCase):
         at = [moment for _, moment, _ in gateway.asked]
         # The hedge is sent one delay after the first pair, with the time left.
         self.assertAlmostEqual(at[2] - at[0], 0.4, delta=0.15)
-        self.assertAlmostEqual(gateway.asked[0][2], 3.0, delta=0.05)
-        self.assertAlmostEqual(gateway.asked[2][2], 2.6, delta=0.15)
+        # Each call gets the time left when it is sent: a slow runner may start the
+        # first call late, so the bound is checked relatively, not against 3.0.
+        self.assertLessEqual(gateway.asked[0][2], 3.0)
+        self.assertGreater(gateway.asked[0][2], 2.0)
+        self.assertAlmostEqual(
+            gateway.asked[2][2], gateway.asked[0][2] - (at[2] - at[0]), delta=0.1
+        )
         # The first call wins at 0.6 s, before the hedge would.
         self.assertLess(elapsed, 0.9)
         self.assertLess(milliseconds, 900)

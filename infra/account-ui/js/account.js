@@ -361,8 +361,15 @@
 
   function continueUrl(step) {
     if (step && step.action === "show_verification_ui") {
-      const target = step.redirect_to || step.redirect || "/account/pages/verification";
-      const url = new URL(target, global.location.origin);
+      // Kratos gives the verification flow (id and its UI url); the page needs that flow id.
+      const flow = step.flow || {};
+      const url = new URL(flow.url || "/account/pages/verification", global.location.origin);
+      if (flow.id && !url.searchParams.get("flow")) {
+        url.searchParams.set("flow", flow.id);
+      }
+      if (url.origin !== global.location.origin) {
+        return null;
+      }
       return url.pathname + url.search;
     }
     return null;
@@ -408,14 +415,16 @@
           body: JSON.stringify(collectValues(event.submitter))
         }
       );
-      if (response.redirected && response.url) {
+      // A successful sign-up answers with the session and continue_with (no form):
+      // the verification step comes first, whatever the shape of the body.
+      const verification = body && page === "sign-up"
+        ? (body.continue_with || []).map(continueUrl).find(Boolean)
+        : null;
+      if (response.ok && verification) {
+        global.location.assign(verification);
+      } else if (response.redirected && response.url) {
         global.location.assign(response.url);
       } else if (body && body.ui) {
-        const verification = (body.continue_with || []).map(continueUrl).find(Boolean);
-        if (page === "sign-up" && verification) {
-          global.location.assign(verification);
-          return;
-        }
         renderFlow(body);
         showContinue(body);
         if (response.ok) {
