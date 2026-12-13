@@ -1706,3 +1706,124 @@ class DocumentWorkTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(
             "ATLAS_DOCUMENT_WORK", experiments._parse("ATLAS_DOCUMENT_WORK=on")[0]
         )
+
+
+class SkillRoutingTests(unittest.IsolatedAsyncioTestCase):
+    """The router sees the enabled skills and routes a matching request to the
+    path that can follow the skill (Work runs code and publishes files).
+    Fictional requests, stubbed router replies."""
+
+    ICON_REQUEST = (
+        "Je lance une petite appli fictive de suivi de randonnée appelée "
+        "Sentier. Propose-moi des pistes d'icône d'application, montre-les-moi "
+        "aux différentes tailles, avec les couleurs."
+    )
+    SCENE_REQUEST = (
+        "Dessine-moi une scène de forêt au lever du soleil, avec un cerf "
+        "au bord d'une rivière."
+    )
+
+    async def routed_with(
+        self, model_json: str, text: str, env: dict[str, str] | None = None
+    ) -> tuple[Decision | None, list[dict[str, Any]]]:
+        seen: list[dict[str, Any]] = []
+
+        async def gateway(payload: dict[str, Any], seconds: float) -> dict[str, object]:
+            if payload["max_tokens"] == 32:
+                return reply('{"confirmed": true}')
+            seen.append(payload)
+            return reply(model_json)
+
+        req = request(text)
+        with (
+            router_on(),
+            patch.dict(os.environ, {"ATLAS_SKILLS_ENABLED": "1", **(env or {})}),
+            patch("services.orchestrator.request_router._gateway", gateway),
+            self.assertLogs("services.orchestrator.request_router", "WARNING"),
+        ):
+            routed = await request_router.route(req)
+        return routed, seen
+
+    async def test_an_app_icon_exploration_goes_to_work_with_the_skill(self) -> None:
+        routed, seen = await self.routed_with(
+            '{"kind": "drawing", "skill": "graphic-exploration"}', self.ICON_REQUEST
+        )
+        assert routed is not None
+        self.assertEqual(routed.skill, "graphic-exploration")
+        # The Work path: the decision's work property is what escalates the turn.
+        self.assertTrue(routed.work)
+        # The skill body reaches the turn: the router saw the skill in its prompt.
+        system = seen[0]["messages"][0]["content"]
+        self.assertIn("graphic-exploration", system)
+        self.assertIn("Enabled skills", system)
+
+    async def test_the_skill_is_absent_from_the_router_view_when_off(self) -> None:
+        _, seen = await self.routed_with(
+            '{"kind": "drawing", "skill": "graphic-exploration"}',
+            self.ICON_REQUEST,
+            env={"ATLAS_SKILL_GRAPHIC": "off"},
+        )
+        system = seen[0]["messages"][0]["content"]
+        self.assertNotIn("graphic-exploration", system)
+        # The model's choice of a hidden skill is dropped, not trusted.
+        routed, _ = await self.routed_with(
+            '{"kind": "drawing", "skill": "graphic-exploration"}',
+            self.ICON_REQUEST,
+            env={"ATLAS_SKILL_GRAPHIC": "off"},
+        )
+        assert routed is not None
+        self.assertIsNone(routed.skill)
+        self.assertFalse(routed.work)
+
+    async def test_a_scene_illustration_stays_on_the_picture_path(self) -> None:
+        routed, seen = await self.routed_with(
+            '{"kind": "drawing", "skill": null}', self.SCENE_REQUEST
+        )
+        assert routed is not None
+        self.assertIsNone(routed.skill)
+        self.assertEqual(routed.kind, "drawing")
+        self.assertFalse(routed.work)
+        system = seen[0]["messages"][0]["content"]
+        self.assertIn("graphic-exploration", system)
+
+    def test_the_skill_view_lists_name_and_description(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_SKILLS_ENABLED": "1"}):
+            view = request_router.skill_view()
+        names = [skill["name"] for skill in view]
+        self.assertIn("graphic-exploration", names)
+        graphic = next(s for s in view if s["name"] == "graphic-exploration")
+        self.assertIn("app icon", graphic["description"])
+        with patch.dict(
+            os.environ, {"ATLAS_SKILLS_ENABLED": "1", "ATLAS_SKILL_GRAPHIC": "off"}
+        ):
+            self.assertNotIn(
+                "graphic-exploration", [s["name"] for s in request_router.skill_view()]
+            )
+        with patch.dict(os.environ, {"ATLAS_SKILLS_ENABLED": "0"}):
+            self.assertEqual(request_router.skill_view(), [])
+
+    def test_an_unknown_skill_name_is_dropped(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_SKILLS_ENABLED": "1"}):
+            decision = request_router.parse(
+                '{"kind": "drawing", "skill": "not-a-real-skill"}'
+            )
+        self.assertIsNone(decision.skill)
+
+    async def test_a_chat_skill_stays_on_the_chat_path(self) -> None:
+        routed, seen = await self.routed_with(
+            '{"kind": "answer", "skill": "structured-summary"}',
+            "Résume ce texte en trois points structurés : le texte fictif.",
+        )
+        assert routed is not None
+        self.assertEqual(routed.skill, "structured-summary")
+        # A chat skill needs no sandbox: the turn stays on the chat path.
+        self.assertFalse(routed.work)
+        system = seen[0]["messages"][0]["content"]
+        self.assertIn("structured-summary", system)
+        self.assertIn("runs: chat", system)
+
+    def test_the_skill_view_carries_the_runs_field(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_SKILLS_ENABLED": "1"}):
+            view = {s["name"]: s for s in request_router.skill_view()}
+        self.assertEqual(view["graphic-exploration"]["runs"], "work")
+        self.assertEqual(view["structured-summary"]["runs"], "chat")

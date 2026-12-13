@@ -1411,6 +1411,27 @@ async def process_work(
                 if tools.skills.entries:
                     tools.selection.skills_enabled = True
                     tools.selection.catalog["load_skill"] = tools.skills.declaration()
+                # A chat turn the router matched to a skill starts with that
+                # skill's body already loaded: the Work turn follows it from
+                # the first call, without waiting for the model to discover it.
+                routed_skill = (
+                    routed.skill
+                    if routed is not None and routed.skill in tools.skills.entries
+                    else None
+                )
+                if routed_skill is not None:
+                    from services.orchestrator.loop import Call
+
+                    loaded = await tools.skills.execute(
+                        Call(
+                            "router", "load_skill", json.dumps({"name": routed_skill})
+                        ),
+                        30,
+                    )
+                    if "error" in loaded:
+                        tools.skills.loaded.discard(
+                            tools.skills.entries[routed_skill]["digest"]
+                        )
             if (
                 dispatch is not None
                 and not request._api_key_request

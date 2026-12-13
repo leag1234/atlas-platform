@@ -331,6 +331,7 @@ def delivered_file_hint(request: ChatRequest) -> str:
 
 
 # Kinds the chat itself delivers: a pending machine setup does not capture them.
+# A turn matched to a skill is not one of them: the skill is followed in Work.
 _CHAT_KINDS = frozenset({"research", "drawing", "app", "file"})
 # A reply to "run this command, then tell me" is short ("c'est fait", "done").
 _SETUP_REPLY_CHARACTERS = 500
@@ -501,7 +502,7 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
     # The answer to "run this command, then tell me when it is done" goes back to
     # the Work session that showed it, which verifies and continues the task.
     setup = machine_setup_pending(request) and (
-        routed.kind not in _CHAT_KINDS
+        routed.kind not in _CHAT_KINDS or routed.work
         if routed is not None
         else len(request.user_text.strip()) <= _SETUP_REPLY_CHARACTERS
     )

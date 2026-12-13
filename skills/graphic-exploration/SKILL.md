@@ -1,6 +1,7 @@
 ---
 name: graphic-exploration
 description: Explore graphic directions for an app icon, logo, pictogram set or palette - propose distinct SVG directions, render comparison boards at real sizes, self-check the board, iterate on the chosen direction, and deliver an export pack plus a one-page spec.
+runs: work
 ---
 Use this procedure when the person asks for an app icon, a logo, a pictogram set, a favicon or a colour palette, in chat or in Work.
 

@@ -58,6 +58,9 @@ class Skill:
     body: str
     digest: str
     files: dict[str, bytes]
+    # Where the skill's procedure runs: "work" (code in the sandbox, published
+    # files) or "chat" (the default, a written procedure only).
+    runs: str = "chat"
 
     def metadata(self) -> dict[str, Any]:
         return dict(
@@ -65,6 +68,7 @@ class Skill:
             description=self.description,
             digest=self.digest,
             size_bytes=sum(map(len, self.files.values())),
+            runs=self.runs,
         )
 
 
@@ -118,6 +122,9 @@ def parse(files: dict[str, bytes]) -> Skill:
     ):
         raise SkillError("description must contain 1 to 1024 characters")
     description = " ".join(description.split())
+    runs = metadata.get("runs", "chat")
+    if runs not in ("chat", "work"):
+        raise SkillError('runs must be "chat" or "work"')
     body = match[2].strip()
     if not body or "\x00" in text:
         raise SkillError(
@@ -127,7 +134,7 @@ def parse(files: dict[str, bytes]) -> Skill:
     for path, data in sorted(files.items()):
         digest.update(json.dumps([path, len(data)], separators=(",", ":")).encode())
         digest.update(data)
-    return Skill(name, description, body, digest.hexdigest(), files)
+    return Skill(name, description, body, digest.hexdigest(), files, str(runs))
 
 
 def from_zip(data: bytes) -> Skill:

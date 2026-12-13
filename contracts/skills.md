@@ -2,8 +2,10 @@
 
 A package is one folder containing UTF-8 SKILL.md with YAML front matter
 `name` (lowercase slug, <=64 characters), `description` (<=1024 characters,
-normalized to one line), and nonempty Markdown instructions. Other ecosystem
-metadata is accepted as inert data. Optional files are opaque resources.
+normalized to one line), optional `runs` (`chat` default, or `work` when the
+procedure needs the sandbox: code execution and published files), and nonempty
+Markdown instructions. Other ecosystem metadata is accepted as inert data.
+Optional files are opaque resources.
 Limits: ZIP 1 MiB, expanded 2 MiB, 64 files, individual file 256 KiB,
 SKILL.md 32 KiB, catalog 32 uploaded packages / 8 MiB expanded total.
 Reject unsafe paths, duplicate files, links, special files, encrypted archives,
