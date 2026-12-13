@@ -1401,9 +1401,13 @@ async def process_work(
             from services.orchestrator.skill_tools import SkillTools
 
             if os.environ.get("ATLAS_SKILLS_ENABLED") == "1":
+                from services.orchestrator.skill_switches import graphic_enabled
+
                 tools.skills = await SkillTools.connect(
                     broker, workspace, item.skills_loaded
                 )
+                if not graphic_enabled(request):
+                    tools.skills.entries.pop("graphic-exploration", None)
                 if tools.skills.entries:
                     tools.selection.skills_enabled = True
                     tools.selection.catalog["load_skill"] = tools.skills.declaration()
