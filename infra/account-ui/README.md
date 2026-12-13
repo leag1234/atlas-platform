@@ -35,7 +35,7 @@ location = /account/hook/challenge {
 
 location /account/ {
     alias /opt/atlas/infra/account-ui/;
-    try_files $uri $uri/ =404;
+    try_files $uri $uri.html $uri/ =404;
 }
 ```
 
