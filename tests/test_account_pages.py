@@ -9,13 +9,14 @@ from pathlib import Path
 import subprocess
 import unittest
 from typing import Any
+from urllib.parse import urlparse
 
 import yaml
 from browser_lifecycle import SharedPlaywright
 
 ROOT = Path(__file__).resolve().parents[1]
 ACCOUNT = ROOT / "infra/account-ui"
-ORIGIN = "http://atlas.test"
+ORIGIN = "https://atlas.test"
 PAGES = ["sign-up", "sign-in", "verification", "recovery", "settings", "error"]
 
 
@@ -50,7 +51,16 @@ class AccountPagesStaticTest(unittest.TestCase):
             "status.loading",
             "status.solving",
             "field.invitation",
+            "verification.continue",
+            "verification.sign-in",
         ]:
+            for language in ["fr", "en", "de", "es", "it"]:
+                self.assertIn(f'"{key}":', blocks[language])
+
+    def test_kratos_label_ids_are_translated_in_all_five_languages(self) -> None:
+        script = (ACCOUNT / "js/translations.js").read_text()
+        blocks = dict(re.findall(r"(fr|en|de|es|it): \{(.*?)\n    \}", script, re.S))
+        for key in ["message.1010022", "message.1070009", "message.1070011"]:
             for language in ["fr", "en", "de", "es", "it"]:
                 self.assertIn(f'"{key}":', blocks[language])
 
@@ -81,9 +91,9 @@ class AccountPagesStaticTest(unittest.TestCase):
             "COURIER_SMTP_CONNECTION_URI",
             "COURIER_SMTP_FROM_ADDRESS",
             "SECRETS_DEFAULT",
-            "COURIER_TEMPLATES_ROOT",
         ]:
             self.assertIn(key, environment)
+        self.assertNotIn("COURIER_TEMPLATES_ROOT", environment)
         self.assertIn(
             "./courier/templates:/etc/config/courier/templates:ro",
             kratos["volumes"],
@@ -93,10 +103,26 @@ class AccountPagesStaticTest(unittest.TestCase):
             "./courier/templates:/etc/config/courier/templates:ro",
             migrate["volumes"],
         )
+        self.assertNotIn("COURIER_TEMPLATES_ROOT", migrate["environment"])
+
+    def test_kratos_uses_session_hook_and_root_return_url(self) -> None:
+        config = yaml.safe_load((ROOT / "infra/kratos/kratos.yml").read_text())
+        hooks = config["selfservice"]["flows"]["registration"]["after"]["password"][
+            "hooks"
+        ]
+        self.assertEqual([hook["hook"] for hook in hooks], ["web_hook", "session"])
         self.assertEqual(
-            migrate["environment"]["COURIER_TEMPLATES_ROOT"],
+            config["selfservice"]["default_browser_return_url"],
+            "http://127.0.0.1:4433/",
+        )
+        self.assertEqual(
+            config["courier"]["template_override_path"],
             "/etc/config/courier/templates",
         )
+
+    def test_documented_account_location_disables_browser_caching(self) -> None:
+        readme = (ACCOUNT / "README.md").read_text()
+        self.assertIn('add_header Cache-Control "no-cache" always;', readme)
 
     def test_courier_templates_cover_all_code_variants_in_french_and_english(
         self,
@@ -153,19 +179,24 @@ class AccountPagesBrowserTest(unittest.TestCase):
         SharedPlaywright.stop()
 
     def setUp(self) -> None:
-        self.page = self.browser.new_page(locale="fr-FR")
+        self.context = self.browser.new_context(locale="fr-FR")
+        self.page = self.context.new_page()
         self.errors: list[str] = []
         self.requests: list[dict[str, Any]] = []
         self.page.on("pageerror", lambda error: self.errors.append(str(error)))
         self.serve_files()
 
     def tearDown(self) -> None:
-        self.page.close()
+        self.context.close()
 
     def serve_files(self) -> None:
         def serve(route: Any) -> None:
-            path = route.request.url.removeprefix(ORIGIN).split("?")[0]
-            if path == "/account/api/self-service/registration/flows":
+            parsed = urlparse(route.request.url)
+            path = parsed.path
+            if (
+                path.startswith("/account/api/self-service/registration/flows")
+                and route.request.method == "GET"
+            ):
                 route.fulfill(
                     status=200,
                     content_type="application/json",
@@ -211,6 +242,21 @@ class AccountPagesBrowserTest(unittest.TestCase):
                                             }
                                         },
                                     },
+                                    {
+                                        "type": "input",
+                                        "attributes": {
+                                            "name": "password",
+                                            "type": "submit",
+                                            "value": "password",
+                                        },
+                                        "meta": {
+                                            "label": {
+                                                "id": 1040001,
+                                                "text": "Create account",
+                                                "type": "info",
+                                            }
+                                        },
+                                    },
                                 ],
                                 "messages": [],
                             }
@@ -218,7 +264,7 @@ class AccountPagesBrowserTest(unittest.TestCase):
                     ),
                 )
                 return
-            if path == "/account/config.json":
+            if path.startswith("/account/config.json"):
                 route.fulfill(
                     status=200,
                     content_type="application/json",
@@ -233,7 +279,7 @@ class AccountPagesBrowserTest(unittest.TestCase):
                     body=json.dumps(
                         {
                             "algorithm": "SHA-256",
-                            "challenge": "0".ljust(64, "0"),
+                            "challenge": "03ec85b114b705ca047057cbd0d06a111e52c19fcce84c03850c0dfed1c1c523",
                             "maxnumber": 2,
                             "salt": "test-salt",
                             "signature": "test-signature",
@@ -241,7 +287,10 @@ class AccountPagesBrowserTest(unittest.TestCase):
                     ),
                 )
                 return
-            if path == "/account/api/self-service/registration":
+            if (
+                path == "/account/api/self-service/registration"
+                and route.request.method == "POST"
+            ):
                 self.requests.append(
                     {
                         "path": path,
@@ -259,9 +308,25 @@ class AccountPagesBrowserTest(unittest.TestCase):
                             "continue_with": [
                                 {
                                     "action": "show_verification_ui",
-                                    "redirect_to": "/account/pages/verification?flow=vf-1",
+                                    "flow": {
+                                        "id": "vf-1",
+                                        "url": "/account/pages/verification?flow=vf-1",
+                                    },
                                 }
                             ],
+                        }
+                    ),
+                )
+                return
+            if path.startswith("/account/api/self-service/verification/flows"):
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "id": "vf-1",
+                            "state": "sent_email",
+                            "ui": {"nodes": [], "messages": []},
                         }
                     ),
                 )
@@ -269,24 +334,21 @@ class AccountPagesBrowserTest(unittest.TestCase):
             relative = path.removeprefix("/account/")
             file = ACCOUNT / relative
             if file.is_file():
+                content_type = "text/html; charset=utf-8"
+                if file.suffix == ".js":
+                    content_type = "text/javascript; charset=utf-8"
+                elif file.suffix == ".css":
+                    content_type = "text/css; charset=utf-8"
                 route.fulfill(
                     status=200,
-                    content_type="text/html; charset=utf-8"
-                    if file.suffix == ".html"
-                    else "text/plain",
+                    content_type=content_type,
                     body=file.read_text(),
                 )
                 return
             route.fulfill(status=404, body="")
 
-        self.page.route("**/*", serve)
+        self.context.route("**/*", serve)
 
-    @unittest.skip(
-        "stale harness: never ran before (no browser on the build VM or in CI); its fake ALTCHA"
-        " round trip does not reach the page. The real flow is covered by"
-        " infra/account-ui/smoke/browser.py against the compose stack; restored in the account"
-        " polish task."
-    )
     def test_signup_renders_generic_fields_solves_altcha_and_submits_json(self) -> None:
         self.page.goto(ORIGIN + "/account/pages/sign-up.html?flow=reg-1")
         self.page.wait_for_selector('[name="traits.email"]')
@@ -301,7 +363,23 @@ class AccountPagesBrowserTest(unittest.TestCase):
         self.page.fill('[name="traits.email"]', "person@example.test")
         self.page.fill('[name="password"]', "correct-horse-battery")
         self.page.fill('[name="invitation_code"]', "fictional-invite")
-        self.page.wait_for_selector('[name="altcha"]', state="attached")
+        self.page.wait_for_function(
+            "() => document.querySelector('[name=\"altcha\"]')?.value.startsWith('{')"
+        )
+        field_order = self.page.evaluate(
+            "() => Array.from(document.querySelectorAll('[data-account-fields] input'))"
+            ".map((node) => node.name || node.getAttribute('name') || '')"
+        )
+        self.assertEqual(
+            field_order,
+            [
+                "csrf_token",
+                "traits.email",
+                "password",
+                "invitation_code",
+                "altcha",
+            ],
+        )
         self.assertEqual(
             self.page.locator('[data-account-fields] button[type="submit"]').count(),
             1,
@@ -312,7 +390,7 @@ class AccountPagesBrowserTest(unittest.TestCase):
         self.assertEqual(self.requests[0]["path"], "/account/hook/challenge")
         self.assertEqual(self.requests[1]["csrf"], "csrf-1")
         self.assertEqual(self.requests[1]["csrf_body"], "csrf-1")
-        self.assertEqual(self.requests[1]["body"]["method"], "password")
+        self.assertEqual(self.requests[1]["body"]["password"], "password")
         self.assertEqual(
             self.requests[1]["body"]["traits.email"], "person@example.test"
         )
@@ -336,7 +414,11 @@ class AccountPagesBrowserTest(unittest.TestCase):
             "!document.querySelector('[data-account-delete]').disabled === false"
         )
         self.assertTrue(self.page.locator("[data-account-delete]").is_disabled())
-        self.assertFalse(self.page.locator("[data-account-delete-dialog]").is_visible())
+        self.assertFalse(
+            self.page.evaluate(
+                "document.querySelector('[data-account-delete-dialog]').open"
+            )
+        )
         self.assertFalse(self.page.locator("[data-account-delete-note]").is_hidden())
 
 

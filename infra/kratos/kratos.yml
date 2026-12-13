@@ -10,7 +10,7 @@ serve:
 dsn: postgres://kratos:replace-me@postgres:5432/kratos?sslmode=disable
 
 selfservice:
-  default_browser_return_url: http://127.0.0.1:4433/account/
+  default_browser_return_url: http://127.0.0.1:4433/
   flows:
     registration:
       enabled: true
@@ -26,6 +26,7 @@ selfservice:
                 body: file:///etc/config/registration-body.jsonnet
                 response:
                   parse: true
+            - hook: session
     login:
       ui_url: http://127.0.0.1:4433/account/pages/sign-in
     verification:
@@ -52,6 +53,7 @@ session:
   lifespan: 336h
 
 courier:
+  template_override_path: /etc/config/courier/templates
   smtp:
     connection_uri: smtp://mailpit:1025/?disable_starttls=true
     from_address: accounts@atlas.example

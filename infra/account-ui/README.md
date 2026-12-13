@@ -47,6 +47,7 @@ location = /account/hook/delete {
 location /account/ {
     alias /opt/atlas/infra/account-ui/;
     try_files $uri $uri.html $uri/ =404;
+    add_header Cache-Control "no-cache" always;
 }
 ```
 

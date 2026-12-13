@@ -119,8 +119,13 @@
     const source = label && typeof label === "object" ? label.text : label;
     const text = String(source || fallback || "");
     const id = label && typeof label === "object" ? String(label.id || "") : "";
-    return id && (translations[selectedLanguage][id] || translations.en[id])
+    const key = id
       ? translations[selectedLanguage][id] || translations.en[id]
+        ? id
+        : "message." + id
+      : "";
+    return key && (translations[selectedLanguage][key] || translations.en[key])
+      ? translations[selectedLanguage][key] || translations.en[key]
       : text;
   }
 
@@ -391,6 +396,28 @@
     continueBox.hidden = false;
   }
 
+  async function showVerifiedNextStep() {
+    if (!continueBox) {
+      return;
+    }
+    let active = false;
+    try {
+      const response = await fetch("/account/api/sessions/whoami", {
+        credentials: "include",
+        headers: { Accept: "application/json" }
+      });
+      active = response.ok && Boolean((await response.json()).active);
+    } catch (error) {
+      active = false;
+    }
+    continueBox.replaceChildren();
+    const link = document.createElement("a");
+    link.href = active ? "/" : "/account/api/self-service/login/browser";
+    link.textContent = translate(active ? "verification.continue" : "verification.sign-in");
+    continueBox.append(link);
+    continueBox.hidden = false;
+  }
+
   async function submitFlow(event) {
     event.preventDefault();
     const flowId = new URLSearchParams(global.location.search).get("flow");
@@ -428,7 +455,10 @@
         renderFlow(body);
         showContinue(body);
         if (response.ok) {
-          if (page === "verification") showStatus("status.verified");
+          if (page === "verification") {
+            showStatus("status.verified");
+            await showVerifiedNextStep();
+          }
           if (page === "recovery") showStatus("status.recovery");
           if (page === "settings") showStatus("status.password");
         }
@@ -510,9 +540,12 @@
     applyLanguage,
     chooseLanguage,
     collectValues,
+    continueUrl,
     messageText,
+    prepareSignup,
     renderNode,
     renderFlow,
+    showVerifiedNextStep,
     showMessages,
     nodeLabel,
     translate
