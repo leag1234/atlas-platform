@@ -496,7 +496,9 @@ async def chat(request: Request) -> Response:
 
                 if not payload._api_key_request:
                     await authenticate(request, payload)
-                if not payload.org_id:
+                # An API-key caller has no interface identity, so no organisation
+                # catalog to read: it gets the built-in skills (catalog None).
+                if not payload.org_id and not payload._api_key_request:
                     from services.orchestrator.skill_catalog import ordinary_catalog
 
                     payload._skill_catalog = await ordinary_catalog(request)
