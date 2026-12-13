@@ -1,0 +1,60 @@
+(function (global) {
+  "use strict";
+
+  async function sha256(value) {
+    const bytes = new TextEncoder().encode(value);
+    const digest = await global.crypto.subtle.digest("SHA-256", bytes);
+    return [...new Uint8Array(digest)]
+      .map(function (byte) { return byte.toString(16).padStart(2, "0"); })
+      .join("");
+  }
+
+  global.addEventListener("message", async function (event) {
+    const challenge = event.data;
+    if (!challenge || typeof challenge !== "object" || !("challenge" in challenge)) {
+      self.postMessage({ error: "invalid_challenge" });
+      return;
+    }
+
+    const algorithm = challenge.algorithm || "SHA-256";
+    if (algorithm.toUpperCase() !== "SHA-256") {
+      self.postMessage({ error: "unsupported_algorithm" });
+      return;
+    }
+
+    const maxNumber = Number(challenge.maxnumber || challenge.max_number || 100000);
+    let number = 0;
+    let hash = "";
+
+    while (number <= maxNumber) {
+      hash = await sha256(challenge.salt + number);
+      if (hash === challenge.challenge) {
+        break;
+      }
+      number += 1;
+    }
+
+    if (number > maxNumber) {
+      self.postMessage({ error: "solution_not_found" });
+      return;
+    }
+
+    const payload = {
+      algorithm,
+      challenge: challenge.challenge,
+      number,
+      salt: challenge.salt,
+      signature: challenge.signature
+    };
+    self.postMessage({
+      payload,
+      fields: {
+        algorithm: algorithm,
+        challenge: challenge.challenge,
+        number: String(number),
+        salt: challenge.salt,
+        signature: challenge.signature
+      }
+    });
+  });
+}(self));

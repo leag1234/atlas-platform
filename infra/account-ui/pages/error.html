@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en" data-page="error">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-i18n="error.title">Account error</title>
+  <link rel="stylesheet" href="/account/assets/account.css">
+  <script src="/account/js/translations.js" defer></script>
+  <script src="/account/js/account.js" defer></script>
+</head>
+<body>
+  <main class="account-shell">
+    <a class="account-brand" href="/">
+      <img src="/account/assets/atlas-symbol.svg" alt="" width="36" height="36">
+      <span data-i18n="app.name">Atlas</span>
+    </a>
+    <section class="account-card">
+      <h1 data-i18n="error.title">Account error</h1>
+      <p data-i18n="error.description">The account request could not be completed.</p>
+      <div class="account-actions">
+        <a href="/account/pages/sign-in" data-i18n="action.retry">Try again</a>
+      </div>
+      <label class="account-language" data-i18n-label="language.label">
+        <span data-i18n="language.label">Language</span>
+        <select data-account-language>
+          <option value="fr">Français</option>
+          <option value="en">English</option>
+          <option value="de">Deutsch</option>
+          <option value="es">Español</option>
+          <option value="it">Italiano</option>
+        </select>
+      </label>
+    </section>
+  </main>
+</body>
+</html>

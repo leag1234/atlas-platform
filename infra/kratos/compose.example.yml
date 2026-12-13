@@ -15,26 +15,32 @@ services:
 
   kratos-migrate:
     image: oryd/kratos:v1.3.1
-    command: sh -c "python /app/generate_config.py /app/kratos.yml /tmp/kratos.yml && kratos migrate -c /tmp/kratos.yml"
+    command: ["migrate", "sql", "-e", "-c", "/app/kratos.yml", "--yes"]
     depends_on:
       postgres:
         condition: service_healthy
     environment:
-      ATLAS_PUBLIC_BASE_URL: ${ATLAS_PUBLIC_BASE_URL:?set ATLAS_PUBLIC_BASE_URL}
-      ATLAS_SIGNUP: ${ATLAS_SIGNUP:?set ATLAS_SIGNUP}
-      KRATOS_DSN: postgres://kratos:${KRATOS_POSTGRES_PASSWORD}@postgres:5432/kratos?sslmode=disable
-      KRATOS_SMTP_URL: ${KRATOS_SMTP_URL:?set KRATOS_SMTP_URL}
-      KRATOS_SMTP_FROM_ADDRESS: ${KRATOS_SMTP_FROM_ADDRESS:?set KRATOS_SMTP_FROM_ADDRESS}
-      KRATOS_SECRET: ${KRATOS_SECRET:?set KRATOS_SECRET}
+      DSN: postgres://kratos:${KRATOS_POSTGRES_PASSWORD}@postgres:5432/kratos?sslmode=disable
+      SERVE_PUBLIC_BASE_URL: ${ATLAS_PUBLIC_BASE_URL:?set ATLAS_PUBLIC_BASE_URL}/account/api
+      SELFSERVICE_DEFAULT_BROWSER_RETURN_URL: ${ATLAS_PUBLIC_BASE_URL:?set ATLAS_PUBLIC_BASE_URL}/account/
+      SELFSERVICE_FLOWS_REGISTRATION_ENABLED: ${ATLAS_SIGNUP_REGISTRATION_ENABLED:?set ATLAS_SIGNUP_REGISTRATION_ENABLED}
+      SELFSERVICE_FLOWS_REGISTRATION_UI_URL: ${ATLAS_PUBLIC_BASE_URL:?set ATLAS_PUBLIC_BASE_URL}/account/pages/sign-up
+      SELFSERVICE_FLOWS_LOGIN_UI_URL: ${ATLAS_PUBLIC_BASE_URL:?set ATLAS_PUBLIC_BASE_URL}/account/pages/sign-in
+      SELFSERVICE_FLOWS_VERIFICATION_UI_URL: ${ATLAS_PUBLIC_BASE_URL:?set ATLAS_PUBLIC_BASE_URL}/account/pages/verification
+      SELFSERVICE_FLOWS_RECOVERY_UI_URL: ${ATLAS_PUBLIC_BASE_URL:?set ATLAS_PUBLIC_BASE_URL}/account/pages/recovery
+      SELFSERVICE_FLOWS_SETTINGS_UI_URL: ${ATLAS_PUBLIC_BASE_URL:?set ATLAS_PUBLIC_BASE_URL}/account/pages/settings
+      SELFSERVICE_FLOWS_ERROR_UI_URL: ${ATLAS_PUBLIC_BASE_URL:?set ATLAS_PUBLIC_BASE_URL}/account/pages/error
+      COURIER_SMTP_CONNECTION_URI: ${KRATOS_SMTP_URL:?set KRATOS_SMTP_URL}
+      COURIER_SMTP_FROM_ADDRESS: ${KRATOS_SMTP_FROM_ADDRESS:?set KRATOS_SMTP_FROM_ADDRESS}
+      SECRETS_DEFAULT: ${KRATOS_SECRET:?set KRATOS_SECRET}
     volumes:
-      - ./generate_config.py:/app/generate_config.py:ro
       - ./kratos.yml:/app/kratos.yml:ro
       - ./registration-body.jsonnet:/etc/config/registration-body.jsonnet:ro
       - ./identity.schema.json:/etc/config/identity.schema.json:ro
 
   kratos:
     image: oryd/kratos:v1.3.1
-    command: sh -c "python /app/generate_config.py /app/kratos.yml /tmp/kratos.yml && kratos serve -c /tmp/kratos.yml --watch-courier"
+    command: ["serve", "-c", "/app/kratos.yml", "--watch-courier"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -43,17 +49,23 @@ services:
       signup_hook:
         condition: service_healthy
     environment:
-      ATLAS_PUBLIC_BASE_URL: ${ATLAS_PUBLIC_BASE_URL:?set ATLAS_PUBLIC_BASE_URL}
-      ATLAS_SIGNUP: ${ATLAS_SIGNUP:?set ATLAS_SIGNUP}
-      KRATOS_DSN: postgres://kratos:${KRATOS_POSTGRES_PASSWORD}@postgres:5432/kratos?sslmode=disable
-      KRATOS_SMTP_URL: ${KRATOS_SMTP_URL:?set KRATOS_SMTP_URL}
-      KRATOS_SMTP_FROM_ADDRESS: ${KRATOS_SMTP_FROM_ADDRESS:?set KRATOS_SMTP_FROM_ADDRESS}
-      KRATOS_SECRET: ${KRATOS_SECRET:?set KRATOS_SECRET}
+      DSN: postgres://kratos:${KRATOS_POSTGRES_PASSWORD}@postgres:5432/kratos?sslmode=disable
+      SERVE_PUBLIC_BASE_URL: ${ATLAS_PUBLIC_BASE_URL:?set ATLAS_PUBLIC_BASE_URL}/account/api
+      SELFSERVICE_DEFAULT_BROWSER_RETURN_URL: ${ATLAS_PUBLIC_BASE_URL:?set ATLAS_PUBLIC_BASE_URL}/account/
+      SELFSERVICE_FLOWS_REGISTRATION_ENABLED: ${ATLAS_SIGNUP_REGISTRATION_ENABLED:?set ATLAS_SIGNUP_REGISTRATION_ENABLED}
+      SELFSERVICE_FLOWS_REGISTRATION_UI_URL: ${ATLAS_PUBLIC_BASE_URL:?set ATLAS_PUBLIC_BASE_URL}/account/pages/sign-up
+      SELFSERVICE_FLOWS_LOGIN_UI_URL: ${ATLAS_PUBLIC_BASE_URL:?set ATLAS_PUBLIC_BASE_URL}/account/pages/sign-in
+      SELFSERVICE_FLOWS_VERIFICATION_UI_URL: ${ATLAS_PUBLIC_BASE_URL:?set ATLAS_PUBLIC_BASE_URL}/account/pages/verification
+      SELFSERVICE_FLOWS_RECOVERY_UI_URL: ${ATLAS_PUBLIC_BASE_URL:?set ATLAS_PUBLIC_BASE_URL}/account/pages/recovery
+      SELFSERVICE_FLOWS_SETTINGS_UI_URL: ${ATLAS_PUBLIC_BASE_URL:?set ATLAS_PUBLIC_BASE_URL}/account/pages/settings
+      SELFSERVICE_FLOWS_ERROR_UI_URL: ${ATLAS_PUBLIC_BASE_URL:?set ATLAS_PUBLIC_BASE_URL}/account/pages/error
+      COURIER_SMTP_CONNECTION_URI: ${KRATOS_SMTP_URL:?set KRATOS_SMTP_URL}
+      COURIER_SMTP_FROM_ADDRESS: ${KRATOS_SMTP_FROM_ADDRESS:?set KRATOS_SMTP_FROM_ADDRESS}
+      SECRETS_DEFAULT: ${KRATOS_SECRET:?set KRATOS_SECRET}
     ports:
       - "127.0.0.1:4433:4433"
       - "127.0.0.1:4434:4434"
     volumes:
-      - ./generate_config.py:/app/generate_config.py:ro
       - ./kratos.yml:/app/kratos.yml:ro
       - ./registration-body.jsonnet:/etc/config/registration-body.jsonnet:ro
       - ./identity.schema.json:/etc/config/identity.schema.json:ro

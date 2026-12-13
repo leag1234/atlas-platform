@@ -106,13 +106,23 @@ def verify_solution(settings: Settings, solution: Any, now: int | None = None) -
 def consume_challenge(settings: Settings, solution: dict[str, Any]) -> bool:
     settings.challenge_store.parent.mkdir(parents=True, exist_ok=True)
     settings.challenge_store.touch(exist_ok=True)
-    encoded = json.dumps(solution, separators=(",", ":"), sort_keys=True)
     with settings.challenge_store.open("r+") as store:
         fcntl.lockf(store.fileno(), fcntl.LOCK_EX)
         lines = store.read().splitlines()
-        try:
-            index = lines.index(encoded)
-        except ValueError:
+        index = next(
+            (
+                position
+                for position, line in enumerate(lines)
+                if {
+                    key: value
+                    for key, value in json.loads(line).items()
+                    if key != "maxnumber"
+                }
+                == solution
+            ),
+            None,
+        )
+        if index is None:
             return False
         lines.pop(index)
         store.seek(0)

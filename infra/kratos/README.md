@@ -8,6 +8,8 @@ Create an environment file or export these settings:
 
 - `ATLAS_PUBLIC_BASE_URL`: public instance origin, for example `https://atlas.example`.
 - `ATLAS_SIGNUP`: `off`, `invite`, or `open` for the signup hook.
+- `ATLAS_SIGNUP_REGISTRATION_ENABLED`: Kratos registration flag derived from
+  `ATLAS_SIGNUP`: `false` for `off`, `true` for `invite` and `open`.
 - `ATLAS_ALTCHA_CHALLENGE_STORE`: writable path used to make each challenge single-use.
 - `KRATOS_POSTGRES_PASSWORD`, `KRATOS_SECRET`, and `ATLAS_ALTCHA_HMAC_KEY`: secrets generated for the installation.
 - `KRATOS_SMTP_URL`: any SMTP connection URI supported by Kratos.
@@ -15,7 +17,11 @@ Create an environment file or export these settings:
 
 The compose example uses PostgreSQL 16 and runs migrations before Kratos. Every published port is bound to `127.0.0.1`; nginx must be the only public entry point.
 
-`generate_config.py` converts `ATLAS_SIGNUP` into Kratos's registration setting: `off` produces `enabled: false`; `invite` and `open` produce `enabled: true`.
+`kratos.yml` is static. Compose passes deployment values to Kratos with its
+native environment-variable overrides, such as `DSN`,
+`SERVE_PUBLIC_BASE_URL`, `SELFSERVICE_FLOWS_REGISTRATION_ENABLED`,
+`COURIER_SMTP_CONNECTION_URI`, and `SECRETS_DEFAULT`. The Kratos image does not
+contain Python, so no configuration is generated inside its container.
 
 ## Signup modes
 
@@ -49,28 +55,34 @@ location /account/ {
 
 ```sh
 cd infra/kratos
+export ATLAS_SIGNUP_REGISTRATION_ENABLED=true
 docker compose -f compose.example.yml up -d --build
 docker compose -f compose.example.yml down
 ```
 
-Validate the generated configuration with the pinned Kratos image:
+Kratos validates the configuration while starting. To validate the static file
+and the environment overrides without keeping a server running, start the
+pinned image with a short timeout and check that it reaches the HTTP startup
+messages:
 
 ```sh
 docker run --rm --network host \
-  -e ATLAS_PUBLIC_BASE_URL=https://atlas.example \
-  -e ATLAS_SIGNUP=open \
-  -e KRATOS_DSN=postgres://kratos:example@127.0.0.1:5432/kratos \
-  -e KRATOS_SMTP_URL=smtp://127.0.0.1:1025/?disable_starttls=true \
-  -e KRATOS_SMTP_FROM_ADDRESS=accounts@atlas.example \
-  -e KRATOS_SECRET=example-secret \
-  -v "$PWD/generate_config.py:/app/generate_config.py:ro" \
+  -e DSN=memory \
+  -e SERVE_PUBLIC_BASE_URL=http://127.0.0.1:4433/account/api \
+  -e SELFSERVICE_FLOWS_REGISTRATION_ENABLED=false \
+  -e COURIER_SMTP_CONNECTION_URI=smtp://127.0.0.1:1025/?disable_starttls=true \
+  -e COURIER_SMTP_FROM_ADDRESS=accounts@atlas.example \
+  -e SECRETS_DEFAULT=example-secret-123 \
   -v "$PWD/kratos.yml:/app/kratos.yml:ro" \
   -v "$PWD/registration-body.jsonnet:/etc/config/registration-body.jsonnet:ro" \
   -v "$PWD/identity.schema.json:/etc/config/identity.schema.json:ro" \
-  oryd/kratos:v1.3.1 sh -c "python /app/generate_config.py /app/kratos.yml /tmp/kratos.yml && kratos serve -c /tmp/kratos.yml --config-validate-only"
+  --entrypoint sh oryd/kratos:v1.3.1 \
+  -c "timeout 8 kratos serve -c /app/kratos.yml --watch-courier"
 ```
 
-Kratos v1.3.1 validates the full configuration while starting `kratos serve`. The command above uses `--config-validate-only`, which exits after validation without starting a daemon.
+Kratos v1.3.1 has no `--config-validate-only` flag. The timeout is intentional:
+configuration errors are reported before startup, while a valid configuration
+prints the public and admin HTTP startup messages before the process exits.
 
 For a test-only mail catcher, keep the commented `mailpit` service enabled and set `KRATOS_SMTP_URL=smtp://mailpit:1025/?disable_starttls=true`. Remove Mailpit and use a real SMTP server for production.
 
