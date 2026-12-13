@@ -1808,3 +1808,22 @@ class SkillRoutingTests(unittest.IsolatedAsyncioTestCase):
                 '{"kind": "drawing", "skill": "not-a-real-skill"}'
             )
         self.assertIsNone(decision.skill)
+
+    async def test_a_chat_skill_stays_on_the_chat_path(self) -> None:
+        routed, seen = await self.routed_with(
+            '{"kind": "answer", "skill": "structured-summary"}',
+            "Résume ce texte en trois points structurés : le texte fictif.",
+        )
+        assert routed is not None
+        self.assertEqual(routed.skill, "structured-summary")
+        # A chat skill needs no sandbox: the turn stays on the chat path.
+        self.assertFalse(routed.work)
+        system = seen[0]["messages"][0]["content"]
+        self.assertIn("structured-summary", system)
+        self.assertIn("runs: chat", system)
+
+    def test_the_skill_view_carries_the_runs_field(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_SKILLS_ENABLED": "1"}):
+            view = {s["name"]: s for s in request_router.skill_view()}
+        self.assertEqual(view["graphic-exploration"]["runs"], "work")
+        self.assertEqual(view["structured-summary"]["runs"], "chat")
