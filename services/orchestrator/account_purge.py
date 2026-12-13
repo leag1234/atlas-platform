@@ -253,11 +253,13 @@ def _request(
         raise OSError("webui_unavailable") from error
 
 
-def _purge_open_webui(email: str) -> None:
+def _purge_open_webui(member: str) -> None:
     base = os.environ.get("ATLAS_WEBUI_URL", "").rstrip("/")
     token = os.environ.get("ATLAS_WEBUI_ADMIN_TOKEN", "")
-    if not base or not token:
+    domain = os.environ.get("ATLAS_GATE_EMAIL_DOMAIN", "").strip().lstrip("@")
+    if not base or not token or not domain:
         raise OSError("webui_unavailable")
+    email = member + "@" + domain
     user_id = ""
     page = 1
     while True:
@@ -292,7 +294,7 @@ def _purge_open_webui(email: str) -> None:
             break
         page += 1
     if not user_id:
-        raise OSError("webui_user_not_found")
+        return
     status, _ = _request(
         base + "/api/v1/users/" + user_id, method="DELETE", token=token
     )
@@ -313,7 +315,7 @@ def purge_member_data(member: str, email: str) -> None:
         "user_memory": lambda: _purge_user_memory(member),
         "connectors": lambda: _purge_connectors(member),
         "projects": lambda: _purge_projects(member, email),
-        "open_webui": lambda: _purge_open_webui(email),
+        "open_webui": lambda: _purge_open_webui(member),
     }
     remaining: list[str] = []
     for name, step in steps.items():

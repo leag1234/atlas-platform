@@ -62,7 +62,10 @@ absent or unreadable, they use the documented defaults:
 
 The signup hook also accepts `ATLAS_ACCOUNT_DELETION_ENABLED`,
 `ATLAS_ACCOUNT_DELETE_FRESHNESS_SECONDS`, `ATLAS_PURGE_URL`, and
-`ATLAS_PURGE_TOKEN`. Deletion requires an active, verified session whose
+`ATLAS_PURGE_TOKEN`. The purge service needs `ATLAS_GATE_EMAIL_DOMAIN`, the same
+domain `gate_vhost.py` uses for the interface identity. Deletion requires an
+active, verified session whose `authenticated_at` timestamp is within the
+freshness window.
 `authenticated_at` timestamp is within the freshness window.
 
 The ALTCHA solution is always sent for sign-up as

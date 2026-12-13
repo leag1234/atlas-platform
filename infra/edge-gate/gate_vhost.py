@@ -3,10 +3,12 @@
 through edge_gate.py (auth_request) instead of auth_basic. PREFIX is the map name prefix
 ("atlas_staging" or "atlas"). Prints the number of each substitution; refuses partial matches."""
 
+import os
 import re
 import sys
 
 src, dst, port, prefix = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+email_domain = os.environ.get("ATLAS_GATE_EMAIL_DOMAIN", "atlas.indidea.org")
 text = open(src).read()
 counts = {}
 
@@ -67,7 +69,7 @@ text = sub(
 text = sub(
     "member header",
     r'"\$remote_user@atlas\.indidea\.org"',
-    '"$atlas_gate_user@atlas.indidea.org"',
+    f'"$atlas_gate_user@{email_domain}"',
     text,
 )
 text = sub(

@@ -6,6 +6,9 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
 from unittest.mock import patch
 
 from packages.user_memory import MemoryWrite
@@ -57,7 +60,7 @@ class AccountPurgeTests(unittest.TestCase):
             ):
                 with patch(
                     "services.orchestrator.account_purge._purge_open_webui",
-                    side_effect=self.assert_open_webui_email,
+                    side_effect=self.assert_open_webui_member,
                 ):
                     purge_member_data(self.member, self.email)
         self.assert_target_removed()
@@ -78,6 +81,108 @@ class AccountPurgeTests(unittest.TestCase):
         self.assertIn("projects", caught.exception.remaining)
         self.assertIn("open_webui", caught.exception.remaining)
         self.assert_target_removed()
+
+    def test_open_webui_purges_only_gate_derived_user(self) -> None:
+        gate_domain = "fictional-gate.example.invalid"
+        gate_email = self.member + "@" + gate_domain
+        other_gate_email = self.other + "@" + gate_domain
+        users = {
+            "target-gate": {"id": "target-gate", "email": gate_email},
+            "target-kratos": {"id": "target-kratos", "email": self.email},
+            "other-gate": {"id": "other-gate", "email": other_gate_email},
+        }
+        deleted: list[str] = []
+
+        class FakeOpenWebUI(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                request = self
+                path = urllib.parse.urlsplit(request.path)
+                if path.path == "/api/v1/users/" and request.command == "GET":
+                    query = urllib.parse.parse_qs(path.query)
+                    address = query["query"][0]
+                    matches = [
+                        user for user in users.values() if user["email"] == address
+                    ]
+                    body = json.dumps(
+                        {"users": matches, "total": len(matches)}
+                    ).encode()
+                    request.send_response(200)
+                    request.send_header("Content-Type", "application/json")
+                    request.send_header("Content-Length", str(len(body)))
+                    request.end_headers()
+                    request.wfile.write(body)
+                    return
+                if (
+                    path.path.startswith("/api/v1/users/")
+                    and request.command == "DELETE"
+                ):
+                    deleted.append(path.path.rsplit("/", 1)[-1])
+                    request.send_response(204)
+                    request.end_headers()
+                    return
+                request.send_error(403)
+
+            def do_DELETE(self) -> None:
+                deleted.append(self.path.rsplit("/", 1)[-1])
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        server = HTTPServer(("127.0.0.1", 0), FakeOpenWebUI)
+        self.addCleanup(server.server_close)
+        server_thread = Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+        self.addCleanup(server.shutdown)
+        with patch.dict(
+            os.environ,
+            {
+                "ATLAS_WEBUI_URL": f"http://127.0.0.1:{server.server_port}",
+                "ATLAS_WEBUI_ADMIN_TOKEN": "fictional-admin-token",
+                "ATLAS_GATE_EMAIL_DOMAIN": gate_domain,
+            },
+        ):
+            with patch(
+                "services.orchestrator.account_purge._purge_projects",
+                side_effect=self.assert_project_member,
+            ):
+                with patch(
+                    "services.orchestrator.account_purge.configured_store",
+                    return_value=self.seed_stores(),
+                ):
+                    purge_member_data(self.member, self.email)
+        self.assertEqual(deleted, ["target-gate"])
+
+    def test_open_webui_absent_gate_user_is_success(self) -> None:
+        class EmptyOpenWebUI(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                body = json.dumps({"users": [], "total": 0}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        server = HTTPServer(("127.0.0.1", 0), EmptyOpenWebUI)
+        self.addCleanup(server.server_close)
+        server_thread = Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+        self.addCleanup(server.shutdown)
+        with patch.dict(
+            os.environ,
+            {
+                "ATLAS_WEBUI_URL": f"http://127.0.0.1:{server.server_port}",
+                "ATLAS_WEBUI_ADMIN_TOKEN": "fictional-admin-token",
+                "ATLAS_GATE_EMAIL_DOMAIN": "fictional-gate.example.invalid",
+            },
+        ):
+            from services.orchestrator.account_purge import _purge_open_webui
+
+            _purge_open_webui(self.member)
 
     def seed_stores(self) -> Store:
         ledger = DailyLedger(self.root / "daily-budget.sqlite")
@@ -165,8 +270,16 @@ class AccountPurgeTests(unittest.TestCase):
     def assert_project_member(self, member: str, email: str) -> None:
         self.assertEqual((member, email), (self.member, self.email))
 
-    def assert_open_webui_email(self, email: str) -> None:
-        self.assertEqual(email, self.email)
+    def assert_open_webui_member(self, member: str) -> None:
+        self.assertEqual(member, self.member)
+
+    def _empty_open_webui(self, request: BaseHTTPRequestHandler) -> None:
+        body = json.dumps({"users": [], "total": 0}).encode()
+        request.send_response(200)
+        request.send_header("Content-Type", "application/json")
+        request.send_header("Content-Length", str(len(body)))
+        request.end_headers()
+        request.wfile.write(body)
 
     def assert_target_removed(self) -> None:
         with sqlite3.connect(self.root / "daily-budget.sqlite") as db:
