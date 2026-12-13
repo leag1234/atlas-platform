@@ -32,3 +32,10 @@ class ImageProfileTests(unittest.TestCase):
             profile["revision"], "e7b7dc27f91deacad38e78976d1f2b499d76a294"
         )
         self.assertEqual(profile["pipeline"], "flux2-klein")
+
+    def test_image_dependency_pins_include_security_fixes(self) -> None:
+        requirements = Path(
+            "services/model-gateway/requirements-image-klein.txt"
+        ).read_text()
+        self.assertIn("diffusers==0.38.0", requirements)
+        self.assertIn("protobuf==6.33.5", requirements)
