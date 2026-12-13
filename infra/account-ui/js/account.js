@@ -12,7 +12,6 @@
   const languageSelect = document.querySelector('[data-account-language]');
   const deleteButton = document.querySelector('[data-account-delete]');
   const deleteNote = document.querySelector('[data-account-delete-note]');
-  const submitButton = form && form.querySelector('[type="submit"]');
   let selectedLanguage = "en";
   let config = { signup_mode: "off", account_deletion_enabled: false };
 
@@ -93,13 +92,14 @@
   }
 
   function setBusy(busy, key) {
-    if (submitButton) {
-      submitButton.disabled = busy;
+    const button = fields && fields.querySelector('button[type="submit"]');
+    if (button) {
+      button.disabled = busy;
       if (busy) {
-        submitButton.dataset.label = submitButton.dataset.label || submitButton.textContent;
-        submitButton.textContent = translate("status.loading");
-      } else if (submitButton.dataset.label) {
-        submitButton.textContent = translate(submitButton.dataset.label);
+        button.dataset.label = button.dataset.label || button.textContent;
+        button.textContent = translate("status.loading");
+      } else if (button.dataset.label) {
+        button.textContent = button.dataset.label;
       }
     }
     if (busy && key) {
@@ -111,12 +111,30 @@
     return node.attributes && String(node.attributes.name || "");
   }
 
+  function nodeLabel(node, fallback) {
+    const label = node.meta && node.meta.label;
+    const source = label && typeof label === "object" ? label.text : label;
+    const text = String(source || fallback || "");
+    const id = label && typeof label === "object" ? String(label.id || "") : "";
+    return id && (translations[selectedLanguage][id] || translations.en[id])
+      ? translations[selectedLanguage][id] || translations.en[id]
+      : text;
+  }
+
   function renderNode(node) {
     if (node.type !== "input" || !inputName(node)) {
       return null;
     }
     const attributes = node.attributes || {};
     const type = attributes.type || "text";
+    if (type === "submit") {
+      const button = document.createElement("button");
+      button.type = "submit";
+      button.name = String(attributes.name);
+      button.value = String(attributes.value || "");
+      button.textContent = nodeLabel(node, attributes.value || attributes.name);
+      return button;
+    }
     if (type === "hidden") {
       const input = document.createElement("input");
       input.type = "hidden";
@@ -142,7 +160,7 @@
 
     const label = document.createElement("label");
     label.setAttribute("for", input.id);
-    label.textContent = (node.meta && node.meta.label) || attributes.name;
+    label.textContent = nodeLabel(node, attributes.name);
     wrapper.append(label, input);
 
     for (const message of node.messages || []) {
@@ -158,6 +176,7 @@
     fields.replaceChildren();
     const hidden = [];
     const visible = [];
+    let submitElement = null;
     for (const node of flow.ui.nodes || []) {
       const element = renderNode(node);
       if (!element) {
@@ -165,9 +184,17 @@
       }
       if (element.type === "hidden") {
         hidden.push(element);
+      } else if (element.type === "submit") {
+        submitElement = submitElement || element;
       } else {
         visible.push(element);
       }
+    }
+    if (submitElement) {
+      if (!submitElement.dataset.label) {
+        submitElement.dataset.label = submitElement.textContent;
+      }
+      visible.push(submitElement);
     }
     fields.append(...hidden, ...visible);
     showMessages(flow.ui.messages || [], false);
@@ -270,7 +297,7 @@
       input.autocomplete = "one-time-code";
       const label = document.createElement("label");
       label.setAttribute("for", input.id);
-      label.textContent = "Invitation code";
+      label.textContent = translate("field.invitation");
       wrapper.append(label, input);
       fields.appendChild(wrapper);
     }
@@ -283,23 +310,34 @@
     const holder = document.createElement("input");
     holder.type = "hidden";
     holder.name = "altcha";
-    holder.value = solution.payload;
+    holder.value = JSON.stringify(solution.payload);
     fields.appendChild(holder);
     clearMessages();
   }
 
-  function collectValues() {
+  function collectValues(submitter) {
     const method = page === "sign-up" ? "password" : page === "sign-in" ? "password" : "code";
-    const values = { method: method };
+    const values = {};
+    const csrf = fields.querySelector('[name="csrf_token"]');
+    if (csrf) {
+      values.csrf_token = csrf.value;
+    }
     for (const input of fields.querySelectorAll("input:not([type='hidden'])")) {
       values[input.name] = input.value;
     }
+    if (submitter && submitter.name) {
+      values[submitter.name] = submitter.value;
+    }
     const transient = {};
-    for (const name of ["altcha", "invitation_code"]) {
+    for (const name of ["invitation_code"]) {
       const input = fields.querySelector('[name="' + name + '"]');
       if (input) {
         transient[name] = input.value;
       }
+    }
+    const altcha = fields.querySelector('[name="altcha"]');
+    if (altcha && altcha.value) {
+      transient.altcha = JSON.parse(altcha.value);
     }
     if (Object.keys(transient).length) {
       values.transient_payload = transient;
@@ -353,10 +391,12 @@
             "Content-Type": "application/json",
             "X-CSRF-Token": csrf ? csrf.value : ""
           },
-          body: JSON.stringify(collectValues())
+          body: JSON.stringify(collectValues(event.submitter))
         }
       );
-      if (body && body.ui) {
+      if (response.redirected && response.url) {
+        global.location.assign(response.url);
+      } else if (body && body.ui) {
         renderFlow(body);
         showContinue(body);
         if (response.ok) {
@@ -406,8 +446,10 @@
     chooseLanguage,
     collectValues,
     messageText,
+    renderNode,
     renderFlow,
     showMessages,
+    nodeLabel,
     translate
   };
 

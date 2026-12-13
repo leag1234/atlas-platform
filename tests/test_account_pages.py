@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from pathlib import Path
+import subprocess
 import unittest
 from typing import Any
 
+import yaml
 from browser_lifecycle import SharedPlaywright
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +49,7 @@ class AccountPagesStaticTest(unittest.TestCase):
             "delete.note",
             "status.loading",
             "status.solving",
+            "field.invitation",
         ]:
             for language in ["fr", "en", "de", "es", "it"]:
                 self.assertIn(f'"{key}":', blocks[language])
@@ -59,6 +63,38 @@ class AccountPagesStaticTest(unittest.TestCase):
                 "account_deletion_enabled": False,
             },
         )
+
+    def test_kratos_compose_uses_static_config_and_environment_overrides(self) -> None:
+        compose = yaml.safe_load(
+            (ROOT / "infra/kratos/compose.example.yml").read_text()
+        )
+        kratos = compose["services"]["kratos"]
+        self.assertEqual(kratos["image"], "oryd/kratos:v1.3.1")
+        self.assertEqual(kratos["command"][:2], ["serve", "-c"])
+        self.assertIn("./kratos.yml:/app/kratos.yml:ro", kratos["volumes"])
+        self.assertNotIn("python", " ".join(kratos["command"]).lower())
+        environment = kratos["environment"]
+        for key in [
+            "DSN",
+            "SERVE_PUBLIC_BASE_URL",
+            "SELFSERVICE_FLOWS_REGISTRATION_ENABLED",
+            "COURIER_SMTP_CONNECTION_URI",
+            "COURIER_SMTP_FROM_ADDRESS",
+            "SECRETS_DEFAULT",
+        ]:
+            self.assertIn(key, environment)
+
+    def test_javascript_regressions_run_with_node(self) -> None:
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        result = subprocess.run(
+            [node, "--test", str(ROOT / "tests/account-ui-render.test.js")],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 class AccountPagesBrowserTest(unittest.TestCase):
@@ -159,6 +195,7 @@ class AccountPagesBrowserTest(unittest.TestCase):
                         "path": path,
                         "body": route.request.post_data_json,
                         "csrf": route.request.headers.get("x-csrf-token"),
+                        "csrf_body": route.request.post_data_json.get("csrf_token"),
                     }
                 )
                 route.fulfill(
@@ -198,7 +235,7 @@ class AccountPagesBrowserTest(unittest.TestCase):
         self.assertEqual(self.page.locator("h1").inner_text(), "Créer un compte")
         self.assertEqual(
             self.page.locator('[for="field-traits.email"]').inner_text(),
-            "E-mail address",
+            "Adresse e-mail",
         )
         self.assertEqual(
             self.page.locator('[name="csrf_token"]').input_value(), "csrf-1"
@@ -207,13 +244,18 @@ class AccountPagesBrowserTest(unittest.TestCase):
         self.page.fill('[name="password"]', "correct-horse-battery")
         self.page.fill('[name="invitation_code"]', "fictional-invite")
         self.page.wait_for_selector('[name="altcha"]')
-        self.page.click('button[type="submit"]')
+        self.assertEqual(
+            self.page.locator('[data-account-fields] button[type="submit"]').count(),
+            1,
+        )
+        self.page.click('[data-account-fields] button[type="submit"]')
         self.page.wait_for_function(
             "document.querySelector('[data-account-continue]') && !document.querySelector('[data-account-continue]').hidden"
         )
         self.assertEqual(len(self.requests), 2)
         self.assertEqual(self.requests[0]["path"], "/account/hook/challenge")
         self.assertEqual(self.requests[1]["csrf"], "csrf-1")
+        self.assertEqual(self.requests[1]["csrf_body"], "csrf-1")
         self.assertEqual(self.requests[1]["body"]["method"], "password")
         self.assertEqual(
             self.requests[1]["body"]["traits.email"], "person@example.test"

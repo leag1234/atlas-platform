@@ -45,7 +45,9 @@ The future deletion endpoint will be added as
 ## Configuration
 
 Copy `config.example.json` to `config.json` at deployment and keep it outside
-version control. The pages read it from `/account/config.json`:
+version control. The pages read it from `/account/config.json`. If that file is
+absent or unreadable, they use the documented defaults:
+`signup_mode: "off"` and `account_deletion_enabled: false`:
 
 - `signup_mode`: `off`, `invite`, or `open`. In `invite` mode the page adds an
   invitation field and sends it in `transient_payload.invitation_code`.

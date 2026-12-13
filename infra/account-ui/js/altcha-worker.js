@@ -12,13 +12,13 @@
   global.addEventListener("message", async function (event) {
     const challenge = event.data;
     if (!challenge || typeof challenge !== "object" || !("challenge" in challenge)) {
-      event.source.postMessage({ error: "invalid_challenge" });
+      self.postMessage({ error: "invalid_challenge" });
       return;
     }
 
     const algorithm = challenge.algorithm || "SHA-256";
     if (algorithm.toUpperCase() !== "SHA-256") {
-      event.source.postMessage({ error: "unsupported_algorithm" });
+      self.postMessage({ error: "unsupported_algorithm" });
       return;
     }
 
@@ -35,7 +35,7 @@
     }
 
     if (number > maxNumber) {
-      event.source.postMessage({ error: "solution_not_found" });
+      self.postMessage({ error: "solution_not_found" });
       return;
     }
 
@@ -46,7 +46,7 @@
       salt: challenge.salt,
       signature: challenge.signature
     };
-    event.source.postMessage({
+    self.postMessage({
       payload,
       fields: {
         algorithm: algorithm,
