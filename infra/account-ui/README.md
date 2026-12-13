@@ -14,6 +14,9 @@ build step.
 - `js/translations.js`: French, English, German, Spanish and Italian strings
 - `assets/account.css` and `assets/atlas-symbol.svg`
 - `config.example.json`: deployment configuration template
+- `courier/templates/`: Kratos verification and recovery email templates. Kratos v1.3.1 does not
+  select courier templates from the identity or flow language, so the valid and invalid variants
+  are neutral bilingual FR/EN templates.
 
 ## Nginx locations
 

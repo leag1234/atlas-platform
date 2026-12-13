@@ -200,6 +200,7 @@
       visible.push(submitElement);
     }
     fields.append(...hidden, ...visible);
+    clearMessages();
     showMessages(flow.ui.messages || [], false);
   }
 
@@ -302,7 +303,12 @@
       label.setAttribute("for", input.id);
       label.textContent = translate("field.invitation");
       wrapper.append(label, input);
-      fields.appendChild(wrapper);
+      const submit = fields.querySelector('button[type="submit"]');
+      if (submit) {
+        fields.insertBefore(wrapper, submit);
+      } else {
+        fields.appendChild(wrapper);
+      }
     }
     showStatus("status.solving");
     const { response, body } = await requestJson("/account/hook/challenge", { credentials: "include" });
@@ -314,7 +320,12 @@
     holder.type = "hidden";
     holder.name = "altcha";
     holder.value = JSON.stringify(solution.payload);
-    fields.appendChild(holder);
+    const submit = fields.querySelector('button[type="submit"]');
+    if (submit) {
+      fields.insertBefore(holder, submit);
+    } else {
+      fields.appendChild(holder);
+    }
     clearMessages();
   }
 
@@ -400,6 +411,11 @@
       if (response.redirected && response.url) {
         global.location.assign(response.url);
       } else if (body && body.ui) {
+        const verification = (body.continue_with || []).map(continueUrl).find(Boolean);
+        if (page === "sign-up" && verification) {
+          global.location.assign(verification);
+          return;
+        }
         renderFlow(body);
         showContinue(body);
         if (response.ok) {
@@ -437,8 +453,11 @@
     if (deleteButton) {
       deleteButton.disabled = !config.account_deletion_enabled;
       deleteNote.hidden = Boolean(config.account_deletion_enabled);
+      if (deleteDialog && deleteDialog.open) {
+        deleteDialog.close();
+      }
       deleteButton.addEventListener("click", function () {
-        if (deleteDialog) deleteDialog.showModal();
+        if (deleteDialog && config.account_deletion_enabled) deleteDialog.showModal();
       });
     }
     if (deleteCancelButton && deleteDialog) {

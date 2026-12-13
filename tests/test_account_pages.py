@@ -81,8 +81,48 @@ class AccountPagesStaticTest(unittest.TestCase):
             "COURIER_SMTP_CONNECTION_URI",
             "COURIER_SMTP_FROM_ADDRESS",
             "SECRETS_DEFAULT",
+            "COURIER_TEMPLATES_ROOT",
         ]:
             self.assertIn(key, environment)
+        self.assertIn(
+            "./courier/templates:/etc/config/courier/templates:ro",
+            kratos["volumes"],
+        )
+        migrate = compose["services"]["kratos-migrate"]
+        self.assertIn(
+            "./courier/templates:/etc/config/courier/templates:ro",
+            migrate["volumes"],
+        )
+        self.assertEqual(
+            migrate["environment"]["COURIER_TEMPLATES_ROOT"],
+            "/etc/config/courier/templates",
+        )
+
+    def test_courier_templates_cover_all_code_variants_in_french_and_english(
+        self,
+    ) -> None:
+        root = ROOT / "infra/kratos/courier/templates"
+        for flow in ("verification_code", "recovery_code"):
+            for variant in ("valid", "invalid"):
+                folder = root / flow / variant
+                for suffix in ("subject", "body", "body.plaintext"):
+                    content = (folder / f"email.{suffix}.gotmpl").read_text()
+                    if suffix == "subject":
+                        self.assertRegex(content, r"Atlas .* / .* Atlas")
+                    else:
+                        self.assertIn("EN / FR", content)
+                        self.assertIn("Bonjour", content)
+                        self.assertIn("Hello", content)
+                self.assertIn("{{ .To }}", (folder / "email.body.gotmpl").read_text())
+                if variant == "valid":
+                    code_field = (
+                        "{{ .VerificationCode }}"
+                        if flow == "verification_code"
+                        else "{{ .RecoveryCode }}"
+                    )
+                    self.assertIn(
+                        code_field, (folder / "email.body.gotmpl").read_text()
+                    )
 
     def test_javascript_regressions_run_with_node(self) -> None:
         node = shutil.which("node")
@@ -267,9 +307,7 @@ class AccountPagesBrowserTest(unittest.TestCase):
             1,
         )
         self.page.click('[data-account-fields] button[type="submit"]')
-        self.page.wait_for_function(
-            "document.querySelector('[data-account-continue]') && !document.querySelector('[data-account-continue]').hidden"
-        )
+        self.page.wait_for_url("**/account/pages/verification?flow=vf-1")
         self.assertEqual(len(self.requests), 2)
         self.assertEqual(self.requests[0]["path"], "/account/hook/challenge")
         self.assertEqual(self.requests[1]["csrf"], "csrf-1")
@@ -289,10 +327,6 @@ class AccountPagesBrowserTest(unittest.TestCase):
         self.assertEqual(
             self.requests[1]["body"]["transient_payload"]["altcha"]["number"], 0
         )
-        self.assertEqual(
-            self.page.locator("[data-account-continue] a").get_attribute("href"),
-            "/account/pages/verification?flow=vf-1",
-        )
         self.assertEqual(self.errors, [])
 
     def test_settings_delete_is_disabled_behind_config_flag(self) -> None:
@@ -302,6 +336,7 @@ class AccountPagesBrowserTest(unittest.TestCase):
             "!document.querySelector('[data-account-delete]').disabled === false"
         )
         self.assertTrue(self.page.locator("[data-account-delete]").is_disabled())
+        self.assertFalse(self.page.locator("[data-account-delete-dialog]").is_visible())
         self.assertFalse(self.page.locator("[data-account-delete-note]").is_hidden())
 
 
