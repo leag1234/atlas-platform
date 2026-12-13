@@ -501,7 +501,18 @@ async def chat(request: Request) -> Response:
                 if not payload.org_id and not payload._api_key_request:
                     from services.orchestrator.skill_catalog import ordinary_catalog
 
-                    payload._skill_catalog = await ordinary_catalog(request)
+                    # The organisation catalog is optional: when the caller's
+                    # identity cannot be resolved for it (for example the
+                    # interface adapter path), the turn keeps the built-in skills
+                    # instead of failing (staging 304: every UI chat answered 401).
+                    try:
+                        payload._skill_catalog = await ordinary_catalog(request)
+                    except ProjectError as exc:
+                        logging.getLogger(__name__).warning(
+                            "skill_catalog_unavailable status=%s",
+                            getattr(exc, "status", ""),
+                        )
+                        payload._skill_catalog = None
             except UploadError as exc:
                 status, code, detail = 413, exc.code, str(exc)
             except ValidationError as exc:
