@@ -84,6 +84,12 @@ services:
       ATLAS_ALTCHA_CHALLENGE_STORE: /data/altcha-challenges.json
       ATLAS_INVITATION_HASHES: /data/invitation-hashes.txt
       ATLAS_USED_INVITATION_HASHES: /data/used-invitation-hashes.txt
+      ATLAS_ACCOUNT_DELETION_ENABLED: ${ATLAS_ACCOUNT_DELETION_ENABLED:-0}
+      ATLAS_ACCOUNT_DELETE_FRESHNESS_SECONDS: ${ATLAS_ACCOUNT_DELETE_FRESHNESS_SECONDS:-900}
+      ATLAS_KRATOS_PUBLIC_URL: http://kratos:4433
+      ATLAS_KRATOS_ADMIN_URL: http://kratos:4434
+      ATLAS_PURGE_URL: ${ATLAS_PURGE_URL:-}
+      ATLAS_PURGE_TOKEN: ${ATLAS_PURGE_TOKEN:-}
     volumes:
       - signup-hook-data:/data
     ports:

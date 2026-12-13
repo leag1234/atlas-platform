@@ -73,6 +73,7 @@ INTERNAL = {
     "services/orchestrator/api_key_admin.py",
     "services/orchestrator/api_key_edge.py",
     "services/orchestrator/api_key_ui.py",
+    "services/orchestrator/account_purge.py",
     "services/orchestrator/app_turn.py",
     "services/orchestrator/artifact_routes.py",
     "services/orchestrator/chat_pipeline.py",

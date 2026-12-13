@@ -20,7 +20,9 @@ the page makes; the interface's own calls got 401 and a Chrome member never got 
 - `gate_vhost.py SRC DST PORT PREFIX`: rewrites an Atlas vhost from `auth_basic` to the gate
   (server-level `auth_request`, `auth_request off` where `auth_basic off` was, the API-key
   location on `/_atlas_gate_api`, member headers and role map on `$atlas_gate_user`, never the
-  unverified `$remote_user`, welcome map aware of the cookie).
+  unverified `$remote_user`, welcome map aware of the cookie). `ATLAS_GATE_EMAIL_DOMAIN`
+  (default `atlas.indidea.org`) is the stable identity-header suffix and the domain used by
+  account deletion to find the member's interface user.
 - `atlas-edge-gate.service.example`: one unit per instance (port, htpasswd, secret file, realm),
   run as www-data.
 

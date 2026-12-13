@@ -12,6 +12,9 @@
   const languageSelect = document.querySelector('[data-account-language]');
   const deleteButton = document.querySelector('[data-account-delete]');
   const deleteNote = document.querySelector('[data-account-delete-note]');
+  const deleteDialog = document.querySelector('[data-account-delete-dialog]');
+  const deleteCancelButton = document.querySelector('[data-account-delete-cancel]');
+  const deleteConfirmButton = document.querySelector('[data-account-delete-confirm]');
   let selectedLanguage = "en";
   let config = { signup_mode: "off", account_deletion_enabled: false };
 
@@ -434,10 +437,44 @@
     if (deleteButton) {
       deleteButton.disabled = !config.account_deletion_enabled;
       deleteNote.hidden = Boolean(config.account_deletion_enabled);
+      deleteButton.addEventListener("click", function () {
+        if (deleteDialog) deleteDialog.showModal();
+      });
+    }
+    if (deleteCancelButton && deleteDialog) {
+      deleteCancelButton.addEventListener("click", function () {
+        deleteDialog.close();
+      });
+    }
+    if (deleteConfirmButton) {
+      deleteConfirmButton.addEventListener("click", deleteAccount);
     }
     if (form) {
       form.addEventListener("submit", submitFlow);
       await loadFlow();
+    }
+  }
+
+  async function deleteAccount() {
+    if (!config.account_deletion_enabled) return;
+    deleteConfirmButton.disabled = true;
+    showStatus("delete.status");
+    try {
+      const response = await fetch("/account/hook/delete", {
+        method: "POST",
+        credentials: "include",
+        headers: { Accept: "application/json" }
+      });
+      if (response.status === 204) {
+        global.location.assign("/account/pages/goodbye");
+        return;
+      }
+      showMessages([{ id: "delete.error", text: translate("delete.error") }], true);
+    } catch (error) {
+      showMessages([{ id: "delete.error", text: translate("delete.error") }], true);
+    } finally {
+      deleteConfirmButton.disabled = false;
+      if (deleteDialog && deleteDialog.open) deleteDialog.close();
     }
   }
 

@@ -300,6 +300,9 @@ class DailyLedger:
             and not any(alias in exempt for alias in aliases)
             and not user.startswith(OWN_BUDGET_PREFIX)
         )
+        monthly_user_limit = _limit("ATLAS_USER_MONTHLY_EUR")
+        if monthly_user_limit is None and user.startswith("k-"):
+            monthly_user_limit = _limit("ATLAS_NEW_ACCOUNT_MONTHLY_EUR")
         limits = (
             (
                 "daily_cost",
@@ -310,7 +313,7 @@ class DailyLedger:
             (
                 "monthly_cost",
                 "month",
-                _limit("ATLAS_USER_MONTHLY_EUR"),
+                monthly_user_limit,
                 _limit("ATLAS_GLOBAL_MONTHLY_EUR"),
             ),
         )

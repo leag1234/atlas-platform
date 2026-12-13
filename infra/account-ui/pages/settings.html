@@ -28,6 +28,14 @@
         <button class="account-actions" type="button" data-account-delete data-i18n="action.delete">Delete account</button>
         <p class="account-note" data-account-delete-note data-i18n="delete.note">Account deletion is not enabled on this instance yet.</p>
       </div>
+      <dialog class="account-card" data-account-delete-dialog>
+        <h2 data-i18n="delete.title">Delete your account?</h2>
+        <p data-i18n="delete.description">This will permanently delete your account and its data. It cannot be undone.</p>
+        <div class="account-field">
+          <button type="button" data-account-delete-cancel data-i18n="delete.cancel">Cancel</button>
+          <button class="account-actions" type="button" data-account-delete-confirm data-i18n="delete.accept">Delete permanently</button>
+        </div>
+      </dialog>
       <label class="account-language" data-i18n-label="language.label">
         <span data-i18n="language.label">Language</span>
         <select data-account-language>
