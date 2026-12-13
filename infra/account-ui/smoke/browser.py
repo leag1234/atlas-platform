@@ -32,6 +32,23 @@ def mailpit_code(address: str) -> str:
     raise RuntimeError("verification code not found")
 
 
+def mailpit_message(address: str) -> dict:
+    for _ in range(60):
+        with urlopen("http://127.0.0.1:8025/api/v1/messages?limit=20") as response:
+            messages = json.load(response).get("messages", [])
+        for message in messages:
+            recipients = message.get("To") or []
+            recipient_addresses = [
+                recipient.get("Address", "")
+                for recipient in recipients
+                if isinstance(recipient, dict)
+            ]
+            if address in recipient_addresses:
+                return message
+        time.sleep(1)
+    raise RuntimeError("verification message not found")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--origin", default="http://127.0.0.1:8099")
@@ -63,6 +80,13 @@ def main() -> None:
         )
         page.on("pageerror", lambda error: errors.append(str(error)))
 
+        static_response = page.request.get(args.origin + "/account/js/account.js")
+        if static_response.status != 200:
+            raise RuntimeError("account static file status: " + str(static_response.status))
+        cache_control = static_response.headers.get("cache-control", "")
+        if cache_control.lower() != "no-cache":
+            raise RuntimeError("account static cache-control: " + cache_control)
+
         page.goto(
             args.origin + "/account/api/self-service/registration/browser",
             wait_until="domcontentloaded",
@@ -88,35 +112,46 @@ def main() -> None:
             "() => document.querySelector('[name=\"altcha\"]')?.value.startsWith('{')"
         )
         field_order = page.evaluate(
-            "() => Array.from(document.querySelectorAll('[data-account-fields] input'))"
+            "() => Array.from("
+            "document.querySelectorAll('[data-account-fields] input, "
+            "[data-account-fields] button[type=\"submit\"]'))"
             ".map((node) => node.name || node.getAttribute('name') || '')"
         )
-        submit_index = len(field_order)
-        if (
-            "invitation_code" in field_order
-            and field_order.index("invitation_code") > submit_index
-        ):
-            raise RuntimeError("sign-up invitation field follows submit")
-        if field_order.index("altcha") > field_order.index("password"):
-            raise RuntimeError("sign-up hidden or invitation fields follow submit")
+        expected_order = [
+            "csrf_token",
+            "traits.email",
+            "password",
+            "invitation_code",
+            "altcha",
+            "method",
+        ]
+        if field_order != expected_order:
+            raise RuntimeError("sign-up field order: " + ", ".join(field_order))
         page.fill('[name="traits.email"]', address)
         page.fill('[name="password"]', password)
+        invitation = page.locator('[name="invitation_code"]')
+        if invitation.count():
+            invitation.fill("atlas-smoke-invitation-113")
         page.wait_for_function(
             "document.querySelector('[name=\\\"altcha\\\"]') && document.querySelector('[name=\\\"altcha\\\"]').value.startsWith('{')"
         )
         page.click('[data-account-fields] button[type="submit"]')
-        page.wait_for_timeout(2000)
-        page.screenshot(path="/tmp/account-after-signup.png")
         page.wait_for_url("**/account/pages/verification?flow=*")
+        page.wait_for_load_state("domcontentloaded")
+        page.screenshot(path="/tmp/account-after-signup.png")
 
+        verification_message = mailpit_message(address)
+        subject = verification_message.get("Subject", "")
+        if "Atlas" not in subject or "Please verify your email address" == subject:
+            raise RuntimeError("verification subject: " + subject)
         code = mailpit_code(address)
         page.goto(args.origin + "/account/api/self-service/verification/browser")
         page.wait_for_url("**/account/pages/verification?flow=*")
         page.wait_for_selector('[name="email"]')
+        expect(page.locator('[for="field-email"]')).to_have_text("Adresse e-mail")
         page.fill('[name="email"]', address)
         page.click('[data-account-fields] button[type="submit"]')
         page.wait_for_selector('[name="code"]')
-        expect(page.locator('[for="field-email"]')).to_have_text("Adresse e-mail")
         expect(
             page.locator('[data-account-fields] button[type="submit"]')
         ).to_have_text("Continuer")
@@ -131,18 +166,12 @@ def main() -> None:
             raise RuntimeError("verification status: " + verification_status)
         if "Loading" in verification_status or "Chargement" in verification_status:
             raise RuntimeError("verification status is stuck: " + verification_status)
+        expect(page.locator("[data-account-continue] a")).to_have_text(
+            "Continuer vers Atlas"
+        )
+        if page.locator("[data-account-continue] a").get_attribute("href") != "/":
+            raise RuntimeError("verified next step does not target Atlas")
 
-        page.goto(args.origin + "/account/api/self-service/login/browser")
-        page.wait_for_url("**/account/pages/sign-in?flow=*")
-        page.wait_for_selector('[name="identifier"]')
-        page.fill('[name="identifier"]', address)
-        page.fill('[name="password"]', password)
-        page.click('[data-account-fields] button[type="submit"]')
-        page.wait_for_url("**/account/pages/settings*")
-        expect(page.locator('[for="field-identifier"]')).to_have_text("Adresse e-mail")
-        expect(
-            page.locator('[data-account-fields] button[type="submit"]')
-        ).to_have_text("Se connecter avec un mot de passe")
         response = page.evaluate(
             "async () => {"
             "  const response = await fetch('/account/api/sessions/whoami',"
@@ -150,24 +179,15 @@ def main() -> None:
             "  return { status: response.status, body: await response.json() };"
             "}"
         )
-        print("whoami", response)
-        body = response["body"]
-        print("whoami", response["status"], body)
-        if response["status"] != 200 or not body.get("active"):
-            raise RuntimeError("session is not active")
-        verified = any(
-            identity.get("verifiable_addresses", [])
-            and all(
-                address_data.get("verified")
-                for address_data in identity["verifiable_addresses"]
-            )
-            for identity in [body.get("identity", {})]
-        )
-        if not verified:
-            raise RuntimeError("address is not verified")
+        if response["status"] != 200 or not response["body"].get("active"):
+            raise RuntimeError("registration did not create a session")
+
+        page.goto(args.origin + "/account/api/self-service/login/browser")
+        page.wait_for_url(args.origin + "/")
+        page.goto(args.origin + "/account/pages/settings")
 
         page.wait_for_selector("[data-account-delete]")
-        if page.locator("[data-account-delete-dialog]").is_visible():
+        if page.locator("[data-account-delete-dialog]").evaluate("node => node.open"):
             raise RuntimeError("account deletion dialog is open on page load")
         if page.locator("[data-account-delete]").is_disabled():
             raise RuntimeError("account deletion is disabled")

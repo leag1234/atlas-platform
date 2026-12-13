@@ -127,11 +127,13 @@ class SignupHookTests(unittest.TestCase):
     def test_registration_hook_is_password_pre_persist_and_interrupts(self) -> None:
         config = self.static_config()
         registration = config["selfservice"]["flows"]["registration"]
-        hook = registration["after"]["password"]["hooks"][0]["config"]
+        hooks = registration["after"]["password"]["hooks"]
+        hook = hooks[0]["config"]
         self.assertNotIn("before", registration)
         self.assertTrue(registration["enable_legacy_one_step"])
         self.assertEqual(hook["body"], "file:///etc/config/registration-body.jsonnet")
         self.assertTrue(hook["response"]["parse"])
+        self.assertEqual([item["hook"] for item in hooks], ["web_hook", "session"])
 
     def test_registration_is_password_only(self) -> None:
         config = self.static_config()
