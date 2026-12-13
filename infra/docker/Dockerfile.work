@@ -9,4 +9,8 @@ FROM ghcr.io/open-webui/open-terminal@sha256:3d52176700f2442e20556ef129ae9806133
 USER root
 COPY infra/docker/install-go.sh /usr/local/share/atlas/install-go.sh
 RUN sh /usr/local/share/atlas/install-go.sh
+# resvg-py and Pillow (same pins as requirements-dev.txt) so skills that draw
+# SVG (skills/graphic-exploration/board.py) render inside Work commands.
+COPY infra/docker/install-python-svg.sh /usr/local/share/atlas/install-python-svg.sh
+RUN sh /usr/local/share/atlas/install-python-svg.sh
 USER user

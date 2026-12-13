@@ -8,7 +8,8 @@ in the output directory. Each variant is drawn at 120, 64, 48, 32, 24 and
 16 px, in a round crop and in a rounded square, on a light row and a dark
 row, with the palette and a WCAG contrast ratio for text colours.
 
-Rendering uses resvg (``resvg_py``, already in the Work sandbox image) and
+Rendering uses resvg (``resvg_py``, baked into the Work sandbox image by
+infra/docker/install-python-svg.sh, same pin as requirements-dev.txt) and
 Pillow for masks and composition. The helper is deterministic: same inputs,
 same bytes. It refuses non-SVG input and any SVG carrying a remote
 reference or a script.
