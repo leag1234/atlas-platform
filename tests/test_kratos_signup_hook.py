@@ -8,12 +8,9 @@ import tempfile
 from http.server import ThreadingHTTPServer
 from typing import Any, Iterator
 from pathlib import Path
-from unittest import mock
 
 import yaml
 
-from infra.kratos.generate_config import main as generate_config
-from infra.kratos.generate_config import registration_enabled
 from infra.kratos.signup_hook import (
     Settings,
     SignupHookHandler,
@@ -45,9 +42,34 @@ class SignupHookTests(unittest.TestCase):
 
     def test_valid_solution_is_accepted_and_replay_is_rejected(self) -> None:
         challenge, number = make_challenge(self.settings, now=1000)
-        solution = dict(challenge, number=number)
+        solution = {
+            key: value
+            for key, value in dict(challenge, number=number).items()
+            if key != "maxnumber"
+        }
         self.assertTrue(verify_solution(self.settings, solution, now=1000))
         self.assertFalse(verify_solution(self.settings, solution, now=1000))
+
+    def test_solution_field_order_does_not_affect_replay_check(self) -> None:
+        challenge, number = make_challenge(self.settings, now=1000)
+        solution = dict(challenge, number=number)
+        reordered = {
+            "number": solution["number"],
+            "signature": solution["signature"],
+            "salt": solution["salt"],
+            "challenge": solution["challenge"],
+            "algorithm": solution["algorithm"],
+        }
+        self.assertTrue(verify_solution(self.settings, reordered, now=1000))
+
+    def test_solution_without_maxnumber_is_accepted(self) -> None:
+        challenge, number = make_challenge(self.settings, now=1000)
+        solution = {
+            key: value
+            for key, value in dict(challenge, number=number).items()
+            if key != "maxnumber"
+        }
+        self.assertTrue(verify_solution(self.settings, solution, now=1000))
 
     def test_invalid_solution_is_rejected(self) -> None:
         challenge, number = make_challenge(self.settings, now=1000)
@@ -89,14 +111,18 @@ class SignupHookTests(unittest.TestCase):
         self.assertEqual(results.count(False), 7)
 
     def test_off_mode_disables_registration(self) -> None:
-        self.assertEqual(registration_enabled("off"), "false")
-        self.assertEqual(registration_enabled("invite"), "true")
-        self.assertEqual(registration_enabled("open"), "true")
-        with self.assertRaises(ValueError):
-            registration_enabled("unexpected")
+        compose = yaml.safe_load(
+            (Path(__file__).parents[1] / "infra/kratos/compose.example.yml").read_text()
+        )
+        kratos = compose["services"]["kratos"]
+        self.assertEqual(
+            kratos["environment"]["SELFSERVICE_FLOWS_REGISTRATION_ENABLED"],
+            "${ATLAS_SIGNUP_REGISTRATION_ENABLED:?set ATLAS_SIGNUP_REGISTRATION_ENABLED}",
+        )
+        self.assertNotIn("python", yaml.dump(kratos))
 
     def test_registration_hook_is_password_pre_persist_and_interrupts(self) -> None:
-        config = self.generated_config("open")
+        config = self.static_config()
         registration = config["selfservice"]["flows"]["registration"]
         hook = registration["after"]["password"]["hooks"][0]["config"]
         self.assertNotIn("before", registration)
@@ -105,7 +131,7 @@ class SignupHookTests(unittest.TestCase):
         self.assertTrue(hook["response"]["parse"])
 
     def test_registration_is_password_only(self) -> None:
-        config = self.generated_config("open")
+        config = self.static_config()
         methods = config["selfservice"]["methods"]
         self.assertNotIn("methods", config)
         self.assertTrue(methods["password"]["enabled"])
@@ -182,24 +208,12 @@ class SignupHookTests(unittest.TestCase):
             server.server_close()
             thread.join()
 
-    def generated_config(self, signup_mode: str) -> dict[str, Any]:
-        with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory) / "kratos.yml"
-            destination = Path(directory) / "generated-kratos.yml"
-            source.write_text(
-                (Path(__file__).parents[1] / "infra/kratos/kratos.yml").read_text()
-            )
-            environment = {
-                "ATLAS_SIGNUP": signup_mode,
-            }
-            with mock.patch.dict("os.environ", environment, clear=False):
-                with mock.patch(
-                    "sys.argv", ["generate_config.py", str(source), str(destination)]
-                ):
-                    generate_config()
-            config = yaml.safe_load(destination.read_text())
-            assert isinstance(config, dict)
-            return config
+    def static_config(self) -> dict[str, Any]:
+        config = yaml.safe_load(
+            (Path(__file__).parents[1] / "infra/kratos/kratos.yml").read_text()
+        )
+        assert isinstance(config, dict)
+        return config
 
 
 if __name__ == "__main__":

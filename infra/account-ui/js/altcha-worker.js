@@ -23,13 +23,12 @@
     }
 
     const maxNumber = Number(challenge.maxnumber || challenge.max_number || 100000);
-    const prefix = challenge.salt + ":" + challenge.challenge + ":";
     let number = 0;
     let hash = "";
 
     while (number <= maxNumber) {
-      hash = await sha256(prefix + number);
-      if (hash.startsWith("000000")) {
+      hash = await sha256(challenge.salt + number);
+      if (hash === challenge.challenge) {
         break;
       }
       number += 1;

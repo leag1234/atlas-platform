@@ -1,20 +1,20 @@
 serve:
   public:
-    base_url: ${ATLAS_PUBLIC_BASE_URL}/account/api
+    base_url: http://127.0.0.1:4433
     host: 0.0.0.0
     port: 4433
   admin:
     host: 127.0.0.1
     port: 4434
 
-dsn: ${KRATOS_DSN}
+dsn: postgres://kratos:replace-me@postgres:5432/kratos?sslmode=disable
 
 selfservice:
-  default_browser_return_url: ${ATLAS_PUBLIC_BASE_URL}/account/
+  default_browser_return_url: http://127.0.0.1:4433/account/
   flows:
     registration:
-      enabled: ${ATLAS_SIGNUP_REGISTRATION_ENABLED}
-      ui_url: ${ATLAS_PUBLIC_BASE_URL}/account/pages/sign-up
+      enabled: true
+      ui_url: http://127.0.0.1:4433/account/pages/sign-up
       enable_legacy_one_step: true
       after:
         password:
@@ -27,19 +27,19 @@ selfservice:
                 response:
                   parse: true
     login:
-      ui_url: ${ATLAS_PUBLIC_BASE_URL}/account/pages/sign-in
+      ui_url: http://127.0.0.1:4433/account/pages/sign-in
     verification:
       enabled: true
-      ui_url: ${ATLAS_PUBLIC_BASE_URL}/account/pages/verification
+      ui_url: http://127.0.0.1:4433/account/pages/verification
       use: code
     recovery:
       enabled: true
-      ui_url: ${ATLAS_PUBLIC_BASE_URL}/account/pages/recovery
+      ui_url: http://127.0.0.1:4433/account/pages/recovery
       use: code
     settings:
-      ui_url: ${ATLAS_PUBLIC_BASE_URL}/account/pages/settings
+      ui_url: http://127.0.0.1:4433/account/pages/settings
     error:
-      ui_url: ${ATLAS_PUBLIC_BASE_URL}/account/pages/error
+      ui_url: http://127.0.0.1:4433/account/pages/error
   methods:
     password:
       enabled: true
@@ -53,8 +53,8 @@ session:
 
 courier:
   smtp:
-    connection_uri: ${KRATOS_SMTP_URL}
-    from_address: ${KRATOS_SMTP_FROM_ADDRESS}
+    connection_uri: smtp://mailpit:1025/?disable_starttls=true
+    from_address: accounts@atlas.example
 
 identity:
   default_schema_id: account
@@ -64,4 +64,6 @@ identity:
 
 secrets:
   default:
-    - ${KRATOS_SECRET}
+    - replace-me-secret-123
+cookies:
+  same_site: Lax
