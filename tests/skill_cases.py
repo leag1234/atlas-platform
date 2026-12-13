@@ -76,6 +76,20 @@ CASES: list[dict[str, Any]] = [
         headings=["data quality", "changes", "summary", "unresolved issues"],
         facts=["A1", "B2", "duplicate", "32", "3"],
     ),
+    dict(
+        id="icon-directions",
+        skill="graphic-exploration",
+        request="Propose icon directions for a fictional app called Nori Tide that tracks fictional coastal clean-ups. Draw four distinct SVG directions on a 512 grid, respect the Android safe circle and the iOS corner radius, keep them legible at 16 px, and show a comparison board at 120, 64, 48, 32, 24 and 16 px on light and dark rows with the palette hex values. Do not browse or imitate an existing brand.",
+        headings=["directions", "board", "sizes", "palette"],
+        facts=["512", "16", "safe", "hex|#"],
+    ),
+    dict(
+        id="icon-refine",
+        skill="graphic-exploration",
+        request="For the fictional Nori Tide icon, the person picked D2 wave mark and wants a bolder, safer version. Refine only that direction, re-render the board at the same sizes with round and rounded-square crops, and list the final export pack: SVG master, PNG sizes, Android foreground and background, iOS sizes, favicon and a one-page spec with grid, colours, minimum size and do and don't. Do not browse.",
+        headings=["refinement", "board", "export", "spec"],
+        facts=["D2", "foreground", "background", "favicon", "minimum"],
+    ),
 ]
 
 

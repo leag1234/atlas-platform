@@ -13,6 +13,10 @@ USER root
 COPY infra/docker/install-go.sh /usr/local/share/atlas/install-go.sh
 RUN sh /usr/local/share/atlas/install-go.sh
 
+# Same SVG rasteriser as the Work image (skills/graphic-exploration/board.py).
+COPY infra/docker/install-python-svg.sh /usr/local/share/atlas/install-python-svg.sh
+RUN sh /usr/local/share/atlas/install-python-svg.sh
+
 RUN if ! command -v node >/dev/null 2>&1; then \
         apt-get update \
         && apt-get install -y --no-install-recommends nodejs npm \

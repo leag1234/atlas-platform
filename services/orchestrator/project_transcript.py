@@ -682,9 +682,13 @@ async def process_scoped_project(request: ChatRequest, item: Interaction) -> Non
             from services.orchestrator.skill_tools import SkillTools
 
             if os.environ.get("ATLAS_SKILLS_ENABLED") == "1":
+                from services.orchestrator.skill_switches import graphic_enabled
+
                 context_tools.skills = await SkillTools.connect(
                     broker, telemetry=item.skills_loaded
                 )
+                if not graphic_enabled(request):
+                    context_tools.skills.entries.pop("graphic-exploration", None)
                 if context_tools.skills.entries:
                     model.tools.append(context_tools.skills.declaration())
             guidance = recurring_guidance(request.user_text, scoped.lang)

@@ -3145,9 +3145,13 @@ async def _process(
     from services.orchestrator.skill_tools import SkillTools, offer
 
     if os.environ.get("ATLAS_SKILLS_ENABLED") == "1":
+        from services.orchestrator.skill_switches import graphic_enabled
+
         tools.skills = await SkillTools.connect(
             request._skill_catalog, telemetry=item.skills_loaded
         )
+        if not graphic_enabled(request):
+            tools.skills.entries.pop("graphic-exploration", None)
         if tools.skills.entries and not appearance:
             model.tools = offer(model.tools, tools.skills.declaration())
     if tools.recall_messages is not None and not appearance:

@@ -69,6 +69,25 @@ class WorkImageBuildTests(unittest.TestCase):
             )
             self.assertIn("RUN sh /usr/local/share/atlas/install-go.sh", text, name)
 
+    def test_work_images_bake_the_pinned_svg_rasteriser(self) -> None:
+        # skills/graphic-exploration/board.py renders SVG inside Work commands;
+        # the pins must match requirements-dev.txt (pictures-by-code path).
+        pins = dict(
+            line.split("==", 1)
+            for line in (ROOT / "requirements-dev.txt").read_text().splitlines()
+            if line.startswith(("resvg-py==", "Pillow=="))
+        )
+        self.assertEqual(set(pins), {"resvg-py", "Pillow"})
+        script = (DOCKER / "install-python-svg.sh").read_text()
+        for package, version in pins.items():
+            self.assertIn(f"{package}=={version}", script)
+        self.assertIn("--only-binary :all:", script)
+        for name in ("Dockerfile.work", "Dockerfile.opencode-engine"):
+            text = (DOCKER / name).read_text()
+            self.assertIn(
+                "RUN sh /usr/local/share/atlas/install-python-svg.sh", text, name
+            )
+
     def test_go_archive_is_pinned_and_verified(self) -> None:
         script = (DOCKER / "install-go.sh").read_text()
         self.assertRegex(script, r"(?m)^GO_VERSION=1\.\d+\.\d+$")
