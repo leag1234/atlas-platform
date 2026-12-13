@@ -7,7 +7,8 @@ build step.
 ## Files
 
 - `pages/sign-up.html`, `pages/sign-in.html`, `pages/verification.html`,
-  `pages/recovery.html`, `pages/settings.html`, `pages/error.html`
+  `pages/recovery.html`, `pages/settings.html`, `pages/goodbye.html`,
+  `pages/error.html`
 - `js/account.js`: generic Kratos `flow.ui.nodes` renderer and JSON submissions
 - `js/altcha-worker.js`: SHA-256 ALTCHA proof-of-work solver
 - `js/translations.js`: French, English, German, Spanish and Italian strings
@@ -33,14 +34,19 @@ location = /account/hook/challenge {
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 }
 
+location = /account/hook/delete {
+    proxy_pass http://127.0.0.1:8080/delete;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+
 location /account/ {
     alias /opt/atlas/infra/account-ui/;
     try_files $uri $uri.html $uri/ =404;
 }
 ```
 
-The future deletion endpoint will be added as
-`location = /account/hook/delete` when the server-side handler exists.
 
 ## Configuration
 
@@ -52,7 +58,12 @@ absent or unreadable, they use the documented defaults:
 - `signup_mode`: `off`, `invite`, or `open`. In `invite` mode the page adds an
   invitation field and sends it in `transient_payload.invitation_code`.
 - `account_deletion_enabled`: `false` keeps the deletion button disabled with a
-  note; `true` will enable the future `/account/hook/delete` call.
+  note; `true` enables the `/account/hook/delete` call.
+
+The signup hook also accepts `ATLAS_ACCOUNT_DELETION_ENABLED`,
+`ATLAS_ACCOUNT_DELETE_FRESHNESS_SECONDS`, `ATLAS_PURGE_URL`, and
+`ATLAS_PURGE_TOKEN`. Deletion requires an active, verified session whose
+`authenticated_at` timestamp is within the freshness window.
 
 The ALTCHA solution is always sent for sign-up as
 `transient_payload.altcha`. Kratos field lists are not hard-coded: all visible

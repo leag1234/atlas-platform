@@ -58,6 +58,40 @@ class DailyBudgetTests(unittest.TestCase):
             self.assertEqual(caught.exception.category, "global_monthly_cost")
             self.assertIn("Monthly", caught.exception.message)
 
+    def test_new_account_monthly_cap_applies_only_to_k_members_when_set(self) -> None:
+        env = {"ATLAS_NEW_ACCOUNT_MONTHLY_EUR": "1"}
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.dict(os.environ, env, clear=True),
+        ):
+            ledger = DailyLedger(Path(root) / "ledger.sqlite")
+            ledger.reserve_cost("k-0123456789abcdef", Decimal("0.80"), "en")
+            with self.assertRaises(BudgetRefusal) as caught:
+                ledger.reserve_cost("k-0123456789abcdef", Decimal("0.30"), "en")
+            self.assertEqual(caught.exception.category, "monthly_cost")
+            ledger.reserve_cost("legacy-user", Decimal("1.10"), "en")
+
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.dict(os.environ, {}, clear=True),
+        ):
+            ledger = DailyLedger(Path(root) / "ledger.sqlite")
+            ledger.reserve_cost("k-0123456789abcdef", Decimal("1.10"), "en")
+
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.dict(
+                os.environ,
+                {
+                    "ATLAS_USER_MONTHLY_EUR": "2",
+                    "ATLAS_NEW_ACCOUNT_MONTHLY_EUR": "1",
+                },
+                clear=True,
+            ),
+        ):
+            ledger = DailyLedger(Path(root) / "ledger.sqlite")
+            ledger.reserve_cost("k-0123456789abcdef", Decimal("1.10"), "en")
+
     def test_exempt_users_skip_user_caps_but_not_instance_caps(self) -> None:
         env = {
             "ATLAS_USER_MONTHLY_EUR": "1",

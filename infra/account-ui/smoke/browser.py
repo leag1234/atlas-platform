@@ -128,6 +128,33 @@ def main() -> None:
         )
         if not verified:
             raise RuntimeError("address is not verified")
+
+        page.wait_for_selector("[data-account-delete]")
+        if page.locator("[data-account-delete]").is_disabled():
+            raise RuntimeError("account deletion is disabled")
+        page.click("[data-account-delete]")
+        page.wait_for_selector("[data-account-delete-dialog]")
+        expect(page.locator("[data-account-delete-dialog] h2")).to_have_text(
+            "Supprimer votre compte ?"
+        )
+        page.click("[data-account-delete-confirm]")
+        page.wait_for_url("**/account/pages/goodbye*")
+        page.wait_for_function(
+            "document.querySelector('h1')?.textContent ==="
+            " 'Votre compte est supprimé'"
+        )
+        expect(page.locator("h1")).to_have_text("Votre compte est supprimé")
+        response = page.evaluate(
+            "async () => {"
+            "  const response = await fetch('/account/api/sessions/whoami',"
+            "    { credentials: 'include', headers: { Accept: 'application/json' } });"
+            "  let body = null;"
+            "  try { body = await response.json(); } catch (error) {}"
+            "  return { status: response.status, body };"
+            "}"
+        )
+        if response["status"] == 200 and response["body"].get("active"):
+            raise RuntimeError("session remains active after deletion")
         print(json.dumps({"address": address, "active": True, "verified": True}))
         browser.close()
 

@@ -105,6 +105,27 @@ class KeyTests(unittest.TestCase):
                 },
             )
 
+    def test_delete_removes_key_and_all_child_records(self) -> None:
+        row, _ = self.create(member_id="k-0123456789abcdef")
+        request_id = self.store.reserve(row["id"], 1000)
+        self.store.finish(request_id, 1000)
+        self.store.delete(row["id"])
+        with self.store.connection() as db:
+            counts = [
+                db.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE "
+                    + ("id=?" if table == "api_keys" else "key_id=?"),
+                    (row["id"],),
+                ).fetchone()[0]
+                for table in (
+                    "api_keys",
+                    "api_key_requests",
+                    "api_key_daily_summary",
+                    "api_key_audit",
+                )
+            ]
+        self.assertEqual(counts, [0, 0, 0, 0])
+
     def test_stable_self_service_key_uses_weekly_own_budget(self) -> None:
         with patch.dict(os.environ, {"ATLAS_STABLE": "1"}):
             row, _ = self.create(

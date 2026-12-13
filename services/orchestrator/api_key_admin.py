@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from services.orchestrator.api_keys import ALL_SCOPES, configured_store
+from services.orchestrator.account_purge import PurgeError, purge_member_data
 from services.orchestrator.key_subject import SubjectError, resolve_login
 from services.orchestrator.dev_auth import Store as DeveloperStore
 
@@ -45,6 +46,12 @@ class CreateKey(BaseModel):
     weekly_micro_eur: int | None = Field(default=100000000, ge=1)
     own_budget: bool = False
     privacy: Literal["standard", "strict"] = "standard"
+
+
+class PurgeAccount(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    member_id: str = Field(min_length=1, max_length=320)
+    email: str = Field(min_length=3, max_length=320)
 
 
 @app.middleware("http")
@@ -122,6 +129,21 @@ async def create_key(body: CreateKey) -> JSONResponse:
 @app.delete("/keys/{key_id}")
 def revoke_key(key_id: str) -> Response:
     configured_store().revoke(key_id)
+    return Response(status_code=204)
+
+
+@app.post("/accounts/purge")
+def purge_account(body: PurgeAccount) -> Response:
+    try:
+        purge_member_data(body.member_id, body.email)
+    except PurgeError as exc:
+        return JSONResponse(
+            {"error": "purge_incomplete", "remaining": exc.remaining}, status_code=503
+        )
+    except ValueError:
+        return JSONResponse({"error": "invalid_member"}, status_code=400)
+    except Exception:
+        return JSONResponse({"error": "purge_failed"}, status_code=503)
     return Response(status_code=204)
 
 

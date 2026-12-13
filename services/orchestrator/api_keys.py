@@ -456,6 +456,13 @@ class Store(DeveloperStore):
             )
         self.audit("revoke", developer)
 
+    def delete(self, developer: str) -> None:
+        with self.connection() as db:
+            db.execute("DELETE FROM api_key_audit WHERE key_id=?", (developer,))
+            db.execute("DELETE FROM api_key_requests WHERE key_id=?", (developer,))
+            db.execute("DELETE FROM api_key_daily_summary WHERE key_id=?", (developer,))
+            db.execute("DELETE FROM api_keys WHERE id=?", (developer,))
+
     def usage(self, developer: str) -> dict[str, object]:
         owner = self.get(developer)
         day, week = self.day(), self.week()

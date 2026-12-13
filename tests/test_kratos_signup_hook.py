@@ -5,13 +5,16 @@ import urllib.request
 import threading
 import unittest
 import tempfile
+from datetime import datetime, timedelta, timezone
 from http.server import ThreadingHTTPServer
 from typing import Any, Iterator
 from pathlib import Path
+from urllib.error import HTTPError
 
 import yaml
 
 from infra.kratos.signup_hook import (
+    DeleteRefused,
     Settings,
     SignupHookHandler,
     consume_invitation,
@@ -189,6 +192,146 @@ class SignupHookTests(unittest.TestCase):
         self.assertEqual(payload["algorithm"], "SHA-256")
         self.assertIn("challenge", payload)
         self.assertIn("signature", payload)
+
+    def test_delete_accepts_fresh_verified_session(self) -> None:
+        calls: list[tuple[str, str]] = []
+        session = self.verified_session()
+        with self.launch_delete_hook(
+            session,
+            purge=lambda member, email: calls.append(("purge", f"{member}:{email}")),
+            delete_identity=lambda identity_id: calls.append(("identity", identity_id)),
+        ) as port:
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{port}/delete",
+                data=b"{}",
+                headers={
+                    "Content-Type": "application/json",
+                    "Cookie": "kratos_session=fictional",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(request) as response:
+                self.assertEqual(response.status, 204)
+        self.assertEqual(
+            calls,
+            [
+                ("purge", "k-ea15a79c0187bb58:fictional@example.invalid"),
+                ("identity", "fictional-id"),
+            ],
+        )
+
+    def test_delete_refuses_session_outside_freshness_window(self) -> None:
+        calls: list[str] = []
+        session = self.verified_session(
+            authenticated_at=datetime.now(timezone.utc) - timedelta(seconds=901)
+        )
+        with self.launch_delete_hook(
+            session,
+            purge=lambda *args: calls.append("purge"),
+            delete_identity=lambda *args: calls.append("identity"),
+        ) as port:
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{port}/delete",
+                data=b"{}",
+                headers={
+                    "Content-Type": "application/json",
+                    "Cookie": "kratos_session=fictional",
+                },
+                method="POST",
+            )
+            with self.assertRaises(HTTPError) as caught:
+                urllib.request.urlopen(request)
+        self.assertEqual(caught.exception.code, 401)
+        self.assertEqual(
+            json.loads(caught.exception.read()), {"error": "stale_session"}
+        )
+        self.assertEqual(calls, [])
+
+    def test_delete_keeps_identity_when_data_purge_fails(self) -> None:
+        calls: list[str] = []
+
+        def purge(member: str, email: str) -> None:
+            calls.append("purge")
+            raise DeleteRefused(503, "purge_incomplete")
+
+        with self.launch_delete_hook(
+            self.verified_session(),
+            purge=purge,
+            delete_identity=lambda *args: calls.append("identity"),
+        ) as port:
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{port}/delete",
+                data=b"{}",
+                headers={
+                    "Content-Type": "application/json",
+                    "Cookie": "kratos_session=fictional",
+                },
+                method="POST",
+            )
+            with self.assertRaises(HTTPError) as caught:
+                urllib.request.urlopen(request)
+        self.assertEqual(caught.exception.code, 503)
+        self.assertEqual(
+            json.loads(caught.exception.read()), {"error": "purge_incomplete"}
+        )
+        self.assertEqual(calls, ["purge"])
+
+    def verified_session(
+        self, authenticated_at: datetime | None = None
+    ) -> dict[str, Any]:
+        return {
+            "active": True,
+            "authenticated_at": (
+                authenticated_at or datetime.now(timezone.utc) - timedelta(seconds=60)
+            ).isoformat(),
+            "identity": {
+                "id": "fictional-id",
+                "verifiable_addresses": [
+                    {"value": "fictional@example.invalid", "verified": True}
+                ],
+            },
+        }
+
+    @contextlib.contextmanager
+    def launch_delete_hook(
+        self,
+        session: dict[str, Any],
+        *,
+        purge: Any,
+        delete_identity: Any,
+    ) -> Iterator[int]:
+        settings = Settings(
+            {
+                "ATLAS_ACCOUNT_DELETION_ENABLED": "1",
+                "ATLAS_ACCOUNT_DELETE_FRESHNESS_SECONDS": "900",
+                "ATLAS_PURGE_URL": "http://127.0.0.1",
+                "ATLAS_PURGE_TOKEN": "fictional-token",
+            }
+        )
+
+        class Handler(SignupHookHandler):
+            def kratos_session(self) -> dict[str, Any]:
+                return dict(session)
+
+            def purge_member(self, member: str, email: str) -> None:
+                purge(member, email)
+
+            def delete_identity(self, identity_id: str) -> None:
+                delete_identity(identity_id)
+
+        server = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            lambda *args, **kwargs: Handler(*args, settings=settings, **kwargs),
+        )
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield port
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
 
     @contextlib.contextmanager
     def launch_hook(self) -> Iterator[int]:

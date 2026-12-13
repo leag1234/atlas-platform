@@ -3,16 +3,22 @@ import argparse
 import fcntl
 import hashlib
 import hmac
+import logging
 import json
 import os
 import urllib.parse
 import secrets
 import time
 from collections.abc import Mapping
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
+
+log = logging.getLogger("atlas.signup_hook")
 
 class Settings:
     def __init__(self, environ: Mapping[str, str] | None = None) -> None:
@@ -32,6 +38,27 @@ class Settings:
         self.used_invitation_hashes = Path(
             environ.get("ATLAS_USED_INVITATION_HASHES", "used-invitation-hashes.txt")
         )
+        self.account_deletion_enabled = (
+            environ.get("ATLAS_ACCOUNT_DELETION_ENABLED", "0") == "1"
+        )
+        self.kratos_public_url = environ.get(
+            "ATLAS_KRATOS_PUBLIC_URL", "http://127.0.0.1:4433"
+        ).rstrip("/")
+        self.kratos_admin_url = environ.get(
+            "ATLAS_KRATOS_ADMIN_URL", "http://127.0.0.1:4434"
+        ).rstrip("/")
+        self.delete_freshness_seconds = int(
+            environ.get("ATLAS_ACCOUNT_DELETE_FRESHNESS_SECONDS", "900")
+        )
+        self.purge_url = environ.get("ATLAS_PURGE_URL", "").rstrip("/")
+        self.purge_token = environ.get("ATLAS_PURGE_TOKEN", "")
+
+
+class DeleteRefused(Exception):
+    def __init__(self, status: int, code: str) -> None:
+        super().__init__(code)
+        self.status = status
+        self.code = code
 
 
 def make_challenge(
@@ -190,6 +217,9 @@ class SignupHookHandler(BaseHTTPRequestHandler):
         self.send_json(200, payload)
 
     def do_POST(self) -> None:
+        if self.path == "/delete":
+            self.delete_account()
+            return
         if self.path != "/registration":
             self.send_json(404, {"error": "not_found"})
             return
@@ -219,6 +249,129 @@ class SignupHookHandler(BaseHTTPRequestHandler):
             )
             return
         self.send_json(200, {})
+
+    def delete_account(self) -> None:
+        if not self.settings.account_deletion_enabled:
+            self.send_json(404, {"error": "not_found"})
+            return
+        try:
+            session = dict(self.kratos_session())
+            identity_id, email = self.deletable_identity(session)
+            member = "k-" + hashlib.sha256(identity_id.encode()).hexdigest()[:16]
+            self.purge_member(member, email)
+            self.delete_identity(identity_id)
+            self.send_response(204)
+            self.end_headers()
+        except DeleteRefused as error:
+            self.send_json(error.status, {"error": error.code})
+        except Exception:
+            self.send_json(503, {"error": "deletion_failed"})
+
+    def kratos_session(self) -> dict[str, Any]:
+        cookie = self.headers.get("Cookie", "")
+        if not cookie:
+            raise DeleteRefused(401, "unauthenticated")
+        request = Request(
+            self.settings.kratos_public_url + "/sessions/whoami",
+            headers={"Cookie": cookie, "Accept": "application/json"},
+        )
+        try:
+            with urlopen(request, timeout=10) as response:
+                if response.status != 200:
+                    raise DeleteRefused(401, "unauthenticated")
+                body = json.loads(response.read())
+        except DeleteRefused:
+            raise
+        except (HTTPError, URLError, json.JSONDecodeError):
+            raise DeleteRefused(503, "account_service_unavailable") from None
+        if not isinstance(body, dict) or body.get("active") is not True:
+            raise DeleteRefused(401, "unauthenticated")
+        return body
+
+    def deletable_identity(self, session: dict[str, Any]) -> tuple[str, str]:
+        identity = session.get("identity")
+        if not isinstance(identity, dict):
+            raise DeleteRefused(401, "unauthenticated")
+        identity_id = str(identity.get("id", ""))
+        addresses_value = identity.get("verifiable_addresses")
+        addresses = addresses_value if isinstance(addresses_value, list) else []
+        verified = (
+            isinstance(addresses, list)
+            and addresses
+            and all(
+                isinstance(address, dict) and address.get("verified") is True
+                for address in addresses
+            )
+        )
+        email = next(
+            (
+                str(address.get("value", ""))
+                for address in addresses
+                if isinstance(address, dict) and address.get("verified") is True
+            ),
+            "",
+        )
+        if not identity_id or not verified or not email:
+            raise DeleteRefused(403, "identity_not_verified")
+        authenticated_at = session.get("authenticated_at")
+        try:
+            authenticated = datetime.fromisoformat(
+                str(authenticated_at).replace("Z", "+00:00")
+            )
+        except (TypeError, ValueError):
+            raise DeleteRefused(401, "stale_session") from None
+        if authenticated.tzinfo is None:
+            raise DeleteRefused(401, "stale_session")
+        age = datetime.now(timezone.utc).timestamp() - authenticated.timestamp()
+        if age < 0 or age > self.settings.delete_freshness_seconds:
+            raise DeleteRefused(401, "stale_session")
+        return identity_id, email
+
+    def purge_member(self, member: str, email: str) -> None:
+        if not self.settings.purge_url or not self.settings.purge_token:
+            raise DeleteRefused(503, "purge_unavailable")
+        body = json.dumps({"member_id": member, "email": email}).encode()
+        request = Request(
+            self.settings.purge_url + "/accounts/purge",
+            data=body,
+            headers={
+                "Authorization": "Bearer " + self.settings.purge_token,
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urlopen(request, timeout=30) as response:
+                if response.status != 204:
+                    raise DeleteRefused(503, "purge_incomplete")
+        except HTTPError as error:
+            if error.code == 503:
+                try:
+                    remaining = json.loads(error.read()).get("remaining", [])
+                except (ValueError, json.JSONDecodeError, AttributeError):
+                    remaining = []
+                log.warning(
+                    "account_purge_incomplete stores=%s",
+                    ",".join(str(store) for store in remaining),
+                )
+                raise DeleteRefused(503, "purge_incomplete") from None
+            raise DeleteRefused(503, "purge_failed") from None
+        except URLError:
+            raise DeleteRefused(503, "purge_unavailable") from None
+
+    def delete_identity(self, identity_id: str) -> None:
+        request = Request(
+            self.settings.kratos_admin_url + "/admin/identities/" + identity_id,
+            headers={"Accept": "application/json"},
+            method="DELETE",
+        )
+        try:
+            with urlopen(request, timeout=10) as response:
+                if response.status != 204:
+                    raise DeleteRefused(503, "identity_delete_failed")
+        except (HTTPError, URLError):
+            raise DeleteRefused(503, "identity_delete_failed") from None
 
     def send_json(self, status: int, body: dict[str, Any]) -> None:
         encoded = json.dumps(body).encode()
