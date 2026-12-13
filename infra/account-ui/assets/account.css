@@ -130,3 +130,8 @@ body {
   .account-card { padding: 1rem; }
   .account-card h1 { font-size: 1.35rem; }
 }
+
+/* A closed dialog stays hidden even when a card class gives it a display value. */
+dialog:not([open]) {
+  display: none;
+}
