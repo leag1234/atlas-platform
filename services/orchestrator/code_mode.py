@@ -498,11 +498,20 @@ async def execute_turn(
     if isinstance(tools, WorkTools):
         tools.verification.explicit = explicit_tests(request.user_text)
     guard = tools.run_guard if isinstance(tools, WorkTools) else None
-    from services.orchestrator.work_delivery import MISSING_KEY, file_guard
+    from services.orchestrator.work_delivery import (
+        MISSING_KEY,
+        declared_file_guard,
+        file_guard,
+    )
 
     # A requested file holds the final answer until it is published, like a
     # requested run (work_delivery.py).
     delivery = file_guard(tools, model) if isinstance(tools, WorkTools) else None
+    declared_delivery = (
+        declared_file_guard(tools, model)
+        if isinstance(tools, WorkTools) and delivery is None
+        else None
+    )
     skill_loaded = (
         isinstance(tools, WorkTools)
         and tools.skills is not None
@@ -527,7 +536,9 @@ async def execute_turn(
                 "files, then answer with links to them. If a step cannot run, "
                 "say so plainly."
             )
-        return delivery.next_step() if delivery is not None else None
+        if delivery is not None:
+            return delivery.next_step()
+        return declared_delivery.next_step() if declared_delivery is not None else None
 
     if isinstance(model, GatewayModel):
         # A step still receiving output runs on within the turn's own time
@@ -617,6 +628,18 @@ async def execute_turn(
             await tools.emit(
                 "honesty",
                 label="Requested file not created",
+                status="completed",
+                output={"text": result.text},
+            )
+    if declared_delivery is not None and result.state == "done":
+        result.text, missing = declared_delivery.answer(
+            result.text, request.lang, request.user_text
+        )
+        if missing:
+            request.__dict__[MISSING_KEY] = True
+            await tools.emit(
+                "honesty",
+                label="Declared file not published",
                 status="completed",
                 output={"text": result.text},
             )
@@ -1119,7 +1142,6 @@ async def process_work(
                 0.0,
                 min(
                     skill_wall_clock,
-                    limits.wall_clock,
                     ceiling["wall_seconds"],
                 ),
             ),
@@ -1136,7 +1158,6 @@ async def process_work(
                     min(
                         requested_seconds,
                         ceiling["wall_seconds"],
-                        *([wall_clock] if wall_clock is not None else []),
                     ),
                 ),
             )
@@ -1146,6 +1167,7 @@ async def process_work(
                 "event": "work_deadline",
                 "granted_seconds": round(limits.wall_clock, 3),
                 "reason": granted_reason,
+                "source": granted_reason,
             }
         )
     )

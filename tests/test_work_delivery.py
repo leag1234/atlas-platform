@@ -17,6 +17,7 @@ from services.orchestrator.loop import Call, Limits, Query, Reservation, Turn, r
 from services.orchestrator.work_delivery import (
     MISSING_KEY,
     DeliverableGuard,
+    declared_file_guard,
     file_guard,
     requested_name,
 )
@@ -126,6 +127,42 @@ class GuardTests(unittest.TestCase):
         self.assertIsNotNone(file_guard(tools, Mock(produces_files=True)))
         self.assertIsNone(file_guard(tools, Mock(produces_files=False)))
         self.assertIsNone(file_guard(Mock(selection=None), Mock(produces_files=True)))
+
+    def test_a_skill_that_declares_files_is_held_to_them(self) -> None:
+        tools = Mock(
+            routed_skill="graphic-exploration",
+            skills=Mock(entries={"graphic-exploration": {"delivers": "files"}}),
+            deliverables=[],
+        )
+        guard = declared_file_guard(tools, Mock(produces_files=True))
+        assert guard is not None
+        step = guard.next_step()
+        assert step is not None
+        self.assertIn("no file has been published in this turn", step)
+        self.assertIn("publish_document", step)
+        self.assertIsNone(guard.next_step())
+        text, changed = guard.answer("The export pack is ready.", "en", "icon")
+        self.assertTrue(changed)
+        self.assertIn("The requested file was not created", text)
+        self.assertIn("no file was published in this turn", text)
+
+    def test_a_published_file_and_an_undeclared_skill_are_unchanged(self) -> None:
+        published = Mock(
+            routed_skill="graphic-exploration",
+            skills=Mock(entries={"graphic-exploration": {"delivers": "files"}}),
+            deliverables=[RECEIPT],
+        )
+        guard = declared_file_guard(published, Mock(produces_files=True))
+        assert guard is not None
+        self.assertIsNone(guard.next_step())
+        self.assertEqual(guard.answer(CLAIM, "fr", QUESTION), (CLAIM, False))
+
+        undeclared = Mock(
+            routed_skill="structured-summary",
+            skills=Mock(entries={"structured-summary": {}}),
+            deliverables=[],
+        )
+        self.assertIsNone(declared_file_guard(undeclared, Mock(produces_files=True)))
 
 
 def _limits() -> Limits:
