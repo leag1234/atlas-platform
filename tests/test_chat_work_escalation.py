@@ -5,6 +5,7 @@ import os
 import aiohttp
 import unittest
 from unittest.mock import AsyncMock, patch
+from typing import Any, cast
 from uuid import UUID
 
 from packages.work_intent import needs_work
@@ -449,6 +450,145 @@ class EscalateBrokerTests(unittest.IsolatedAsyncioTestCase):
                 handled = await escalate_to_work(req, item)
         self.assertTrue(handled)
         self.assertEqual(calls[0]["skill_wall_clock"], 900.0)
+
+    async def test_a_routed_work_skill_deadline_reaches_the_loop(self) -> None:
+        from services.orchestrator import code_mode
+        from services.orchestrator.chat_schema import ChatRequest
+        from services.orchestrator.interactions import Interaction
+        from unittest.mock import MagicMock
+        from uuid import uuid4
+        import json
+
+        session_id, conversation, org, project = (str(uuid4()) for _ in range(4))
+        session = dict(
+            id=session_id,
+            conversation_id=conversation,
+            project_id=project,
+            revision=0,
+            effective_limits=dict(
+                expanded_bytes=100,
+                tool_calls=10,
+                model_calls=11,
+                wall_seconds=1200,
+                cost_eur=0.3,
+                per_call_eur=0.1,
+            ),
+            base_file_versions=[],
+            environment={},
+        )
+        broker = MagicMock(org=org, project=project)
+        broker.public = AsyncMock(
+            side_effect=[
+                (200, session),
+                (
+                    200,
+                    {
+                        "items": [
+                            {
+                                "name": "graphic-exploration",
+                                "description": "Explore visual directions",
+                                "max_seconds": 900,
+                                "digest": "0" * 64,
+                                "delivers": "files",
+                            }
+                        ]
+                    },
+                ),
+                (
+                    200,
+                    dict(
+                        body="Explore visual directions.",
+                        resources=[],
+                    ),
+                ),
+                (200, {"privacy": "private"}),
+            ]
+        )
+        broker.call = AsyncMock(return_value=dict(session=session, events=[]))
+        workspace = MagicMock()
+        workspace.prepare = AsyncMock()
+        workspace.cleanup = AsyncMock()
+        workspace.invoke = AsyncMock(return_value={"entries": []})
+        execution = MagicMock(session=session)
+        execution.broker = broker
+        execution.fence = MagicMock(return_value={})
+        execution.workspace.return_value = workspace
+        execution.snapshot = AsyncMock()
+        execution.turn = AsyncMock()
+        request = ChatRequest.model_validate(
+            dict(
+                messages=[dict(role="user", content="Explore an app icon")],
+                conversation_id=conversation,
+                project_id=project,
+            )
+        )
+        request.__dict__["model_route"] = Decision(
+            kind="file", skill="graphic-exploration", skill_work=True
+        )
+        item = Interaction()
+        seen: list[float] = []
+
+        async def turn(*args: object, **kwargs: object) -> object:
+            limits = cast(Any, args[3])
+            seen.append(limits.wall_clock)
+            return MagicMock(state="done", text="done", trace=[])
+
+        with (
+            self.assertLogs("services.orchestrator.code_mode", "WARNING") as logs,
+            patch.dict(
+                os.environ,
+                {
+                    "ATLAS_MODEL_ROUTER": "1",
+                    "ATLAS_PROJECT_MODE": "1",
+                    "ATLAS_SKILLS_ENABLED": "1",
+                    "ATLAS_STABLE": "0",
+                    "ATLAS_WORK_ENGINE": "",
+                },
+            ),
+            patch(
+                "services.orchestrator.code_workspace.enabled",
+                return_value=True,
+            ),
+            patch.object(code_mode, "execution_broker", return_value=broker),
+            patch.object(code_mode, "WorkExecution", return_value=execution),
+            patch.object(code_mode, "execute_turn", side_effect=turn),
+            patch.object(
+                code_mode.CodeModel,
+                "connect",
+                AsyncMock(
+                    return_value=MagicMock(
+                        spec=code_mode.CodeModel,
+                        spent=0.0,
+                        input_tokens=0,
+                        output_tokens=0,
+                    )
+                ),
+            ),
+        ):
+            await code_mode.process_work(
+                request,
+                item,
+                subject="editor",
+                org_id=org,
+                project_id=project,
+                session_id=session_id,
+                wall_clock=275.0,
+                skill_wall_clock=900.0,
+            )
+        self.assertEqual(len(seen), 1)
+        self.assertGreaterEqual(seen[0], 850.0)
+        self.assertLessEqual(seen[0], 900.0)
+        deadline_events = []
+        for line in logs.output:
+            start = line.find("{")
+            if start < 0:
+                continue
+            event = json.loads(line[start:])
+            if event.get("event") == "work_deadline":
+                deadline_events.append(event)
+        self.assertEqual(len(deadline_events), 1)
+        self.assertEqual(deadline_events[0]["granted_seconds"], 900.0)
+        self.assertEqual(deadline_events[0]["source"], "routed skill allowance")
 
     async def test_escalate_reuses_bound_session_on_next_turn(self) -> None:
         from services.orchestrator.chat_work import escalate_to_work

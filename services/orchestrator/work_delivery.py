@@ -121,6 +121,19 @@ def file_guard(tools: Any, model: Any) -> DeliverableGuard | None:
     )
 
 
+def declared_file_guard(tools: Any, model: Any) -> DeliverableGuard | None:
+    """The guard of a routed Work skill that declares that it delivers files."""
+    if getattr(model, "produces_files", False) is not True:
+        return None
+    routed_skill = getattr(tools, "routed_skill", None)
+    entries = getattr(getattr(tools, "skills", None), "entries", None)
+    if not isinstance(routed_skill, str) or not isinstance(entries, dict):
+        return None
+    if entries.get(routed_skill, {}).get("delivers") != "files":
+        return None
+    return DeliverableGuard(lambda: not bool(tools.deliverables), None, dict)
+
+
 class DeliverableGuard:
     """Holds the final answer of a file request until the file is published."""
 

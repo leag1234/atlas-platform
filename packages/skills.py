@@ -63,6 +63,8 @@ class Skill:
     runs: str = "chat"
     # The procedure's requested Work wall clock, bounded by the instance ceiling.
     max_seconds: int | None = None
+    # What the procedure promises to publish in Work, when it promises a kind.
+    delivers: str | None = None
 
     def metadata(self) -> dict[str, Any]:
         return dict(
@@ -72,6 +74,7 @@ class Skill:
             size_bytes=sum(map(len, self.files.values())),
             runs=self.runs,
             max_seconds=self.max_seconds,
+            delivers=self.delivers,
         )
 
 
@@ -136,6 +139,10 @@ def parse(files: dict[str, bytes]) -> Skill:
             raise SkillError("max_seconds must be a positive integer")
         if max_seconds <= 0:
             raise SkillError("max_seconds must be a positive integer")
+    delivers = metadata.get("delivers", metadata.get("metadata", {}).get("delivers"))
+    if delivers is not None:
+        if not isinstance(delivers, str) or delivers not in ("files",):
+            raise SkillError('delivers must be "files"')
     body = match[2].strip()
     if not body or "\x00" in text:
         raise SkillError(
@@ -146,7 +153,14 @@ def parse(files: dict[str, bytes]) -> Skill:
         digest.update(json.dumps([path, len(data)], separators=(",", ":")).encode())
         digest.update(data)
     return Skill(
-        name, description, body, digest.hexdigest(), files, str(runs), max_seconds
+        name,
+        description,
+        body,
+        digest.hexdigest(),
+        files,
+        str(runs),
+        max_seconds,
+        delivers,
     )
 
 
