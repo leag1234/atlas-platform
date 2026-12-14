@@ -10,8 +10,11 @@ What: nginx asks this gate for every protected request (auth_request). The gate 
     file; the member must still be in the htpasswd file (removing them revokes it);
   - HTTP Basic credentials checked against the same htpasswd file (bcrypt or apr1); on
     success it returns a fresh cookie for nginx to set (X-Atlas-Gate-Cookie);
-  - on the API-key path only (/api-key variant): any "Bearer" request, unchanged
-    behaviour (the key edge behind nginx checks the key).
+   - on the API-key path only (/api-key variant): any "Bearer" request, unchanged
+     behaviour (the key edge behind nginx checks the key);
+   - on the deliverable download route only (nginx passes the original URI to
+     /check): a "Bearer atl_" key, so an API key can download its deliverables
+     through the front door; ownership stays with the orchestrator.
 Otherwise 401 with WWW-Authenticate Basic, so browsers still show their password prompt.
   The member identifier goes back to nginx in X-Atlas-Gate-User; Kratos members also
   receive a display name in X-Atlas-Gate-Name. Never logs a credential.
@@ -25,6 +28,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -35,6 +39,12 @@ import urllib.request
 
 COOKIE = "atlas_gate"
 KRATOS_COOKIE = "ory_kratos_session"
+# The one front-door route an API key may use: nginx passes the original URI to
+# /check, so the gate can match it exactly. The orchestrator still checks ownership.
+DOWNLOAD_PATH = re.compile(
+    r"^/api/atlas/orgs/[0-9a-f-]{36}/projects/[0-9a-f-]{36}"
+    r"/deliverables/[0-9a-f-]{36}/download$"
+)
 LIFETIME = 14 * 24 * 3600
 CACHE_SECONDS = 600
 KRATOS_CACHE_SECONDS = 5
@@ -217,6 +227,12 @@ def handler(gate: Gate) -> type[BaseHTTPRequestHandler]:
         def do_GET(self) -> None:  # noqa: N802 (http.server API)
             authorization = self.headers.get("Authorization", "")
             if self.path == "/api-key" and authorization.lower().startswith("bearer "):
+                return self.answer(200, "")
+            if (
+                self.path == "/check"
+                and DOWNLOAD_PATH.match(self.headers.get("X-Original-Uri", self.path))
+                and authorization.startswith("Bearer atl_")
+            ):
                 return self.answer(200, "")
             member = gate.cookie_member(self.headers.get("Cookie", ""))
             fresh = None

@@ -33,12 +33,13 @@ gate = f"""    # Front door: edge_gate.py checks the HTTP Basic credentials agai
     location = /_atlas_gate {{
         internal;
         auth_request off;
-        proxy_pass http://127.0.0.1:{port}/check;
-        proxy_pass_request_body off;
-        proxy_set_header Content-Length "";
-        proxy_set_header Authorization $http_authorization;
-        proxy_set_header Cookie $http_cookie;
-    }}
+         proxy_pass http://127.0.0.1:{port}/check;
+         proxy_pass_request_body off;
+         proxy_set_header Content-Length "";
+         proxy_set_header Authorization $http_authorization;
+         proxy_set_header Cookie $http_cookie;
+         proxy_set_header X-Original-Uri $request_uri;
+     }}
 
     location = /_atlas_gate_api {{
         internal;

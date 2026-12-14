@@ -178,6 +178,94 @@ class GateTests(unittest.TestCase):
         self.assertEqual(self.ask("/api-key", Authorization="Bearer sk-x")[0], 200)
         self.assertEqual(self.ask("/check", Authorization="Bearer sk-x")[0], 401)
 
+    DOWNLOAD = (
+        "/api/atlas/orgs/"
+        + "0" * 8
+        + "-"
+        + "0" * 4
+        + "-"
+        + "0" * 4
+        + "-"
+        + "0" * 4
+        + "-"
+        + "0" * 12
+        + "/projects/"
+        + "1" * 8
+        + "-"
+        + "1" * 4
+        + "-"
+        + "1" * 4
+        + "-"
+        + "1" * 4
+        + "-"
+        + "1" * 12
+        + "/deliverables/"
+        + "2" * 8
+        + "-"
+        + "2" * 4
+        + "-"
+        + "2" * 4
+        + "-"
+        + "2" * 4
+        + "-"
+        + "2" * 12
+        + "/download"
+    )
+
+    def test_bearer_atl_key_passes_only_on_the_download_route(self) -> None:
+        key = "Bearer atl_fictionalkey"
+        self.assertEqual(
+            self.ask("/check", Authorization=key, **{"X-Original-Uri": self.DOWNLOAD})[
+                0
+            ],
+            200,
+        )
+        for uri in (
+            "/check",
+            "/api/atlas/orgs/"
+            + "0" * 36
+            + "/projects/"
+            + "1" * 36
+            + "/deliverables/"
+            + "2" * 36
+            + "/preview",
+            self.DOWNLOAD + "/extra",
+            self.DOWNLOAD[:-1] + "x",
+            "/api/atlas/v1/chat/completions",
+        ):
+            with self.subTest(uri=uri):
+                self.assertEqual(
+                    self.ask("/check", Authorization=key, **{"X-Original-Uri": uri})[0],
+                    401,
+                )
+        self.assertEqual(
+            self.ask(
+                "/check",
+                Authorization="Bearer sk-x",
+                **{"X-Original-Uri": self.DOWNLOAD},
+            )[0],
+            401,
+        )
+
+    def test_member_cookie_and_basic_still_work_on_the_download_route(self) -> None:
+        cookie = self.gate.sign("ada", int(time.time()) + 60)
+        self.assertEqual(
+            self.ask(
+                "/check",
+                Cookie=f"atlas_gate={cookie}",
+                **{"X-Original-Uri": self.DOWNLOAD},
+            )[0],
+            200,
+        )
+        self.assertEqual(
+            self.ask(
+                "/check",
+                Authorization=self.basic("ada", "first-pass"),
+                **{"X-Original-Uri": self.DOWNLOAD},
+            )[0],
+            200,
+        )
+
     def test_an_active_verified_kratos_session_is_accepted_and_cached(self) -> None:
         identity_id = "fictional-identity-7f3a"
         expected = "k-" + hashlib.sha256(identity_id.encode()).hexdigest()[:16]
