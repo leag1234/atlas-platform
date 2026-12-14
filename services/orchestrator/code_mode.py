@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import logging
 from decimal import Decimal
 import os
 from pathlib import Path
@@ -516,13 +517,15 @@ async def execute_turn(
         if step is not None:
             skill_reminded = True
             return step
-        if skill_loaded and not executed and not skill_reminded:
+        progress = [name for name in executed if name != "update_plan"]
+        if skill_loaded and not progress and not skill_reminded:
             skill_reminded = True
             return (
-                "A Work skill is loaded for this turn, but no tool has been used. "
-                "Follow the loaded skill now: run its steps with the available "
-                "Work tools, produce the requested files, then answer with links "
-                "to them. If a step cannot run, say so plainly."
+                "A Work skill is loaded for this turn, but planning alone is not "
+                "progress. Follow the loaded skill now: run its first concrete "
+                "step with the available Work tools, produce the requested "
+                "files, then answer with links to them. If a step cannot run, "
+                "say so plainly."
             )
         return delivery.next_step() if delivery is not None else None
 
@@ -551,6 +554,11 @@ async def execute_turn(
         + Path("prompts/chat-agent.txt").read_text()
         + (
             answer_instruction(request.prose_lang)
+            if isinstance(tools, WorkTools)
+            else ""
+        )
+        + (
+            "This Work turn can write files, run code, and publish files."
             if isinstance(tools, WorkTools)
             else ""
         )
@@ -989,6 +997,7 @@ async def process_work(
     collect_workspace: Callable[[Workspace], Awaitable[None]] | None = None,
     saved_reply: str | None = None,
     wall_clock: float | None = None,
+    skill_wall_clock: float | None = None,
     turn_request_id: str | None = None,
 ) -> None:
     """Task-G handoff after verified identity and scoped conversation/context selection.
@@ -1102,9 +1111,24 @@ async def process_work(
         limits = replace(
             limits, wall_clock=max(0.0, min(limits.wall_clock, wall_clock))
         )
+    granted_reason = "session ceiling"
+    if skill_wall_clock is not None:
+        limits = replace(
+            limits,
+            wall_clock=max(
+                0.0,
+                min(
+                    skill_wall_clock,
+                    limits.wall_clock,
+                    ceiling["wall_seconds"],
+                ),
+            ),
+        )
+        granted_reason = "routed skill allowance"
     if routed_skill is not None:
         requested_seconds = tools.skills.entries[routed_skill].get("max_seconds")
         if isinstance(requested_seconds, int):
+            granted_reason = "routed skill allowance"
             limits = replace(
                 limits,
                 wall_clock=max(
@@ -1116,6 +1140,15 @@ async def process_work(
                     ),
                 ),
             )
+    logging.getLogger(__name__).warning(
+        json.dumps(
+            {
+                "event": "work_deadline",
+                "granted_seconds": round(limits.wall_clock, 3),
+                "reason": granted_reason,
+            }
+        )
+    )
     started = time.monotonic()
 
     def left(reserve: float = 0.0) -> Limits:
@@ -1796,8 +1829,6 @@ async def process_work(
                         raise
                     if recovery_error.status == 404:
                         mark_project_gone(item)
-                    import logging
-
                     logging.getLogger(__name__).warning(
                         "work_cleanup_requires_authorized_recovery status=%s",
                         recovery_error.status,

@@ -185,6 +185,40 @@ class SkillToolTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(workspace.invoke.await_count, 1)
 
+    async def test_loading_a_skill_stages_all_its_resources(self) -> None:
+        skill = parse({"SKILL.md": SOURCE, "scripts/check.py": b"print(42)"})
+        broker, workspace = AsyncMock(), AsyncMock()
+        broker.public.return_value = (
+            200,
+            {"body": skill.body, "resources": ["scripts/check.py"]},
+        )
+        resource = Call(
+            "r",
+            "load_skill",
+            json.dumps({"name": skill.name, "resource": "scripts/check.py"}),
+        )
+        tools = SkillTools([skill.metadata()], broker, workspace)
+        workspace.invoke.return_value = {
+            "path": ".atlas-skills/" + skill.digest + "/scripts/check.py"
+        }
+        result = await tools.execute(
+            Call("b", "load_skill", json.dumps({"name": skill.name})), 5
+        )
+        broker.public.return_value = (
+            200,
+            {"content_base64": base64.b64encode(b"print(42)").decode()},
+        )
+        result = await tools.execute(resource, 5)
+        self.assertNotIn("error", result)
+        workspace.invoke.assert_awaited_once_with(
+            "skill_resource",
+            dict(
+                path=f".atlas-skills/{skill.digest}/scripts/check.py",
+                content=base64.b64encode(b"print(42)").decode(),
+            ),
+            5,
+        )
+
     async def test_tool_group_capacity_with_skills_memory_and_reopen(self) -> None:
         for group in GROUPS:
             selection = WorkToolSelection(group)

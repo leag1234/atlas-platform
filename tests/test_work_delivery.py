@@ -227,6 +227,7 @@ class ExecuteTurnTests(unittest.IsolatedAsyncioTestCase):
         ):
             result = await code_mode.execute_turn(request, model, tools, _limits())
         assert loop.await_args is not None
+        self.system_prompt = loop.await_args.args[3]
         self.before_final = loop.await_args.kwargs["before_final"]
         self.emit = emit
         return result, request
@@ -261,9 +262,24 @@ class ExecuteTurnTests(unittest.IsolatedAsyncioTestCase):
         assert self.before_final is not None
         first = self.before_final([])
         self.assertIn("Work skill is loaded", first)
-        self.assertIn("run its steps", first)
+        self.assertIn("run its first concrete step", first)
         self.assertIn("links", first)
         self.assertIsNone(self.before_final([]))
+
+    async def test_loaded_work_skill_plan_updates_are_not_progress(self) -> None:
+        await self.turn(pending=False, produces_files=False, skill_loaded=True)
+        assert self.before_final is not None
+        first = self.before_final(["update_plan", "update_plan", "update_plan"])
+        self.assertIn("planning alone is not progress", first)
+        self.assertIn("run its first concrete step", first)
+        self.assertIsNone(self.before_final(["update_plan"]))
+
+    async def test_a_work_turn_is_told_its_file_and_code_capabilities(self) -> None:
+        await self.turn(pending=False, produces_files=False)
+        self.assertIn(
+            "This Work turn can write files, run code, and publish files.",
+            self.system_prompt,
+        )
 
 
 class WorkDeadlineTests(unittest.IsolatedAsyncioTestCase):

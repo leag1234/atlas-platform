@@ -661,12 +661,14 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
 
     routed = routed_decision(scoped)
     skill_seconds = ROUTED_SECONDS
+    routed_skill_seconds: float | None = None
     if routed is not None and routed.skill is not None:
         from packages.skills import builtin_by_name
 
         skill = builtin_by_name(routed.skill)
         if skill is not None and skill.runs == "work":
             skill_seconds = ROUTED_SECONDS + (skill.max_seconds or 0)
+            routed_skill_seconds = float(skill.max_seconds or 0)
 
     # The request may still read as a plain answer (about 120 s): a turn Work
     # answers behind the chat gets the routed Work allowance (staging -205, a
@@ -727,6 +729,7 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
                 project_id=project,
                 session_id=session_id,
                 wall_clock=work_time_limit(),
+                skill_wall_clock=routed_skill_seconds,
                 # The run after a failed one is a new run of the turn: it needs
                 # its own lease and reservation. Reusing the chat request id
                 # refused it at once (ProjectError) and the turn ended after a

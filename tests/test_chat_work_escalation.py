@@ -10,6 +10,7 @@ from uuid import UUID
 from packages.work_intent import needs_work
 from services.orchestrator.chat_schema import ChatRequest
 from services.orchestrator.chat_work import chat_work_enabled, should_escalate
+from services.orchestrator.deadline import request_deadline
 from services.orchestrator.request_router import DECISION_KEY, Decision
 
 
@@ -216,7 +217,14 @@ class RoutingTests(unittest.TestCase):
             "Prima di creare la presentazione, proponimi due piani e aspetta che io scelga.",
         )
         with (
-            patch.dict(os.environ, {"ATLAS_CHAT_WORK": "1"}),
+            patch.dict(
+                os.environ,
+                {
+                    "ATLAS_CHAT_WORK": "1",
+                    "ATLAS_MODEL_ROUTER": "1",
+                    "ATLAS_SKILLS_ENABLED": "1",
+                },
+            ),
             patch("services.orchestrator.chat_work.work_gate_open", return_value=True),
         ):
             for text in deferred:
@@ -325,7 +333,14 @@ class EscalateBrokerTests(unittest.IsolatedAsyncioTestCase):
             bound.append(dict(kwargs))
 
         with (
-            patch.dict(os.environ, {"ATLAS_CHAT_WORK": "1"}),
+            patch.dict(
+                os.environ,
+                {
+                    "ATLAS_CHAT_WORK": "1",
+                    "ATLAS_MODEL_ROUTER": "1",
+                    "ATLAS_SKILLS_ENABLED": "1",
+                },
+            ),
             patch("services.orchestrator.chat_work.work_gate_open", return_value=True),
             patch(
                 "services.orchestrator.chat_work._identity",
@@ -374,6 +389,66 @@ class EscalateBrokerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(scoped[0].__dict__["earlier_answers"], [])
         # A new request: a file it publishes is a new file, never a version.
         self.assertFalse(scoped[0].__dict__["revises_delivered"])
+
+    async def test_a_routed_work_skill_gets_its_own_deadline(self) -> None:
+        from services.orchestrator.chat_work import escalate_to_work
+        from services.orchestrator.interactions import Interaction
+        from services.orchestrator.request_router import Decision
+
+        req = request("Explore an app icon for a fictional hiking app")
+        req.__dict__["native_chat_id"] = "123e4567-e89b-12d3-a456-426614174010"
+        req.__dict__["artifact_owner"] = "user@example.com"
+        req.__dict__["model_route"] = Decision(
+            kind="drawing", skill="graphic-exploration", skill_work=True
+        )
+        item = Interaction()
+        calls: list[dict[str, object]] = []
+
+        async def fake_process_work(r, i, **kwargs):  # type: ignore[no-untyped-def]
+            calls.append(kwargs)
+            i.reponse, i.state = "done answer", "done"
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "ATLAS_CHAT_WORK": "1",
+                    "ATLAS_MODEL_ROUTER": "1",
+                    "ATLAS_SKILLS_ENABLED": "1",
+                },
+            ),
+            patch("services.orchestrator.chat_work.work_gate_open", return_value=True),
+            patch(
+                "services.orchestrator.chat_work._identity",
+                new=AsyncMock(
+                    return_value={
+                        "memberships": [
+                            {"org_id": "123e4567-e89b-12d3-a456-426614174000"}
+                        ]
+                    }
+                ),
+            ),
+            patch(
+                "services.orchestrator.chat_work._find_scratch_project",
+                new=AsyncMock(return_value="123e4567-e89b-12d3-a456-426614174002"),
+            ),
+            patch(
+                "services.orchestrator.chat_work._find_binding",
+                new=AsyncMock(
+                    return_value={
+                        "conversation_id": "123e4567-e89b-12d3-a456-426614174003",
+                        "work_session_id": "123e4567-e89b-12d3-a456-426614174004",
+                    }
+                ),
+            ),
+            patch(
+                "services.orchestrator.code_mode.process_work", new=fake_process_work
+            ),
+        ):
+            async with request_deadline(300):
+                handled = await escalate_to_work(req, item)
+        self.assertTrue(handled)
+        self.assertEqual(calls[0]["skill_wall_clock"], 900.0)
 
     async def test_escalate_reuses_bound_session_on_next_turn(self) -> None:
         from services.orchestrator.chat_work import escalate_to_work
