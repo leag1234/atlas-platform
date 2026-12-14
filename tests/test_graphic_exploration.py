@@ -54,6 +54,8 @@ class BoardTests(unittest.TestCase):
     def test_renders_fixture_sizes_and_masks(self) -> None:
         from PIL import Image
 
+        skill_text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             variants = root / "variants"
@@ -73,11 +75,21 @@ class BoardTests(unittest.TestCase):
             self.assertTrue(png_path.exists())
             image = Image.open(png_path)
             self.assertEqual(image.format, "PNG")
-            self.assertGreater(image.width, 3 * 132)
+            self.assertLess(image.width, 2400)
+            self.assertGreaterEqual(image.height, 3 * (2 * 120 + 3 * 12 + 24 + 12))
+            self.assertLessEqual(image.height, 3 * (2 * 120 + 3 * 12 + 24 + 12) + 100)
             image.close()
             html = html_path.read_text(encoding="utf-8")
             self.assertIn("D1 dot", html)
             self.assertIn("#F2C14E", html)
+            self.assertIn(
+                "python3 .atlas-skills/<loaded-skill-digest>/board.py", skill_text
+            )
+            self.assertIn("always made with that shipped helper", skill_text)
+            self.assertIn(
+                "writes only the SVG variants and the small JSON sidecar", skill_text
+            )
+            self.assertIn("count the directions: there must be 4 to 6", skill_text)
             for size in board.SIZES:
                 self.assertIn(f"{size}px", html)
 

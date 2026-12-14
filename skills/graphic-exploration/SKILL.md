@@ -14,9 +14,13 @@ Draw each direction as SVG with simple geometry on a fixed grid (a 512 unit view
 
 Name each variant with a short code the person can answer with, for example D1, D2, D3, D4, D5, D6, plus one or two words (D3 "harbour arch").
 
-Build one board per round with the deterministic helper `board.py` shipped next to this file: input a folder of SVG variants plus a small JSON with titles and palette, output `board.html` and a rendered `board.png`. In Work, switch to the `code` group and use `run_command` to run `board.py`; then switch to a publishing group (`documents`, `spreadsheets` or `presentations`) and use `publish_document` for the deliverables. Each variant appears at 120, 64, 48, 32, 24 and 16 px, in a round crop and in a rounded square, on a light row and a dark row, with the chosen colours and their hex values and a WCAG contrast ratio for any text colour. Pass the safe-zone overlay option when checking Android fit.
+Build one board per round with the deterministic helper `board.py` shipped next to this file. The board is always made with that shipped helper, never a script written for the turn. The model writes only the SVG variants and the small JSON sidecar. In Work, switch to the `code` group and use `run_command` with the exact materialised path returned by the skill load, for example:
 
-Look at the rendered board before showing it. Fix anything cut off, illegible at 16 px, or off-centre, then re-render. Do not show a board you have not looked at.
+`python3 .atlas-skills/<loaded-skill-digest>/board.py VARIANTS_DIR META_JSON OUT_DIR [--safe-zone]`
+
+Then switch to a publishing group (`documents`, `spreadsheets` or `presentations`) and use `publish_document` for the deliverables. Each variant appears at 120, 64, 48, 32, 24 and 16 px, in a round crop and in a rounded square, on a light row and a dark row, with the chosen colours and their hex values and a WCAG contrast ratio for any text colour. Pass the safe-zone overlay option when checking Android fit.
+
+Before rendering, count the directions: there must be 4 to 6 distinct directions. Look at the rendered board before showing it. Fix anything cut off, illegible at 16 px, or off-centre, then re-render. Do not show a board you have not looked at.
 
 When the person picks a direction ("D4 bold, safe zone"), refine only that direction in the next round: adjust weight, spacing, safe-zone fit or palette, and re-render the board with the refined variants.
 

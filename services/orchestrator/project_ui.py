@@ -22,6 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingRes
 
 from services.orchestrator.chat_pipeline import retrieval_url
 from services.orchestrator.code_ui import project_mode, legacy_project_route
+from services.orchestrator.api_keys import configured_store
 from starlette.types import ASGIApp, Scope, Receive, Send
 
 router = APIRouter()
@@ -150,6 +151,22 @@ def public_error(exc: ProjectError) -> JSONResponse:
 GALLERY_ROUTE = re.compile(
     r"orgs/[0-9a-f-]{36}/projects/[0-9a-f-]{36}/deliverables/[0-9a-f-]{36}/preview"
 )
+DOWNLOAD_ROUTE = re.compile(
+    r"orgs/[0-9a-f-]{36}/projects/[0-9a-f-]{36}/deliverables/[0-9a-f-]{36}/download"
+)
+
+
+def api_key_subject(request: Request) -> str | None:
+    authorization = request.headers.get("authorization", "")
+    if not authorization.startswith("Bearer atl_"):
+        return None
+    try:
+        principal = configured_store().resolve(
+            authorization[7:], request.client.host if request.client else ""
+        )
+    except PermissionError:
+        raise ProjectError(401, "unauthenticated") from None
+    return principal.subject
 
 
 def browser_origin(request: Request) -> None:
@@ -282,12 +299,19 @@ async def scoped_proxy(request: Request, path: str) -> Response:
     )
     reply: aiohttp.ClientResponse | None = None
     try:
-        browser_origin(request)
         if "scheduled-tasks" in path.split("/") and request.headers.get(
             "authorization"
         ):
+            browser_origin(request)
             raise ProjectError(403, "permission_denied")
-        subject = await verified_subject(request, client)
+        if request.method == "GET" and DOWNLOAD_ROUTE.fullmatch(path):
+            subject = api_key_subject(request)
+            if subject is None:
+                browser_origin(request)
+                subject = await verified_subject(request, client)
+        else:
+            browser_origin(request)
+            subject = await verified_subject(request, client)
         if path == "me" and request.method != "GET":
             raise ProjectError(404, "not_found")
         org, project = selection(path)

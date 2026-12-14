@@ -144,49 +144,69 @@ def build_board(
 
     titles = meta.get("titles", {})
     palette = meta.get("palette", [])
-    cell = 132
-    pad = 16
-    label = 18
-    width = pad + len(variants) * (cell + pad)
-    rows = 2 * len(SIZES) * 2 + 2  # light/dark x sizes x masks + palette rows
-    height = pad + rows * (cell + label) + 2 * pad
+    pad = 12
+    label_width = 180
+    cell = 120
+    label_height = 24
+    row_height = 2 * cell + 3 * pad
+    header_height = 28
+    palette_height = 48 if palette else 0
+    width = label_width + len(SIZES) * 2 * (cell + pad) + pad
+    height = (
+        pad
+        + header_height
+        + len(variants) * (row_height + label_height + pad)
+        + palette_height
+        + pad
+    )
     canvas = Image.new("RGB", (width, height), (255, 255, 255))
-    y = pad
-    for bg, bg_name in ((LIGHT, "light"), (DARK, "dark")):
-        for size in SIZES:
-            for kind in (MASK_ROUND, MASK_SQUARE):
-                x = pad
-                for name, svg in variants:
-                    _paste_variant(canvas, svg, x, y, size, kind, bg)
-                    if safe_zone and size == max(SIZES):
-                        _safe_zone_overlay(canvas, x, y, size)
-                    x += cell + pad
-                y += cell + label
-    # Palette strip with hex values and contrast ratios on both backgrounds.
     from PIL import ImageDraw
 
     draw = ImageDraw.Draw(canvas)
-    x = pad
-    for entry in palette:
-        hex_value = str(entry.get("hex", ""))
-        rgb = _hex_to_rgb(hex_value)
-        draw.rectangle((x, y, x + 40, y + 24), fill=rgb, outline=(180, 180, 180))
-        text = f"{entry.get('name', '')} {hex_value}"
-        draw.text((x + 46, y + 4), text, fill=(20, 20, 20))
-        ratio_light = contrast_ratio(hex_value, "#FFFFFF")
-        ratio_dark = contrast_ratio(hex_value, "#18181B")
-        draw.text(
-            (x + 46, y + 26),
-            f"vs white {ratio_light:.2f}:1  vs dark {ratio_dark:.2f}:1",
-            fill=(90, 90, 90),
-        )
-        x += 260
-    y += 48
-    # Variant codes under the first row block.
-    x = pad
-    for name, _ in variants:
-        draw.text((x, pad - 2), str(titles.get(name, name)), fill=(20, 20, 20))
-        x += cell + pad
+
+    label_x = pad
+    draw.text((label_x, pad + 4), "Variant", fill=(20, 20, 20))
+    column = 0
+    for size in SIZES:
+        for kind in (MASK_ROUND, MASK_SQUARE):
+            x = label_width + column * (cell + pad)
+            draw.text(
+                (x + 4, pad + 4),
+                f"{size}px {kind}",
+                fill=(20, 20, 20),
+            )
+            column += 1
+
+    y = pad + header_height
+    for name, svg in variants:
+        title = str(titles.get(name, name))
+        draw.text((label_x, y + 4), title, fill=(20, 20, 20))
+        y += label_height
+        for bg, bg_name in ((LIGHT, "light"), (DARK, "dark")):
+            x = label_width
+            for size in SIZES:
+                for kind in (MASK_ROUND, MASK_SQUARE):
+                    _paste_variant(canvas, svg, x, y, cell, kind, bg)
+                    if safe_zone and size == max(SIZES):
+                        _safe_zone_overlay(canvas, x, y, cell)
+                    x += cell + pad
+            y += 120 + pad
+        y += pad
+
+    if palette:
+        x = pad
+        for entry in palette:
+            hex_value = str(entry.get("hex", ""))
+            rgb = _hex_to_rgb(hex_value)
+            draw.rectangle((x, y, x + 24, y + 24), fill=rgb, outline=(180, 180, 180))
+            ratio_light = contrast_ratio(hex_value, "#FFFFFF")
+            ratio_dark = contrast_ratio(hex_value, "#18181B")
+            draw.text(
+                (x + 30, y),
+                f"{entry.get('name', '')} {hex_value}  white {ratio_light:.2f}:1  dark {ratio_dark:.2f}:1",
+                fill=(20, 20, 20),
+            )
+            x += 360
 
     html = _html(variants, titles, palette, safe_zone)
     html_path = out_dir / "board.html"
