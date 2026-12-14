@@ -67,7 +67,9 @@ class LoopNudgeTests(unittest.TestCase):
             *[("rg -n beta reports", EMPTY.format(chunk, chunk)) for chunk in "123"]
         )
         nudged, repeats = nudge_messages(messages)
-        self.assertEqual(repeats, 3)
+        # Same shape once digits are masked: the note, but no escalation (no
+        # replacement, no refusal), since the results may be real progress.
+        self.assertEqual(repeats, 0)
         self.assertTrue(
             (nudged[-1].content or "").endswith(
                 NOTE.format(name="exec_command", count=3)

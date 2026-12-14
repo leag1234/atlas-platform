@@ -111,6 +111,16 @@ def nudge_messages(
         and call_id in outputs
         and _masked(outputs[call_id][1]) == _masked(last_output)
     ]
+    # Hiding a result and refusing the session need an exact repeat: calls whose results
+    # differ only in digits (a progress counter, a timestamp) may be real progress, so
+    # they get the note only (CI 2026-12-14: twelve polls of a changing counter).
+    exact = [
+        call_id
+        for call_id, call_name, call_arguments in window_calls
+        if (call_name, call_arguments) == (name, arguments)
+        and call_id in outputs
+        and _same_output(outputs[call_id][1], last_output)
+    ]
     if len(same) < REPEATS:
         near_miss(window_calls, outputs, name, arguments, last_output)
     already_noted = {
@@ -140,15 +150,19 @@ def nudge_messages(
         ), 0
 
     _log_note("repeat")
+    if len(exact) < REPEATS:
+        # Same shape once digits are masked, but not an exact repeat: note only.
+        noted = (last_output or "") + NOTE.format(name=name, count=len(same))
+        return _updated(messages, index, noted), 0
     # Measured 2026-10-31: a model ignored the appended note about 20 times in a row;
     # from REPLACE_AT repeats the duplicate output is replaced by the note alone.
     content = (
-        REPLACEMENT.format(name=name, count=len(same))
-        if len(same) >= REPLACE_AT
-        else (last_output or "") + NOTE.format(name=name, count=len(same))
+        REPLACEMENT.format(name=name, count=len(exact))
+        if len(exact) >= REPLACE_AT
+        else (last_output or "") + NOTE.format(name=name, count=len(exact))
     )
     result = _updated(messages, index, content)
-    if len(same) >= REPLACE_AT and index == len(messages) - 1:
+    if len(exact) >= REPLACE_AT and index == len(messages) - 1:
         # Measured 2026-11-09 to 11 on a coding client: with the note inside the tool
         # output alone, models still repeated one search 24 to 36 times. A note in
         # the user's voice after the output is the last thing the model reads.
@@ -156,14 +170,14 @@ def nudge_messages(
             messages[index].model_copy(
                 update={
                     "role": "user",
-                    "content": DIRECTIVE.format(name=name, count=len(same)),
+                    "content": DIRECTIVE.format(name=name, count=len(exact)),
                     "tool_call_id": None,
                     "tool_calls": [],
                     "name": None,
                 }
             )
         )
-    return result, len(same)
+    return result, len(exact)
 
 
 def _updated(messages: list[Any], index: int, content: Any) -> list[Any]:
