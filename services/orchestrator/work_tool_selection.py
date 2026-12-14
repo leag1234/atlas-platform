@@ -272,7 +272,7 @@ class WorkToolSelection:
             type="function",
             function=dict(
                 name="switch_tool_group",
-                description="Select tools for the next step: documents (read/compare/convert/publish), spreadsheets or presentations (read/convert/commands/publish), code (read/search/edit/write/test repository scratch), files (list/read/search/write/organize). Keeps plan, approval and reopen_result tools. Supply optional focus with any tool from the selected group to bring it into the four available group slots. Does not grant permissions.",
+                description="Select tools for the next step. Valid groups: documents (read/compare/convert/publish), spreadsheets or presentations (read/convert/commands/publish), code (read/search/edit/write/run_command), files (list/read/search/write/organize). Keeps plan, approval and reopen_result tools. Supply optional focus with any tool from the selected group to bring it into the four available group slots. Does not grant permissions.",
                 parameters=switch_schema,
             ),
         )
@@ -418,8 +418,13 @@ class WorkToolSelection:
                 "focus must name a tool in the selected group",
                 error="invalid_tool_focus",
                 group=selected.group,
+                allowed_groups=self.offered_groups(),
                 allowed_tools=list(self.groups[selected.group]),
-                next_step="Use one of allowed_tools as focus, or omit focus.",
+                next_step=(
+                    "Use one of allowed_tools as focus, or omit focus. "
+                    "To run code, switch to group code; to publish a file, "
+                    "switch to documents, spreadsheets or presentations."
+                ),
             )
         current = self.pending or self.group
         # A research visit made for the file returns to the group it came from:

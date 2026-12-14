@@ -61,6 +61,8 @@ class Skill:
     # Where the skill's procedure runs: "work" (code in the sandbox, published
     # files) or "chat" (the default, a written procedure only).
     runs: str = "chat"
+    # The procedure's requested Work wall clock, bounded by the instance ceiling.
+    max_seconds: int | None = None
 
     def metadata(self) -> dict[str, Any]:
         return dict(
@@ -69,6 +71,7 @@ class Skill:
             digest=self.digest,
             size_bytes=sum(map(len, self.files.values())),
             runs=self.runs,
+            max_seconds=self.max_seconds,
         )
 
 
@@ -122,9 +125,17 @@ def parse(files: dict[str, bytes]) -> Skill:
     ):
         raise SkillError("description must contain 1 to 1024 characters")
     description = " ".join(description.split())
-    runs = metadata.get("runs", "chat")
+    runs = metadata.get("runs", metadata.get("metadata", {}).get("runs", "chat"))
     if runs not in ("chat", "work"):
         raise SkillError('runs must be "chat" or "work"')
+    max_seconds = metadata.get(
+        "max_seconds", metadata.get("metadata", {}).get("max_seconds")
+    )
+    if max_seconds is not None:
+        if not isinstance(max_seconds, int) or isinstance(max_seconds, bool):
+            raise SkillError("max_seconds must be a positive integer")
+        if max_seconds <= 0:
+            raise SkillError("max_seconds must be a positive integer")
     body = match[2].strip()
     if not body or "\x00" in text:
         raise SkillError(
@@ -134,7 +145,9 @@ def parse(files: dict[str, bytes]) -> Skill:
     for path, data in sorted(files.items()):
         digest.update(json.dumps([path, len(data)], separators=(",", ":")).encode())
         digest.update(data)
-    return Skill(name, description, body, digest.hexdigest(), files, str(runs))
+    return Skill(
+        name, description, body, digest.hexdigest(), files, str(runs), max_seconds
+    )
 
 
 def from_zip(data: bytes) -> Skill:
@@ -190,3 +203,7 @@ def builtins() -> dict[str, Skill]:
             )
             result[skill.digest] = skill
     return result
+
+
+def builtin_by_name(name: str) -> Skill | None:
+    return next((skill for skill in builtins().values() if skill.name == name), None)

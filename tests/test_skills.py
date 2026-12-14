@@ -73,6 +73,35 @@ class SkillFormatTests(unittest.TestCase):
             (FILE_BYTES + 1, FILE_BYTES),
         )
 
+    def test_work_max_seconds_metadata(self) -> None:
+        source = SOURCE.replace(
+            b"metadata:\n", b"metadata:\n  runs: work\n  max_seconds: 900\n"
+        )
+        skill = parse({"SKILL.md": source})
+        self.assertEqual(skill.runs, "work")
+        self.assertEqual(skill.max_seconds, 900)
+        self.assertEqual(skill.metadata()["max_seconds"], 900)
+        for value in (b"0", b"-1", b"true", b"1.5"):
+            content = source.replace(b"max_seconds: 900", b"max_seconds: " + value)
+            with self.subTest(value=value), self.assertRaises(SkillError):
+                parse({"SKILL.md": content})
+        graphic = parse(
+            {
+                p.relative_to(
+                    Path(__file__).resolve().parents[1]
+                    / "skills"
+                    / "graphic-exploration"
+                ).as_posix(): p.read_bytes()
+                for p in (
+                    Path(__file__).resolve().parents[1]
+                    / "skills"
+                    / "graphic-exploration"
+                ).rglob("*")
+                if p.is_file()
+            }
+        )
+        self.assertEqual(graphic.max_seconds, 900)
+
     def test_zip_paths_links_duplicates_and_bombs(self) -> None:
         for path in (
             "../escape",

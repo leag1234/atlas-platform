@@ -996,6 +996,13 @@ class ProjectWorkHTTPTests(ProjectWorkTests):
         import subprocess
 
         self.policy["quotas"]["per_turn"]["expanded_bytes"] = 50
+        self.policy["quotas"]["stored_bytes"] = 10000
+        self.policy["quotas"]["versioned_bytes"] = 1000
+        self.policy["quotas"]["derived_bytes"] = 1000
+        self.policy["quotas"]["temporary_bytes"] = 10000
+        self.policy["quotas"]["upload_bytes"] = 1000
+        self.policy["quotas"]["monthly_model_eur"] = 100
+        self.policy["quotas"]["daily_model_eur"] = 100
         with psycopg.connect(self.admin_dsn) as db:
             db.execute(
                 "UPDATE atlas_projects.installation SET ceilings=%s",
@@ -1095,7 +1102,159 @@ class ProjectWorkHTTPTests(ProjectWorkTests):
         ) as scope:
             self.assertEqual(scope.usage("concurrent_jobs"), 0)
             self.assertEqual(scope.usage("temporary_bytes"), 0)
-            self.assertEqual(scope.usage("monthly_model_eur"), 0)
+
+    def test_routed_work_skill_reaches_model_and_produces_deliverable(self) -> None:
+        self.require_real_worker()
+        import asyncio
+        from decimal import Decimal
+        from unittest.mock import AsyncMock, MagicMock, patch
+        from services.orchestrator.chat_schema import ChatRequest
+        from services.orchestrator.code_mode import CodeModel, process_work
+        from packages.skills import builtins
+        from services.orchestrator.interactions import Interaction
+        from services.orchestrator.loop import Call, CodeResult
+        from services.orchestrator.request_router import Decision
+        from services.orchestrator.code_workspace import volume
+        import subprocess
+
+        request = ChatRequest.model_validate(
+            dict(
+                messages=[dict(role="user", content="Explore an app icon")],
+                project_id=self.project,
+                conversation_id=self.conversation,
+            )
+        )
+        request.__dict__["model_route"] = Decision(
+            kind="answer", skill="graphic-exploration", skill_work=True
+        )
+        self.policy["quotas"]["per_turn"]["expanded_bytes"] = 1000
+        graphic = next(
+            skill
+            for skill in builtins().values()
+            if skill.name == "graphic-exploration"
+        )
+        self.policy["skill_allowlist"] = [graphic.digest]
+        self.policy["quotas"]["stored_bytes"] = 10000
+        self.policy["quotas"]["versioned_bytes"] = 1000
+        self.policy["quotas"]["derived_bytes"] = 1000
+        self.policy["quotas"]["temporary_bytes"] = 10000
+        self.policy["quotas"]["upload_bytes"] = 1000
+        self.policy["quotas"]["monthly_model_eur"] = 100
+        self.policy["quotas"]["daily_model_eur"] = 100
+        with psycopg.connect(self.admin_dsn) as db:
+            db.execute(
+                "UPDATE atlas_projects.installation SET ceilings=%s",
+                (Jsonb(self.policy),),
+            )
+            db.execute(
+                "UPDATE atlas_projects.organizations SET policy=%s",
+                (Jsonb(self.policy),),
+            )
+            db.execute(
+                "UPDATE atlas_projects.organizations SET data=jsonb_set(data, '{skill_enabled}', %s) WHERE org_id=%s",
+                (Jsonb([graphic.digest]), self.org),
+            )
+            db.execute(
+                "UPDATE atlas_projects.projects SET data=jsonb_set(data, '{skill_digests}', %s) WHERE org_id=%s AND id=%s",
+                (Jsonb([graphic.digest]), self.org, self.project),
+            )
+        with store(self.app_dsn).scope(
+            self.identity("editor"), self.org, self.project
+        ) as scope:
+            files = ProjectFiles(scope)
+            value = files.get("work_session", self.session["id"])
+            value["effective_limits"] = self.policy["quotas"]["per_turn"]
+            files.save(value)
+        item = Interaction()
+        model = MagicMock(spec=CodeModel)
+        (
+            model.spent,
+            model.input_tokens,
+            model.output_tokens,
+            model.work_unknown,
+            model.work_unknown_eur,
+        ) = (Decimal(0), 0, 0, False, Decimal(0))
+        seen: list[str] = []
+
+        async def turn(*args: Any) -> CodeResult:
+            tools = args[2]
+            assert tools.skills is not None
+            self.assertIn(
+                "Build one board per round", tools.skills.instructions[0]["content"]
+            )
+            seen.append(tools.skills.instructions[0]["content"])
+            switch = await tools.execute(
+                Call(
+                    "switch",
+                    "switch_tool_group",
+                    '{"group":"code","focus":"run_command"}',
+                ),
+                30,
+            )
+            self.assertNotIn("error", switch)
+            written = await tools.execute(
+                Call(
+                    "write",
+                    "write_file",
+                    '{"path":"icon.svg","content":"<svg xmlns=\\"http://www.w3.org/2000/svg\\" viewBox=\\"0 0 512 512\\"><circle cx=\\"256\\" cy=\\"256\\" r=\\"128\\"/></svg>"}',
+                ),
+                30,
+            )
+            self.assertNotIn("error", written)
+            switch = await tools.execute(
+                Call(
+                    "switch",
+                    "switch_tool_group",
+                    '{"group":"documents","focus":"publish_document"}',
+                ),
+                30,
+            )
+            self.assertNotIn("error", switch)
+            tools.selection.declarations()
+            published = await tools.execute(
+                Call(
+                    "publish",
+                    "publish_document",
+                    '{"path":"icon.svg","content":"<svg xmlns=\\"http://www.w3.org/2000/svg\\" viewBox=\\"0 0 512 512\\"><circle cx=\\"256\\" cy=\\"256\\" r=\\"128\\"/></svg>","sources":[]}',
+                ),
+                30,
+            )
+            self.assertNotIn("error", published)
+            return CodeResult(
+                text="The icon exploration is ready: [icon.svg](/d/icon.svg)",
+                state="done",
+                tool_calls=4,
+                model_calls=0,
+            )
+
+        self.addCleanup(
+            subprocess.run, ["docker", "volume", "rm", volume()], capture_output=True
+        )
+        with (
+            patch.dict(
+                os.environ,
+                {"ATLAS_SKILLS_ENABLED": "1", "ATLAS_MODEL_ROUTER": "1"},
+            ),
+            patch.object(CodeModel, "connect", AsyncMock(return_value=model)),
+            patch("services.orchestrator.code_mode.execute_turn", side_effect=turn),
+        ):
+            asyncio.run(
+                process_work(
+                    request,
+                    item,
+                    subject="editor",
+                    org_id=self.org,
+                    project_id=self.project,
+                    session_id=self.session["id"],
+                )
+            )
+        self.assertEqual(item.state, "done")
+        self.assertTrue(seen)
+        self.assertTrue(item.reponse)
+        with store(self.app_dsn).scope(
+            self.identity("editor"), self.org, self.project
+        ) as scoped:
+            self.assertEqual(scoped.usage("monthly_model_eur"), 0)
 
     def test_work_fetch_cites_only_same_conversation_source(self) -> None:
         self.require_real_worker()

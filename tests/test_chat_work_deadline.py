@@ -267,7 +267,17 @@ class OwnDeadlineCutTests(unittest.IsolatedAsyncioTestCase):
         from services.orchestrator import chat_work
 
         source = inspect.getsource(chat_work._escalate)
-        self.assertIn("extend_for_path(request, total=ROUTED_SECONDS)", source)
+        self.assertIn("extend_for_path(request, total=skill_seconds)", source)
+
+    async def test_the_work_handoff_asks_for_a_work_skill_allowance(self) -> None:
+        import inspect
+
+        from services.orchestrator import chat_work
+
+        source = inspect.getsource(chat_work._escalate)
+        self.assertIn(
+            "skill_seconds = ROUTED_SECONDS + (skill.max_seconds or 0)", source
+        )
 
     async def test_late_handoff_never_shortens_deadline(self) -> None:
         from services.orchestrator.deadline import extend_for_path
