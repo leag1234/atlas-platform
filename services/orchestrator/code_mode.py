@@ -1284,8 +1284,12 @@ async def process_work(
             # that call up to 300 s instead of 120 (the per-call cost stays ours).
             from packages.work_intent import work_reason
 
+            routed_files = (
+                routed_skill is not None
+                and tools.skills.entries[routed_skill].get("delivers") == "files"
+            )
             model.produces_files = (
-                routed.kind == "file"
+                routed.kind == "file" or routed_files
                 if routed is not None
                 else produces_file(request.user_text, include_images=False)
                 or work_reason(request.user_text) == "file"
@@ -1483,7 +1487,12 @@ async def process_work(
                     ),
                     None,
                 )
-            if request.location and location_dependent(request.user_text):
+            location_allowed = (
+                routed.needs_location
+                if routed is not None
+                else location_dependent(request.user_text)
+            )
+            if request.location and location_allowed:
                 from services.orchestrator.nearby_chat import NearbyTools
                 from services.orchestrator.chat_pipeline import ChatTools
 

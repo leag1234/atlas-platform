@@ -1070,6 +1070,126 @@ class ProjectDeliverableTests(ProjectWorkTests):
             )
             self.error(refused, 404, "not_found")
 
+    def test_an_api_key_turn_owns_its_deliverable(self) -> None:
+        from services.orchestrator.api_keys import Store
+        from fastapi.testclient import TestClient
+        from services.orchestrator.chat_api import app as browser_app
+
+        self.publication_setup()
+        self.assertEqual(self.acquire().status_code, 200)
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(
+                Path(directory) / "keys.sqlite",
+                "fictional-pepper-" * 4,
+                lambda: 1800000000.0,
+            )
+            environment = patch.dict(
+                os.environ,
+                {
+                    "ATLAS_PROJECT_MODE": "1",
+                    "ATLAS_RETRIEVAL_URL": self.retrieval_url,
+                    "ATLAS_PROJECT_IDENTITY_SECRET": os.urandom(32).hex(),
+                    "ATLAS_API_KEYS_DB": str(Path(directory) / "keys.sqlite"),
+                    "ATLAS_API_KEY_PEPPER": "fictional-pepper-" * 4,
+                    "ATLAS_CHAT_WORK": "1",
+                    "ATLAS_MODEL_ROUTER": "1",
+                    "ATLAS_SKILLS_ENABLED": "1",
+                },
+            )
+            environment.start()
+            self.addCleanup(environment.stop)
+            _, key = store.create(
+                org_id=self.org,
+                member_id=self.members["editor"],
+                subject="editor",
+                budget_user="editor",
+                name="Chat key",
+                created_by=self.admin,
+            )
+            _, foreign_key = store.create(
+                org_id=self.other_org,
+                member_id=self.other_admin,
+                subject="other",
+                budget_user="other",
+                name="Foreign key",
+                created_by=self.other_admin,
+            )
+            browser = TestClient(browser_app)
+            self.addCleanup(browser.close)
+            edge_store = patch(
+                "services.orchestrator.api_key_edge.configured_store",
+                return_value=store,
+            )
+            edge_store.start()
+            self.addCleanup(edge_store.stop)
+            project_store = patch(
+                "services.orchestrator.project_ui.configured_store",
+                return_value=store,
+            )
+            project_store.start()
+            self.addCleanup(project_store.stop)
+
+            async def router_gateway(
+                payload: dict[str, Any], seconds: float
+            ) -> dict[str, object]:
+                if payload["max_tokens"] == 32:
+                    return {
+                        "text": '{"confirmed": true}',
+                        "calls": [],
+                        "cost_eur": "0",
+                    }
+                return {
+                    "text": '{"kind": "drawing", "skill": "graphic-exploration"}',
+                    "calls": [],
+                    "cost_eur": "0.0002",
+                }
+
+            subjects: list[str] = []
+
+            async def fake_process_work(request: Any, item: Any, **kwargs: Any) -> None:
+                subjects.append(str(kwargs["subject"]))
+                raw = b"API-key turn deliverable"
+                reply = self.publish(
+                    self.metadata(raw, ".txt"), raw, raw, role="editor"
+                )
+                self.assertEqual(reply.status_code, 201, reply.text)
+                item.reponse = reply.json()["download_route"]
+                item.state = "done"
+
+            with (
+                patch(
+                    "services.orchestrator.code_mode.process_work",
+                    new=fake_process_work,
+                ),
+                patch("services.orchestrator.request_router._gateway", router_gateway),
+            ):
+                reply = browser.post(
+                    "/api/atlas/v1/chat/completions",
+                    headers={
+                        "Authorization": "Bearer " + key,
+                        "Idempotency-Key": str(uuid4()),
+                    },
+                    json={
+                        "model": "atlas",
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": "Explore a fictional app icon",
+                            }
+                        ],
+                    },
+                )
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertEqual(subjects, ["editor"])
+            route = reply.json()["choices"][0]["message"]["content"]
+            allowed = browser.get(route, headers={"Authorization": "Bearer " + key})
+            self.assertEqual(allowed.status_code, 200, allowed.text)
+            self.assertEqual(allowed.content, b"API-key turn deliverable")
+            refused = browser.get(
+                route, headers={"Authorization": "Bearer " + foreign_key}
+            )
+            self.error(refused, 404, "not_found")
+
     def test_computed_images_publish_with_verified_inline_previews(self) -> None:
         self.publication_setup()
         self.assertEqual(self.acquire().status_code, 200)

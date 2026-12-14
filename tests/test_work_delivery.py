@@ -247,7 +247,10 @@ class ExecuteTurnTests(unittest.IsolatedAsyncioTestCase):
         tools = WorkTools(Mock(), Mock())
         tools.routed_skill = "graphic-exploration" if skill_loaded else None
         tools.skills = (
-            Mock(instructions=[{"role": "user", "content": "skill"}])
+            Mock(
+                instructions=[{"role": "user", "content": "skill"}],
+                entries={"graphic-exploration": {"delivers": "files"}},
+            )
             if skill_loaded
             else None
         )
@@ -302,6 +305,26 @@ class ExecuteTurnTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("run its first concrete step", first)
         self.assertIn("links", first)
         self.assertIsNone(self.before_final([]))
+
+    async def test_a_routed_drawing_file_skill_without_a_file_gets_one_continuation(
+        self,
+    ) -> None:
+        tools = Mock(
+            routed_skill="graphic-exploration",
+            skills=Mock(
+                entries={
+                    "graphic-exploration": {"kind": "drawing", "delivers": "files"}
+                }
+            ),
+            deliverables=[],
+        )
+        guard = declared_file_guard(tools, Mock(produces_files=True))
+        assert guard is not None
+        first = guard.next_step()
+        assert first is not None
+        self.assertIn("no file has been published in this turn", first)
+        self.assertIn("publish_document", first)
+        self.assertIsNone(guard.next_step())
 
     async def test_loaded_work_skill_plan_updates_are_not_progress(self) -> None:
         await self.turn(pending=False, produces_files=False, skill_loaded=True)
