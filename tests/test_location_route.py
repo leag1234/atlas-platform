@@ -327,6 +327,45 @@ class LocationTurnTests(unittest.IsolatedAsyncioTestCase):
                 self.nearby.assert_awaited_once()
                 self.assertEqual(self.nearby.call_args.kwargs["category_text"], text)
 
+    async def test_category_subject_without_a_position_need_is_not_intercepted(
+        self,
+    ) -> None:
+        for text in (
+            "fais moi un logo pour une boulangerie fictive, plusieurs propositions",
+            "write a short story set in a neighbourhood cafe",
+            "entwirf ein Schild für eine erfundene Bäckerei",
+            "escribe un plan de negocio para una cafetería imaginaria",
+            "scrivi un menù per una panetteria di fantasia",
+        ):
+            with self.subTest(text=text):
+                self.nearby.reset_mock()
+                req = routed(
+                    request(text, location=browser(25)),
+                    kind="drawing" if "logo" in text else "research",
+                    needs_location=False,
+                )
+                self.assertFalse(await location_turn(req, Interaction()))
+                self.nearby.assert_not_awaited()
+
+    async def test_real_nearby_requests_with_router_need_stay_intercepted(self) -> None:
+        for text in (
+            "une boulangerie ouverte près de chez moi",
+            "coffee near me",
+            "pharmacie de garde autour de la gare",
+            "gibt es jetzt eine offene Bäckerei in meiner Nähe?",
+            "farmacias de guardia cerca de la estación",
+        ):
+            with self.subTest(text=text):
+                self.nearby.reset_mock()
+                req = routed(
+                    request(text, location=browser(25)),
+                    kind="research",
+                    needs_location=True,
+                )
+                self.assertTrue(await location_turn(req, Interaction()))
+                self.nearby.assert_awaited_once()
+                self.assertEqual(self.nearby.call_args.kwargs["category_text"], text)
+
     async def test_named_place_without_a_position_need_is_not_intercepted(self) -> None:
         for text in (
             "horaires d'ouverture du musée du Louvre",
