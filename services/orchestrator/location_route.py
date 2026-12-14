@@ -55,7 +55,6 @@ from services.orchestrator.location import (
     Location,
     categories,
     device_position_request,
-    location_dependent,
     position_dependent,
 )
 from services.orchestrator.location_memory import conversation_key, positions, usable
@@ -342,11 +341,7 @@ def needs_position(request: ChatRequest) -> bool:
         return True
     if routed is None:
         return position_dependent(text)
-    # A browser position the person just shared for a shop question keeps
-    # the nearby path even when the router did not see a location need.
-    return routed.needs_location or (
-        location_dependent(text) and request.location is not None
-    )
+    return routed.needs_location
 
 
 async def location_turn(request: ChatRequest, item: Interaction) -> bool:
