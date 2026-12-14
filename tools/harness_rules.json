@@ -1027,7 +1027,7 @@
     },
     "services/orchestrator/loop_nudge.py": {
       "language_tables": 0,
-      "regex": 2,
+      "regex": 3,
       "word_tables": 0
     },
     "services/orchestrator/machine_connect.py": {
@@ -1799,11 +1799,18 @@
       "kind": "regex",
       "reason": "API-key deliverable download uses the Authorization Bearer technical protocol",
       "to": 1736
+    },
+    {
+      "date": "2026-12-14",
+      "from": 1736,
+      "kind": "regex",
+      "reason": "Mask digit tokens in machine-text tool arguments and outputs to detect repeated technical commands and results.",
+      "to": 1737
     }
   ],
   "totals": {
     "language_tables": 349,
-    "regex": 1736,
+    "regex": 1737,
     "word_tables": 284
   }
 }

@@ -850,7 +850,7 @@ async def chat(
         if public_model is not None:
             from services.orchestrator.loop_nudge import LOOP_STOP, nudge_messages
 
-            nudged, repeats = nudge_messages(list(parsed.messages))
+            nudged, repeats = nudge_messages(list(parsed.messages), list(parsed.tools))
             if repeats:
                 logging.getLogger("atlas.api").warning(
                     json.dumps({"event": "devapi_loop_nudge", "repeats": repeats})
