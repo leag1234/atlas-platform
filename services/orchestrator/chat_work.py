@@ -520,15 +520,14 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
         follow_up = True
     if reason is None and not (follow_up and chat_conversation_id):
         return False
-    # The same subject as the project interface (the verified email), so the
-    # links to the produced files open for the person who asked. The budget
-    # identity (an interface user id) is another member and got 404 on them.
+    # The same subject as the project interface, so the links to the produced
+    # files open for the principal who asked. The budget identity (an interface
     subject = str(
         getattr(request, "_project_subject", None)
         or getattr(request, "artifact_owner", "")
         or ""
     ).strip()
-    if not subject or "@" not in subject:
+    if not subject:
         logger.info(
             "chat_work_fallback conversation=%s reason=no_subject",
             request.conversation_id or "unknown",
