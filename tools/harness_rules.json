@@ -45,6 +45,16 @@
       "regex": 4,
       "word_tables": 2
     },
+    "packages/chat_context.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
+    "packages/chat_state.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
     "packages/closing_intent.py": {
       "language_tables": 0,
       "regex": 2,
@@ -375,6 +385,11 @@
       "regex": 6,
       "word_tables": 0
     },
+    "services/orchestrator/account_purge.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
     "services/orchestrator/action_claims.py": {
       "language_tables": 0,
       "regex": 0,
@@ -545,9 +560,19 @@
       "regex": 8,
       "word_tables": 1
     },
+    "services/orchestrator/chat_recall.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
     "services/orchestrator/chat_schema.py": {
       "language_tables": 1,
       "regex": 7,
+      "word_tables": 0
+    },
+    "services/orchestrator/chat_state.py": {
+      "language_tables": 0,
+      "regex": 0,
       "word_tables": 0
     },
     "services/orchestrator/chat_stream.py": {
@@ -1352,7 +1377,7 @@
     },
     "services/orchestrator/project_ui.py": {
       "language_tables": 0,
-      "regex": 1,
+      "regex": 2,
       "word_tables": 1
     },
     "services/orchestrator/protected_text.py": {
@@ -1486,6 +1511,11 @@
       "word_tables": 0
     },
     "services/orchestrator/skill_catalog.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
+    "services/orchestrator/skill_switches.py": {
       "language_tables": 0,
       "regex": 0,
       "word_tables": 0
@@ -1762,11 +1792,18 @@
       "kind": "regex",
       "reason": "loop_nudge.DIGITS masks digits in tool arguments and outputs to diagnose why repeated calls are not counted as loops; it reads machine output, not natural language, and decides nothing (measurement only)",
       "to": 1735
+    },
+    {
+      "date": "2026-12-14",
+      "from": 1735,
+      "kind": "regex",
+      "reason": "API-key deliverable download uses the Authorization Bearer technical protocol",
+      "to": 1736
     }
   ],
   "totals": {
     "language_tables": 349,
-    "regex": 1735,
+    "regex": 1736,
     "word_tables": 284
   }
 }

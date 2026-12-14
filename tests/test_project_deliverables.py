@@ -1002,6 +1002,74 @@ class ProjectDeliverableTests(ProjectWorkTests):
             4,
         )
 
+    def test_api_key_can_download_only_from_its_own_org(self) -> None:
+        from services.orchestrator.api_keys import Store
+        from fastapi.testclient import TestClient
+        from services.orchestrator.chat_api import app as browser_app
+
+        self.publication_setup()
+        self.assertEqual(self.acquire().status_code, 200)
+        raw = b"API deliverable content"
+        reply = self.publish(self.metadata(raw, ".txt", 0), raw, raw)
+        self.assertEqual(reply.status_code, 201, reply.text)
+        route = reply.json()["download_route"]
+
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(
+                Path(directory) / "keys.sqlite",
+                "fictional-pepper-" * 4,
+                lambda: 1800000000.0,
+            )
+            environment = patch.dict(
+                os.environ,
+                {
+                    "ATLAS_PROJECT_MODE": "1",
+                    "ATLAS_RETRIEVAL_URL": self.retrieval_url,
+                    "ATLAS_PROJECT_IDENTITY_SECRET": os.urandom(32).hex(),
+                    "ATLAS_API_KEYS_DB": str(Path(directory) / "keys.sqlite"),
+                    "ATLAS_API_KEY_PEPPER": "fictional-pepper-" * 4,
+                },
+            )
+            environment.start()
+            self.addCleanup(environment.stop)
+            browser = TestClient(browser_app)
+            self.addCleanup(browser.close)
+            store_patch = patch(
+                "services.orchestrator.project_ui.configured_store",
+                return_value=store,
+            )
+            store_patch.start()
+            self.addCleanup(store_patch.stop)
+            _, key = store.create(
+                org_id=self.org,
+                member_id=self.members["viewer"],
+                subject="viewer",
+                budget_user="viewer",
+                name="Download key",
+                created_by=self.admin,
+            )
+            resolved = store.resolve(key, "127.0.0.1")
+            self.assertEqual(
+                (resolved.org_id, resolved.member_id, resolved.subject),
+                (self.org, self.members["viewer"], "viewer"),
+            )
+            allowed = browser.get(route, headers={"Authorization": "Bearer " + key})
+            self.assertEqual(allowed.status_code, 200, allowed.text)
+            self.assertEqual(allowed.content, raw)
+
+            _, foreign_key = store.create(
+                org_id=self.other_org,
+                member_id=self.other_admin,
+                subject="other",
+                budget_user="other",
+                name="Foreign key",
+                created_by=self.other_admin,
+            )
+            refused = browser.get(
+                route, headers={"Authorization": "Bearer " + foreign_key}
+            )
+            self.error(refused, 404, "not_found")
+
     def test_computed_images_publish_with_verified_inline_previews(self) -> None:
         self.publication_setup()
         self.assertEqual(self.acquire().status_code, 200)
