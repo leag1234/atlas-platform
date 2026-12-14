@@ -135,6 +135,22 @@ class SkillTools:
         )
         if instruction not in self.instructions:
             self.instructions.append(instruction)
+        self.loaded.add(version)
+        for resource in data.get("resources", []):
+            if not isinstance(resource, str):
+                continue
+            if resource not in self.entries.get(name, {}).get("files", {}):
+                continue
+            staged = await self.load(
+                Call(
+                    call.id,
+                    "load_skill",
+                    json.dumps({"name": name, "resource": resource}),
+                ),
+                timeout,
+            )
+            if staged.get("error"):
+                return dict(staged)
         return dict(status=f"skill {name} loaded")
 
     async def load(self, call: Call, timeout: float) -> Message:
@@ -167,7 +183,11 @@ class SkillTools:
                 if arguments.resource is None:
                     result = dict(
                         body=skill.body,
-                        resources=sorted(p for p in skill.files if p != "SKILL.md"),
+                        resources=sorted(
+                            p
+                            for p in skill.files
+                            if p != "SKILL.md" and not p.startswith("__pycache__/")
+                        ),
                     )
                 elif arguments.resource in skill.files:
                     result = dict(
