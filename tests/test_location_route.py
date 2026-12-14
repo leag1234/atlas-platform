@@ -625,3 +625,40 @@ class PipelineHookTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NearbyWantedTests(unittest.TestCase):
+    """Every nearby caller asks the routed decision first (staging 311, 2026-12-14)."""
+
+    def test_the_routed_decision_wins_over_category_words(self) -> None:
+        from unittest.mock import patch
+
+        from services.orchestrator import location_route, request_router
+
+        request = type(
+            "R", (), {"user_text": "a logo for a fictional bakery in our district"}
+        )()
+        for needs in (False, True):
+            decision = type("D", (), {"needs_location": needs})()
+            with (
+                self.subTest(needs_location=needs),
+                patch.object(request_router, "decision", return_value=decision),
+            ):
+                self.assertEqual(location_route.nearby_wanted(request), needs)
+
+    def test_without_a_decision_the_word_check_remains(self) -> None:
+        from unittest.mock import patch
+
+        from services.orchestrator import location_route, request_router
+
+        request = type("R", (), {"user_text": "coffee near me"})()
+        for words in (False, True):
+            with (
+                self.subTest(words=words),
+                patch.object(request_router, "decision", return_value=None),
+                patch(
+                    "services.orchestrator.location.location_dependent",
+                    return_value=words,
+                ),
+            ):
+                self.assertEqual(location_route.nearby_wanted(request), words)

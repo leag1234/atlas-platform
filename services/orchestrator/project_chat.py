@@ -130,10 +130,10 @@ async def process_project(request: ChatRequest, item: Interaction) -> None:
     from packages.privacy import allows, elevate, owned_only
 
     elevate(context.privacy)
-    from services.orchestrator.location import location_dependent
+    from services.orchestrator.location_route import nearby_wanted
 
     # Place search sends the request to a public map service: not in strict privacy.
-    if allows("places_search") and location_dependent(request.user_text):
+    if allows("places_search") and nearby_wanted(request):
         from services.orchestrator.nearby_chat import process_nearby
 
         await process_nearby(request, item)

@@ -1219,8 +1219,9 @@ async def process_work(
                 )
                 return
             from services.orchestrator.location import location_dependent
+            from services.orchestrator.location_route import nearby_wanted
 
-            if location_dependent(request.user_text) and (
+            if nearby_wanted(request) and (
                 request.location is None
                 or (request.location.position is None and not request.location.place)
             ):

@@ -461,3 +461,20 @@ async def location_turn(request: ChatRequest, item: Interaction) -> bool:
         return False
     await ask_for_position(request, item, location)
     return True
+
+
+def nearby_wanted(request: "ChatRequest") -> bool:
+    """Whether a turn should start the nearby-places search.
+
+    The model's routed decision decides when there is one (needs_location); the
+    category-word check is only the fallback when no decision exists (router off or
+    failed). Live on staging 311: a design request naming a kind of shop was sent to
+    the nearby flow by Work, project and project-chat callers that read the words only.
+    """
+    from services.orchestrator import request_router
+    from services.orchestrator.location import location_dependent
+
+    routed = request_router.decision(request)
+    if routed is not None:
+        return bool(routed.needs_location)
+    return location_dependent(request.user_text)
