@@ -575,7 +575,7 @@ async def process_scoped_project(request: ChatRequest, item: Interaction) -> Non
         )
 
     try:
-        from services.orchestrator.location import location_dependent
+        from services.orchestrator.location_route import nearby_wanted
 
         memory_reply = await saved_memory_reply(
             broker, turn, request.user_text, scoped.lang
@@ -585,7 +585,7 @@ async def process_scoped_project(request: ChatRequest, item: Interaction) -> Non
         elif (
             request.project_action != "work"
             and allows("places_search")
-            and location_dependent(request.user_text)
+            and nearby_wanted(request)
         ):
             from services.orchestrator.nearby_chat import process_nearby
 
