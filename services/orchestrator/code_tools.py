@@ -539,6 +539,7 @@ class WorkTools(CodeTools):
         self.validation_failures: dict[str, str] = {}
         self.memory: Any = None
         self.skills: Any = None
+        self.routed_skill: str | None = None
         self.schedules: Any = None
         self.nearby: Any = None
         self.web: Any = None

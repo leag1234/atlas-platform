@@ -959,8 +959,8 @@ class DroppedConnectionTests(unittest.IsolatedAsyncioTestCase):
         acquired: list[str] = []
 
         class Broker:
-            def __init__(self, *args: object) -> None:
-                pass
+            def __init__(self, subject: str, org: str, project: str) -> None:
+                self.subject, self.org, self.project = subject, org, project
 
             async def public(
                 self,
@@ -992,7 +992,7 @@ class DroppedConnectionTests(unittest.IsolatedAsyncioTestCase):
         item = Interaction()
         fresh = "123e4567-e89b-12d3-a456-426614174099"
         with (
-            patch("services.orchestrator.code_api.ExecutionBroker", Broker),
+            patch("services.orchestrator.code_mode.execution_broker", Broker),
             patch("services.orchestrator.project_transcript.TranscriptBroker", Broker),
             patch("services.orchestrator.code_mode.settings", return_value=None),
         ):

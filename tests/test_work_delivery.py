@@ -20,6 +20,8 @@ from services.orchestrator.work_delivery import (
     file_guard,
     requested_name,
 )
+from services.orchestrator.chat_work import work_time_limit
+from services.orchestrator.deadline import remaining, request_deadline
 
 QUESTION = (
     "À partir du fichier notes/projet.txt, prépare une présentation PowerPoint "
@@ -194,7 +196,9 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
 class ExecuteTurnTests(unittest.IsolatedAsyncioTestCase):
     """execute_turn holds the answer of a file turn, never of another turn."""
 
-    async def turn(self, pending: bool, produces_files: bool = True) -> Any:
+    async def turn(
+        self, pending: bool, produces_files: bool = True, skill_loaded: bool = False
+    ) -> Any:
         from services.orchestrator import code_mode
         from services.orchestrator.chat_schema import ChatRequest
         from services.orchestrator.code_tools import WorkTools
@@ -204,6 +208,12 @@ class ExecuteTurnTests(unittest.IsolatedAsyncioTestCase):
             {"messages": [{"role": "user", "content": QUESTION}]}
         )
         tools = WorkTools(Mock(), Mock())
+        tools.routed_skill = "graphic-exploration" if skill_loaded else None
+        tools.skills = (
+            Mock(instructions=[{"role": "user", "content": "skill"}])
+            if skill_loaded
+            else None
+        )
         tools.selection = Mock(deliverable_pending=Mock(return_value=pending))
         tools.requested_suffix = ".pptx"
         emit = AsyncMock()
@@ -243,6 +253,28 @@ class ExecuteTurnTests(unittest.IsolatedAsyncioTestCase):
         result, request = await self.turn(pending=True, produces_files=False)
         self.assertEqual(result.text, CLAIM)
         self.assertNotIn(MISSING_KEY, request.__dict__)
+
+    async def test_loaded_work_skill_without_a_tool_gets_one_continuation(self) -> None:
+        result, request = await self.turn(
+            pending=False, produces_files=False, skill_loaded=True
+        )
+        assert self.before_final is not None
+        first = self.before_final([])
+        self.assertIn("Work skill is loaded", first)
+        self.assertIn("run its steps", first)
+        self.assertIn("links", first)
+        self.assertIsNone(self.before_final([]))
+
+
+class WorkDeadlineTests(unittest.IsolatedAsyncioTestCase):
+    async def test_chat_work_keeps_time_for_the_closing_answer(self) -> None:
+        async with request_deadline(100):
+            work_limit = work_time_limit()
+            seconds_left = remaining()
+            assert work_limit is not None
+            assert seconds_left is not None
+            self.assertAlmostEqual(work_limit, 75.0, delta=0.01)
+            self.assertAlmostEqual(seconds_left, 100.0, delta=0.1)
 
 
 if __name__ == "__main__":

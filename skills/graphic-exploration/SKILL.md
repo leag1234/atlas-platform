@@ -2,6 +2,7 @@
 name: graphic-exploration
 description: Explore graphic directions for an app icon, logo, pictogram set or palette - propose distinct SVG directions, render comparison boards at real sizes, self-check the board, iterate on the chosen direction, and deliver an export pack plus a one-page spec.
 runs: work
+max_seconds: 900
 ---
 Use this procedure when the person asks for an app icon, a logo, a pictogram set, a favicon or a colour palette, in chat or in Work.
 
@@ -13,7 +14,7 @@ Draw each direction as SVG with simple geometry on a fixed grid (a 512 unit view
 
 Name each variant with a short code the person can answer with, for example D1, D2, D3, D4, D5, D6, plus one or two words (D3 "harbour arch").
 
-Build one board per round with the deterministic helper `board.py` shipped next to this file: input a folder of SVG variants plus a small JSON with titles and palette, output `board.html` and a rendered `board.png`. Each variant appears at 120, 64, 48, 32, 24 and 16 px, in a round crop and in a rounded square, on a light row and a dark row, with the chosen colours and their hex values and a WCAG contrast ratio for any text colour. Pass the safe-zone overlay option when checking Android fit.
+Build one board per round with the deterministic helper `board.py` shipped next to this file: input a folder of SVG variants plus a small JSON with titles and palette, output `board.html` and a rendered `board.png`. In Work, switch to the `code` group and use `run_command` to run `board.py`; then switch to a publishing group (`documents`, `spreadsheets` or `presentations`) and use `publish_document` for the deliverables. Each variant appears at 120, 64, 48, 32, 24 and 16 px, in a round crop and in a rounded square, on a light row and a dark row, with the chosen colours and their hex values and a WCAG contrast ratio for any text colour. Pass the safe-zone overlay option when checking Android fit.
 
 Look at the rendered board before showing it. Fix anything cut off, illegible at 16 px, or off-centre, then re-render. Do not show a board you have not looked at.
 

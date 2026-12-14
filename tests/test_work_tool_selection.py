@@ -79,6 +79,20 @@ class WorkSelectionTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(name, names)
         self.assertLessEqual(len(names), 16)
 
+    async def test_invalid_focus_lists_valid_groups_and_recovery(self) -> None:
+        from services.orchestrator.work_tool_selection import ToolSelectionError
+
+        selection = WorkToolSelection("documents")
+        with self.assertRaises(ToolSelectionError) as refused:
+            selection.switch('{"group":"code","focus":"not_a_tool"}')
+        result = refused.exception.result
+        self.assertEqual(result["error"], "invalid_tool_focus")
+        self.assertEqual(result["group"], "code")
+        self.assertIn("code", result["allowed_groups"])
+        self.assertIn("run_command", result["allowed_tools"])
+        self.assertIn("group code", result["next_step"])
+        self.assertIn("publish", result["next_step"])
+
     def test_research_group_lists_web_tools_and_stays_within_capacity(self) -> None:
         selection = WorkToolSelection("research")
         self.assertEqual(selection.names, (*CORE, "web_search", "web_fetch"))

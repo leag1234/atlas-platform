@@ -21,7 +21,7 @@ import aiohttp
 
 from packages.work_intent import continues_work, work_reason
 from services.orchestrator.chat_pipeline import retrieval_url
-from services.orchestrator.chat_schema import ChatMessage, ChatRequest
+from services.orchestrator.chat_schema import ChatMessage, ChatRequest, ROUTED_SECONDS
 from services.orchestrator.interactions import Interaction
 
 logger = logging.getLogger(__name__)
@@ -656,13 +656,22 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
             ],
         }
     )
-    from services.orchestrator.chat_schema import ROUTED_SECONDS
     from services.orchestrator.deadline import extend_for_path
+    from services.orchestrator.request_router import decision as routed_decision
+
+    routed = routed_decision(scoped)
+    skill_seconds = ROUTED_SECONDS
+    if routed is not None and routed.skill is not None:
+        from packages.skills import builtin_by_name
+
+        skill = builtin_by_name(routed.skill)
+        if skill is not None and skill.runs == "work":
+            skill_seconds = ROUTED_SECONDS + (skill.max_seconds or 0)
 
     # The request may still read as a plain answer (about 120 s): a turn Work
     # answers behind the chat gets the routed Work allowance (staging -205, a
     # deck change cut at 132 s with an empty answer).
-    extend_for_path(request, total=ROUTED_SECONDS)
+    extend_for_path(request, total=skill_seconds)
     scoped._project_subject = subject
     scoped.__dict__["approvals_unattended"] = True
     # The project is shared by all of this person's chats: a name another

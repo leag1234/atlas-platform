@@ -46,6 +46,12 @@ from services.orchestrator.work_clock import work_context
 from services.orchestrator.work_plan import instruction as plan_instruction
 
 
+def execution_broker(subject: str, org_id: str, project_id: str):  # type: ignore[no-untyped-def]
+    from services.orchestrator.code_api import ExecutionBroker
+
+    return ExecutionBroker(subject, org_id, project_id)
+
+
 def requested_suffix(text: str, routed: Any) -> str | None:
     """The format of the file a request names: an office format (a Word note),
     else the one text format its file name gives (a vector picture, a CSV);
@@ -496,10 +502,29 @@ async def execute_turn(
     # A requested file holds the final answer until it is published, like a
     # requested run (work_delivery.py).
     delivery = file_guard(tools, model) if isinstance(tools, WorkTools) else None
+    skill_loaded = (
+        isinstance(tools, WorkTools)
+        and tools.skills is not None
+        and tools.routed_skill is not None
+        and bool(tools.skills.instructions)
+    )
+    skill_reminded = False
 
     def before_final(executed: list[str]) -> str | None:
+        nonlocal skill_reminded
         step = guard.next_step(RUN_TOOL, executed) if guard is not None else None
-        return step or (delivery.next_step() if delivery is not None else None)
+        if step is not None:
+            skill_reminded = True
+            return step
+        if skill_loaded and not executed and not skill_reminded:
+            skill_reminded = True
+            return (
+                "A Work skill is loaded for this turn, but no tool has been used. "
+                "Follow the loaded skill now: run its steps with the available "
+                "Work tools, produce the requested files, then answer with links "
+                "to them. If a step cannot run, say so plainly."
+            )
+        return delivery.next_step() if delivery is not None else None
 
     if isinstance(model, GatewayModel):
         # A step still receiving output runs on within the turn's own time
@@ -550,7 +575,7 @@ async def execute_turn(
         # tool calls ("I will first…", "that failed, let me retry…") is progress,
         # not the answer: it was glued in front of the result without a space.
         final_only=isinstance(tools, WorkTools),
-        before_final=None if guard is None and delivery is None else before_final,
+        before_final=before_final if isinstance(tools, WorkTools) else None,
         # Once the requested file is published, the turn ends with a short
         # closing message instead of answering the request again.
         after_tools=partial(
@@ -978,14 +1003,13 @@ async def process_work(
     """
     from uuid import UUID
     from dataclasses import replace
-    from services.orchestrator.code_api import ExecutionBroker
     from services.orchestrator.code_tools import WorkTools
     from services.retrieval.project_identity import ProjectError
 
     from services.orchestrator.project_transcript import work_dispatch
 
     dispatch = work_dispatch.get()
-    broker = ExecutionBroker(subject, str(UUID(org_id)), str(UUID(project_id)))
+    broker = execution_broker(subject, str(UUID(org_id)), str(UUID(project_id)))
     try:
         status, session = await broker.public(
             "GET", "work-sessions/" + str(UUID(session_id))
@@ -1038,6 +1062,34 @@ async def process_work(
         message.text for message in request.messages[:-1] if message.role == "user"
     ]
     tools.picture_scope = f"{subject}|{request.conversation_id}"
+    routed_skill: str | None = None
+    if os.environ.get("ATLAS_SKILLS_ENABLED") == "1":
+        from services.orchestrator.skill_switches import graphic_enabled
+        from services.orchestrator.skill_tools import SkillTools
+
+        tools.skills = await SkillTools.connect(broker, workspace, item.skills_loaded)
+        if not graphic_enabled(request):
+            tools.skills.entries.pop("graphic-exploration", None)
+        routed_skill = (
+            routed.skill
+            if routed is not None
+            and routed.skill_work
+            and routed.skill in tools.skills.entries
+            else None
+        )
+        if routed_skill is not None:
+            tools.routed_skill = routed_skill
+            from services.orchestrator.loop import Call
+
+            loaded = await tools.skills.execute(
+                Call("router", "load_skill", json.dumps({"name": routed_skill})),
+                30,
+            )
+            if "error" in loaded:
+                tools.skills.loaded.discard(
+                    tools.skills.entries[routed_skill]["digest"]
+                )
+                routed_skill = None
     ceiling = execution.session["effective_limits"]
     limits = replace(
         limits,
@@ -1050,6 +1102,20 @@ async def process_work(
         limits = replace(
             limits, wall_clock=max(0.0, min(limits.wall_clock, wall_clock))
         )
+    if routed_skill is not None:
+        requested_seconds = tools.skills.entries[routed_skill].get("max_seconds")
+        if isinstance(requested_seconds, int):
+            limits = replace(
+                limits,
+                wall_clock=max(
+                    limits.wall_clock,
+                    min(
+                        requested_seconds,
+                        ceiling["wall_seconds"],
+                        *([wall_clock] if wall_clock is not None else []),
+                    ),
+                ),
+            )
     started = time.monotonic()
 
     def left(reserve: float = 0.0) -> Limits:
@@ -1206,6 +1272,8 @@ async def process_work(
             tools.selection = WorkToolSelection(
                 "remote"
                 if remote_turn
+                else "code"
+                if routed_skill is not None
                 else select_group(
                     request.user_text,
                     selected_files,
@@ -1401,37 +1469,9 @@ async def process_work(
             from services.orchestrator.skill_tools import SkillTools
 
             if os.environ.get("ATLAS_SKILLS_ENABLED") == "1":
-                from services.orchestrator.skill_switches import graphic_enabled
-
-                tools.skills = await SkillTools.connect(
-                    broker, workspace, item.skills_loaded
-                )
-                if not graphic_enabled(request):
-                    tools.skills.entries.pop("graphic-exploration", None)
                 if tools.skills.entries:
                     tools.selection.skills_enabled = True
                     tools.selection.catalog["load_skill"] = tools.skills.declaration()
-                # A chat turn the router matched to a skill starts with that
-                # skill's body already loaded: the Work turn follows it from
-                # the first call, without waiting for the model to discover it.
-                routed_skill = (
-                    routed.skill
-                    if routed is not None and routed.skill in tools.skills.entries
-                    else None
-                )
-                if routed_skill is not None:
-                    from services.orchestrator.loop import Call
-
-                    loaded = await tools.skills.execute(
-                        Call(
-                            "router", "load_skill", json.dumps({"name": routed_skill})
-                        ),
-                        30,
-                    )
-                    if "error" in loaded:
-                        tools.skills.loaded.discard(
-                            tools.skills.entries[routed_skill]["digest"]
-                        )
             if (
                 dispatch is not None
                 and not request._api_key_request
