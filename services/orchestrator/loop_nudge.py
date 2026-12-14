@@ -38,7 +38,7 @@ DIRECTIVE = (
     "final report of what blocks you. Do not call {name} with the same arguments again."
 )
 PAGING_NOTE = (
-    "\n\n[Atlas note: the model is reading in small slices. Read the whole content "
+    "\n\n[Atlas note: you are reading this in small slices. Read the whole content "
     "once, or search for what is needed, then act.]"
 )
 SAME_FAILURE_NOTE = (
