@@ -186,6 +186,31 @@ class LoopNudgeTests(unittest.TestCase):
         self.assertEqual(repeats, 0)
         self.assertTrue((nudged[-1].content or "").endswith(SAME_FAILURE_NOTE))
 
+    def test_commands_that_succeed_alike_are_not_called_failures(self) -> None:
+        silent = (
+            "Chunk ID: ab12\nWall time: 0.1 seconds\nProcess exited with code 0\n"
+            "Original token count: 0\nOutput:\n"
+        )
+        for output in (silent, "", "\n", silent + "ok\n"):
+            with self.subTest(output=output):
+                messages = history(
+                    ("mkdir build", output),
+                    ("git add notes.txt", output),
+                    ("cp notes.txt build", output),
+                    ("touch build/done", output),
+                )
+                self.assertEqual(nudge_messages(messages), (messages, 0))
+
+    def test_a_failed_command_repeated_in_other_words_gets_the_note(self) -> None:
+        failed = (
+            "Wall time: 0.1 seconds\nProcess exited with code 1\nOutput:\nno access\n"
+        )
+        steps = [("ls a", failed), ("cat a/b", failed), ("head a/c", failed)]
+        nudged, _ = nudge_messages(history(*steps[:2]))
+        self.assertNotIn(SAME_FAILURE_NOTE, nudged[-1].content or "")
+        nudged, _ = nudge_messages(history(*steps))
+        self.assertTrue((nudged[-1].content or "").endswith(SAME_FAILURE_NOTE))
+
     def test_read_flood_gets_a_checkpoint_note(self) -> None:
         messages = history(
             *[

@@ -42,13 +42,16 @@ PAGING_NOTE = (
     "once, or search for what is needed, then act.]"
 )
 SAME_FAILURE_NOTE = (
-    "\n\n[Atlas note: this tool keeps failing the same way. Change method (for an "
-    "edit: write the file with another tool or a script) and do not retry it unchanged.]"
+    "\n\n[Atlas note: different calls to this tool keep returning this same output. If it "
+    "is an error, change method (for an edit: write the file with another tool or a "
+    "script) and do not retry it unchanged.]"
 )
 READ_FLOOD_NOTE = (
     "\n\n[Atlas note: many reads have not changed a file. Give a short plan, make "
     "the first edit, or report what blocks the task.]"
 )
+# The status line of a coding client's shell tool: the command succeeded.
+CLEAN_EXIT = "Process exited with code 0\n"
 TIMING = re.compile(r"^(?:Chunk ID: \S+|Wall time: [\d.]+ seconds?)\n", re.MULTILINE)
 DIGITS = re.compile(r"\d+")
 EDIT_TOOL = re.compile(r"(?:edit|write|patch)", re.IGNORECASE)
@@ -220,17 +223,20 @@ def _same_failure_note(
     content: Any,
     already_noted: bool,
 ) -> Any:
+    """Commands that succeed often print the same thing (nothing at all, or a short
+    confirmation): an empty or cleanly exited output is never called a failure."""
     del arguments
-    calls = [
-        outputs[call_id][1]
-        for call_id, call_name, call_arguments in window
-        if call_name == name and call_id in outputs
+    last = outputs[last_id][1]
+    if not isinstance(last, str) or not last.strip() or CLEAN_EXIT in last:
+        return content
+    same = [
+        call_id
+        for call_id, call_name, _ in window
+        if call_name == name
+        and call_id in outputs
+        and _same_output(outputs[call_id][1], last)
     ]
-    if (
-        already_noted
-        or len(calls) < REPEATS
-        or not any(_same_output(output, calls[-1]) for output in calls[:-1])
-    ):
+    if already_noted or len(same) < REPEATS:
         return content
     _log_note("same_failure")
     return _note_once(content, SAME_FAILURE_NOTE)
