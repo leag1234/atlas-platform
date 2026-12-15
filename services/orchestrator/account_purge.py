@@ -85,9 +85,13 @@ def _purge_images(member: str) -> None:
     if not isinstance(index, dict):
         raise ValueError("invalid_image_index")
     for path in directory.iterdir():
-        if path.suffix == ".owner" and path.is_file() and path.read_text() == digest:
+        if (
+            path.suffix in {".owner", ".key"}
+            and path.is_file()
+            and path.read_text() == digest
+        ):
             key = path.stem
-            for suffix in (".png", ".json", ".owner"):
+            for suffix in (".png", ".svg", ".json", ".owner", ".key"):
                 (directory / (key + suffix)).unlink(missing_ok=True)
             index = {
                 reference: value for reference, value in index.items() if value != key

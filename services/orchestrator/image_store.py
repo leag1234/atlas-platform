@@ -8,6 +8,7 @@ import json
 import os
 from packages.ports import atlas_ports
 import re
+from contextvars import ContextVar
 from pathlib import Path
 from uuid import uuid4
 
@@ -26,6 +27,45 @@ def directory() -> Path:
     return Path(os.environ.get("ATLAS_IMAGE_DIR", "BRAIN/generated-images"))
 
 
+# The subject of the API key whose request is being answered, None for a browser.
+key_subject: ContextVar[str | None] = ContextVar("atlas_image_key", default=None)
+API_PATH = "/api/atlas/v1"
+
+
+def public_base() -> str:
+    return os.environ.get(
+        "ATLAS_PUBLIC_URL", atlas_ports().url("adapter", "localhost")
+    ).rstrip("/")
+
+
+def link_base() -> str:
+    """Where this caller opens a picture: the front door of /images/ is for signed-in
+    browsers, so an API key reads its pictures from the API itself."""
+    return public_base() + (API_PATH if key_subject.get() else "")
+
+
+def claim_for_key(key: str) -> None:
+    """Remember which API key a new picture was made for (nothing for a browser,
+    whose link is the capability)."""
+    subject = key_subject.get()
+    if subject:
+        with (directory() / (key + ".key")).open("x") as output:
+            os.fchmod(output.fileno(), 0o600)
+            output.write(hashlib.sha256(subject.encode()).hexdigest())
+
+
+def made_for_key(key: str, subject: str) -> bool:
+    if not re.fullmatch(r"[a-f0-9]{32}", key):
+        return False
+    path = directory() / (key + ".key")
+    try:
+        return not path.is_symlink() and path.read_text() == (
+            hashlib.sha256(subject.encode()).hexdigest()
+        )
+    except OSError:
+        return False
+
+
 def store(url: str, metadata: dict[str, str] | None = None) -> str:
     image_info(url)
     root = directory()
@@ -42,13 +82,8 @@ def store(url: str, metadata: dict[str, str] | None = None) -> str:
         with path.open("x") as output:
             os.fchmod(output.fileno(), 0o600)
             json.dump(metadata, output)
-    return (
-        os.environ.get(
-            "ATLAS_PUBLIC_URL", atlas_ports().url("adapter", "localhost")
-        ).rstrip("/")
-        + "/images/"
-        + key
-    )
+    claim_for_key(key)
+    return link_base() + "/images/" + key
 
 
 def generated_medium(reference_url: str) -> str | None:
@@ -107,13 +142,8 @@ def store_svg(svg: str) -> str:
     with (root / (key + ".svg")).open("xb") as output:
         os.fchmod(output.fileno(), 0o600)
         output.write(svg.encode("utf-8"))
-    return (
-        os.environ.get(
-            "ATLAS_PUBLIC_URL", atlas_ports().url("adapter", "localhost")
-        ).rstrip("/")
-        + "/images/svg/"
-        + key
-    )
+    claim_for_key(key)
+    return link_base() + "/images/svg/" + key
 
 
 @router.get("/images/svg/{key}")
@@ -143,13 +173,7 @@ def generated_svg(key: str, download: bool = False) -> Response:
 
 
 def reference(key: str) -> str:
-    return (
-        os.environ.get(
-            "ATLAS_PUBLIC_URL", atlas_ports().url("adapter", "localhost")
-        ).rstrip("/")
-        + "/images/"
-        + key
-    )
+    return link_base() + "/images/" + key
 
 
 def check_owner(key: str, owner: str) -> None:
@@ -164,10 +188,10 @@ def check_owner(key: str, owner: str) -> None:
 
 
 def load_uploaded(url: str, owner: str = "unknown") -> str:
-    prefix = reference("")
-    if not url.startswith(prefix):
+    key = url.removeprefix(public_base()).removeprefix(API_PATH)
+    if not url.startswith(public_base() + "/") or not key.startswith("/images/"):
         raise ValueError("unknown_image_reference")
-    key = url[len(prefix) :]
+    key = key.removeprefix("/images/")
     if not re.fullmatch(r"[a-f0-9]{32}", key) or directory().is_symlink():
         raise ValueError("unknown_image_reference")
     check_owner(key, owner)

@@ -517,10 +517,8 @@ async def _store_image(image: dict[str, Any]) -> str:
 
 
 def _base(urls: list[str]) -> str:
-    return (
-        os.environ.get("ATLAS_PUBLIC_URL", "").strip()
-        or urls[0].rsplit("/images/", 1)[0]
-    )
+    # The stored picture's own address: an API key has its own (image_store.link_base).
+    return urls[0].rsplit("/images/", 1)[0]
 
 
 def picture_links(picture_set: store.PictureSet, urls: list[str]) -> list[str]:

@@ -22,6 +22,11 @@ def choice_url(base: str, set_id: str, number: int) -> str:
 
 @router.get(PATH)
 def choose(set_id: str, number: int) -> Response:
+    return chosen_picture(set_id, number)
+
+
+def chosen_picture(set_id: str, number: int, prefix: str = "") -> Response:
+    """Apply the choice, then send the caller to the picture under its own prefix."""
     if not store.SET_ID.fullmatch(set_id) or not 1 <= number <= store.MAX_CANDIDATES:
         return Response(status_code=404)
     try:
@@ -32,7 +37,7 @@ def choose(set_id: str, number: int) -> Response:
         return Response(status_code=404)
     key = chosen.candidates[number - 1].image_key
     return RedirectResponse(
-        f"/images/{key}",
+        f"{prefix}/images/{key}",
         status_code=303,
         headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
     )
