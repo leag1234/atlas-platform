@@ -352,11 +352,8 @@ async def run(
     before_final: Callable[[list[str]], str | None] | None = None,
     after_tools: Callable[[list[tuple[str, Message]]], str | None] | None = None,
     initial_tool_results: dict[str, Message] | None = None,
-    required_first_tool: str | None = None,
 ) -> Result:
     result = CodeResult() if limits.code_mode else Result()
-    setattr(model, "required_first_tool", required_first_tool)
-    required_first_tool = None
     deadline = clock() + limits.wall_clock
     from services.orchestrator import computation_claims
 
@@ -698,27 +695,24 @@ async def run(
                     if not limits.code_mode and result.tool_calls
                     else None
                 )
-                try:
-                    received = await invoke(
-                        model.complete(
-                            messages,
-                            # A call that writes a requested file gets 240 s: the
-                            # gateway gives a first attempt half of it, and a whole
-                            # researched document needs more than 60 s (cut twice on
-                            # staging, 2026-11-10; the retry then had no budget left).
-                            min(
-                                240 if getattr(model, "produces_files", False) else 120,
-                                remaining(),
-                            )
-                            if limits.code_mode
-                            else remaining()
-                            if answer_limit is None
-                            else answer_limit,
-                        ),
-                        answer_limit,
-                    )
-                finally:
-                    setattr(model, "required_first_tool", None)
+                received = await invoke(
+                    model.complete(
+                        messages,
+                        # A call that writes a requested file gets 240 s: the gateway
+                        # gives a first attempt half of it, and a whole researched
+                        # document needs more than 60 s (cut twice on staging,
+                        # 2026-11-10; the retry then had no budget left).
+                        min(
+                            240 if getattr(model, "produces_files", False) else 120,
+                            remaining(),
+                        )
+                        if limits.code_mode
+                        else remaining()
+                        if answer_limit is None
+                        else answer_limit,
+                    ),
+                    answer_limit,
+                )
                 if not isinstance(received, Turn):
                     raise ValueError("invalid_model_response")
                 turn = received

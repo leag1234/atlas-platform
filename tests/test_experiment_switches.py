@@ -77,7 +77,6 @@ class ExperimentSwitchTests(unittest.TestCase):
             ("ATLAS_ACTION_CLAIMS", "on", "on"),
             ("ATLAS_INVISIBLE_REVIEW", "off", "off"),
             ("ATLAS_LOCATION_RECHECK", "off", "off"),
-            ("ATLAS_ROUTED_RESEARCH", "off", "off"),
             ("ATLAS_API_HARNESS", "off", "off"),
             ("ATLAS_FILE_ANSWER_SUBSTANCE", "on", "on"),
         ):

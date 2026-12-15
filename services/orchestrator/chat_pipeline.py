@@ -3285,25 +3285,6 @@ async def _process(
     # the full texts before the answer and the model reads the counts as a fact
     # (document_stats.facts; staging -167, 48 written for 85 on this path).
     routed = request_router.decision(request)
-    from services.orchestrator.experiments import switch
-
-    routed_research = (
-        switch("ATLAS_ROUTED_RESEARCH", os.environ.get("ATLAS_ROUTED_RESEARCH", "off"))
-        == "on"
-        and routed is not None
-        and routed.kind == "research"
-        and not request.continuation
-        and not request.has_attachments
-        and privacy.tool_allowed("web_search")
-        and not discovery
-    )
-    if routed_research:
-        offered_tools = {
-            function.get("name")
-            for tool in getattr(model, "tools", ())
-            if isinstance(function := tool.get("function"), dict)
-        }
-        routed_research = "web_search" in offered_tools
     for pasted_text in document_stats.pasted_texts(
         ((m.role, m.text) for m in request.messages),
         routed.provides_text if routed is not None else None,
@@ -3433,7 +3414,6 @@ async def _process(
             terminal_tools=(
                 frozenset({"generate_image"}) if not followup else frozenset()
             ),
-            required_first_tool="web_search" if routed_research else None,
         )
         if (
             appearance
