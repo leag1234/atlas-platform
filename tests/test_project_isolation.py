@@ -36,6 +36,7 @@ from services.retrieval.project_policy import intersect
 from services.retrieval.project_scoped_api import store
 from services.retrieval.project_store import ProjectPool, ScopedProjects, entity
 from services.retrieval.projects import Projects
+from disposable_containers import owner_labels, reap_orphans
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -60,6 +61,7 @@ class ProjectIsolationTests(unittest.TestCase):
             name = (
                 atlas_ports().name("atlas-project-tests") + "-" + uuid.uuid4().hex[:8]
             )
+            reap_orphans()
             subprocess.run(
                 [
                     "docker",
@@ -68,6 +70,7 @@ class ProjectIsolationTests(unittest.TestCase):
                     "-d",
                     "--name",
                     name,
+                    *owner_labels(),
                     "-e",
                     "POSTGRES_HOST_AUTH_METHOD=trust",
                     "-p",
