@@ -24,7 +24,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             ("missing", {}),
             ("calculator", {"expr": "1", "extra": True}),
             ("web_search", {"query": " ", "lang": "fr"}),
-            ("web_search", {"query": "news", "lang": "xx"}),
+            ("web_search", {"query": "news", "lang": 5}),
             ("web_search", {"query": "news", "lang": "fr", "n": 6}),
         ]:
             result = await self.runtime.execute(Call("1", name, json.dumps(args)), 1)
