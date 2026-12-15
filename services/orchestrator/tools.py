@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Annotated
 from weakref import WeakKeyDictionary
 
 if TYPE_CHECKING:
@@ -26,7 +26,14 @@ if TYPE_CHECKING:
 import aiohttp
 from packages.validation import describe_validation
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationError,
+    WithJsonSchema,
+)
 
 from services.orchestrator import mcp_client, redirects, search_freshness, search_guard
 from services.orchestrator.cache import Cache
@@ -201,10 +208,27 @@ class Calculator(Arguments):
     expr: str = Field(min_length=1, max_length=512)
 
 
+def search_language_code(value: object) -> object:
+    """The base code of any language ("pt-BR" is "pt"). The language only tunes a
+    search, so a value that is not a code falls back to English, never to a refusal."""
+    if not isinstance(value, str):
+        return value
+    code = value.strip().lower().replace("_", "-").partition("-")[0]
+    return code if code.isascii() and code.isalpha() and len(code) in (2, 3) else "en"
+
+
 class Search(Arguments):
     query: str = Field(min_length=1, max_length=4000, pattern=r"\S")
     n: int = Field(default=5, ge=1, le=5)
-    lang: Literal["fr", "de", "es", "it", "en"]
+    # The advertised list is the one recorded exchanges were made with; models
+    # write other languages too, and those are served.
+    lang: Annotated[
+        str,
+        BeforeValidator(search_language_code),
+        WithJsonSchema(
+            {"enum": ["fr", "de", "es", "it", "en"], "title": "Lang", "type": "string"}
+        ),
+    ]
     news: bool = False
 
 
@@ -652,21 +676,26 @@ class Runtime:
     ) -> Message:
         from services.orchestrator.searxng import retry_after
 
-        country, domain = {
+        params = {
+            "engine": "google",
+            "q": request.query,
+            "google_domain": "google.com",
+            "api_key": os.environ["SERPAPI_KEY"],
+        }
+        region = {
             "fr": ("fr", "google.fr"),
             "de": ("de", "google.de"),
             "es": ("es", "google.es"),
             "it": ("it", "google.it"),
             "en": ("uk", "google.co.uk"),
-        }[request.lang]
-        params = {
-            "engine": "google",
-            "q": request.query,
-            "hl": request.lang,
-            "gl": country,
-            "google_domain": domain,
-            "api_key": os.environ["SERPAPI_KEY"],
-        }
+        }.get(request.lang)
+        # Elsewhere no country is guessed: the query's own words set the language.
+        if region is not None:
+            params |= {
+                "hl": request.lang,
+                "gl": region[0],
+                "google_domain": region[1],
+            }
         if request.news:
             params["tbm"] = "nws"
         async with aiohttp.ClientSession(
