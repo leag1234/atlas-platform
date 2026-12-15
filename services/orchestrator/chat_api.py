@@ -25,6 +25,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingRes
 from pydantic import ValidationError
 from packages.validation import describe_validation
 from packages.image_upload import UploadError
+from services.orchestrator import image_store
 from services.orchestrator.image_store import prepare_uploads
 import html
 
@@ -210,6 +211,7 @@ async def sources(key: str) -> Response:
 
 async def process_request(payload: ChatRequest, item: Interaction) -> None:
     token = key_call.set(payload._api_key_request)
+    picture_token = image_store.key_subject.set(payload.__dict__.get("key_subject"))
     downstream = sink_context.get()
 
     async def collect(event: dict[str, object]) -> None:
@@ -230,6 +232,7 @@ async def process_request(payload: ChatRequest, item: Interaction) -> None:
         sink_context.reset(sink_token)
         metadata_only_context.reset(metadata_token)
         key_call.reset(token)
+        image_store.key_subject.reset(picture_token)
 
 
 def end_by_time(
@@ -638,6 +641,8 @@ async def chat(request: Request) -> Response:
             payload.__dict__["daily_ledger"] = ledger
             payload.__dict__["daily_user"] = user
             payload.__dict__["artifact_owner"] = artifact_owner
+            if authenticated_key is not None:
+                payload.__dict__["key_subject"] = authenticated_key.subject
             # The interface forwards its own conversation id: a chat that reached
             # Work keeps the same workspace on its later turns.
             native_chat = request.headers.get("x-openwebui-chat-id", "")

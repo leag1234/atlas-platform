@@ -470,6 +470,40 @@ def usage(request: Request) -> dict[str, object]:
     return dict(request.state.key_store.usage(request.state.api_key.id))
 
 
+@app.get("/images/{key}")
+def image(request: Request, key: str) -> Response:
+    """A picture made for this key. Anybody else's is not found, like no picture."""
+    from services.orchestrator import image_store
+
+    if not image_store.made_for_key(key, request.state.api_key.subject):
+        return Response(status_code=404)
+    return image_store.generated_image(key)
+
+
+@app.get("/images/svg/{key}")
+def svg_image(request: Request, key: str, download: bool = False) -> Response:
+    from services.orchestrator import image_store
+
+    if not image_store.made_for_key(key, request.state.api_key.subject):
+        return Response(status_code=404)
+    return image_store.generated_svg(key, download)
+
+
+@app.get("/images/picture/{set_id}/{number}")
+def picture(request: Request, set_id: str, number: int) -> Response:
+    """One proposal of a picture set, chosen by opening it, as in the interface."""
+    from services.orchestrator import image_store
+    from services.orchestrator.pictures import routes, store
+
+    found = store.load(set_id) if store.SET_ID.fullmatch(set_id) else None
+    if found is None or not 1 <= number <= len(found.candidates):
+        return Response(status_code=404)
+    key = found.candidates[number - 1].image_key
+    if not image_store.made_for_key(key, request.state.api_key.subject):
+        return Response(status_code=404)
+    return routes.chosen_picture(set_id, number, image_store.API_PATH)
+
+
 @app.post("/chat/completions")
 async def chat(request: Request) -> Response:
     body = bytearray()
