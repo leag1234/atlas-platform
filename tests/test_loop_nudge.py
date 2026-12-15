@@ -8,7 +8,6 @@ from packages.dev_request import Message
 from services.orchestrator.loop_nudge import (
     NOTE,
     PAGING_NOTE,
-    READ_FLOOD_NOTE,
     SAME_FAILURE_NOTE,
     nudge_messages,
 )
@@ -211,42 +210,20 @@ class LoopNudgeTests(unittest.TestCase):
         nudged, _ = nudge_messages(history(*steps))
         self.assertTrue((nudged[-1].content or "").endswith(SAME_FAILURE_NOTE))
 
-    def test_read_flood_gets_a_checkpoint_note(self) -> None:
+    def test_a_long_run_of_distinct_calls_is_left_alone(self) -> None:
+        # Coding clients often edit through their shell tool, which looks like any
+        # other call: no note may claim that nothing was changed.
         messages = history(
             *[
-                (f"cat part-{index}.txt", f"fictional {'abcdef'[index % 6]} content")
-                for index in range(40)
-            ]
-        )
-        nudged, repeats = nudge_messages(
-            messages, tool_objects("exec_command", "apply_patch")
-        )
-        self.assertEqual(repeats, 0)
-        self.assertTrue((nudged[-1].content or "").endswith(READ_FLOOD_NOTE))
-
-    def test_read_flood_is_skipped_without_a_declared_edit_tool(self) -> None:
-        messages = history(
+                (f"cat part-{index}.txt", f"fictional {'abcdefgh'[index % 8]} {index}")
+                for index in range(3)
+            ],
             *[
-                (f"cat part-{index}.txt", f"fictional {'abcdef'[index % 6]} content")
-                for index in range(40)
-            ]
+                (f"step {word}", f"result {word}")
+                for word in (a + b for a in "abcdefg" for b in "hijklmn")
+            ],
         )
-        nudged, repeats = nudge_messages(messages, None)
-        self.assertEqual(repeats, 0)
-        self.assertNotIn(READ_FLOOD_NOTE, nudged[-1].content or "")
-
-    def test_recent_edit_prevents_the_read_flood_note(self) -> None:
-        messages = history(
-            *[
-                (f"cat part-{index}.txt", f"fictional {'abcdef'[index % 6]} content")
-                for index in range(39)
-            ]
-        )
-        messages += turn("call_edit", "apply_patch", "done", name="apply_patch")
-        self.assertEqual(
-            nudge_messages(messages, tool_objects("exec_command", "apply_patch")),
-            (messages, 0),
-        )
+        self.assertEqual(nudge_messages(messages), (messages, 0))
 
 
 if __name__ == "__main__":
