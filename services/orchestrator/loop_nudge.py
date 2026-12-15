@@ -17,7 +17,6 @@ from typing import Any
 WINDOW = 12
 REPEATS = 3
 PAGING_CALLS = 6
-READ_FLOOD_CALLS = 40
 NOTE = (
     "\n\n[Atlas note: this exact call ({name}) has now returned the same result {count} "
     "times in this session. Do not run it again with the same arguments. Use what you "
@@ -46,15 +45,10 @@ SAME_FAILURE_NOTE = (
     "is an error, change method (for an edit: write the file with another tool or a "
     "script) and do not retry it unchanged.]"
 )
-READ_FLOOD_NOTE = (
-    "\n\n[Atlas note: many reads have not changed a file. Give a short plan, make "
-    "the first edit, or report what blocks the task.]"
-)
 # The status line of a coding client's shell tool: the command succeeded.
 CLEAN_EXIT = "Process exited with code 0\n"
 TIMING = re.compile(r"^(?:Chunk ID: \S+|Wall time: [\d.]+ seconds?)\n", re.MULTILINE)
 DIGITS = re.compile(r"\d+")
-EDIT_TOOL = re.compile(r"(?:edit|write|patch)", re.IGNORECASE)
 
 
 def normalized(output: str | None) -> str:
@@ -83,9 +77,7 @@ def _log_note(kind: str) -> None:
     )
 
 
-def nudge_messages(
-    messages: list[Any], tools: list[Any] | None = None
-) -> tuple[list[Any], int]:
+def nudge_messages(messages: list[Any]) -> tuple[list[Any], int]:
     """Return the messages, with a note on the last tool output when the agent loops,
     and the repeat count that triggered it (0 when nothing changed)."""
     calls = [
@@ -128,7 +120,7 @@ def nudge_messages(
         near_miss(window_calls, outputs, name, arguments, last_output)
     already_noted = {
         note: _already_noted(messages, outputs, note)
-        for note in (PAGING_NOTE, SAME_FAILURE_NOTE, READ_FLOOD_NOTE)
+        for note in (PAGING_NOTE, SAME_FAILURE_NOTE)
     }
     content = (last_output or "") if isinstance(last_output, str) else last_output
     if len(same) < REPEATS:
@@ -144,9 +136,6 @@ def nudge_messages(
             content,
             already_noted[SAME_FAILURE_NOTE],
         )
-    content = _read_flood_note(
-        calls, outputs, tools, content, already_noted[READ_FLOOD_NOTE]
-    )
     if len(same) < REPEATS:
         return messages if content == last_output else _updated(
             messages, index, content
@@ -240,27 +229,6 @@ def _same_failure_note(
         return content
     _log_note("same_failure")
     return _note_once(content, SAME_FAILURE_NOTE)
-
-
-def _read_flood_note(
-    calls: list[tuple[str, str, str]],
-    outputs: dict[str, tuple[int, Any]],
-    tools: list[Any] | None,
-    content: Any,
-    already_noted: bool,
-) -> Any:
-    if already_noted or tools is None or len(calls) < READ_FLOOD_CALLS:
-        return content
-    edit_names = {
-        tool.function.name for tool in tools if EDIT_TOOL.search(tool.function.name)
-    }
-    recent = calls[-READ_FLOOD_CALLS:]
-    if not edit_names or any(
-        call_id in outputs and name in edit_names for call_id, name, _ in recent
-    ):
-        return content
-    _log_note("read_flood")
-    return _note_once(content, READ_FLOOD_NOTE)
 
 
 def _already_noted(
