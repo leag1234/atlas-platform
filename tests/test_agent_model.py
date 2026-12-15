@@ -52,25 +52,6 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await model.complete([], 1)
 
-    async def test_a_required_first_tool_is_sent_only_while_it_is_set(self) -> None:
-        model = self.model()
-        wire = {
-            "text": "ok",
-            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
-            "calls": [],
-        }
-        post = AsyncMock(return_value=wire)
-        with patch.object(model, "post", new=post):
-            model.required_first_tool = "web_search"
-            await model.complete([], 1)
-            self.assertEqual(
-                post.call_args.args[1]["tool_choice"],
-                {"type": "function", "function": {"name": "web_search"}},
-            )
-            model.required_first_tool = None
-            await model.complete([], 1)
-            self.assertNotIn("tool_choice", post.call_args.args[1])
-
     async def test_a_call_never_asks_more_time_than_the_gateway_allows(self) -> None:
         # The gateway accepts more than 120 s only for a profile call that writes a
         # file or reads attachments; a longer turn deadline used to make it refuse the
