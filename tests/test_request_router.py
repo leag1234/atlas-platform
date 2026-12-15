@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from services.orchestrator import request_router
 from services.orchestrator.chat_schema import ChatRequest
 from services.orchestrator.interactions import Interaction
-from services.orchestrator.loop import Result
+from services.orchestrator.loop import Reservation, Result, Turn
 from services.orchestrator.request_router import DECISION_KEY, Decision
 
 ARTIFACT_LINK = (
@@ -111,6 +111,17 @@ class ParseTests(unittest.TestCase):
             ).states_facts
         )
         self.assertIn("states_facts", request_router.SYSTEM)
+
+    def test_research_followups_inherit_the_earlier_question_kind(self) -> None:
+        self.assertIn(
+            "A message that only makes sense with an earlier question keeps that question's kind",
+            request_router.SYSTEM,
+        )
+        self.assertIn(
+            'when that question needed web facts, the kind is "research"',
+            request_router.SYSTEM,
+        )
+        self.assertIn("explain, shorten, translate, rephrase", request_router.SYSTEM)
 
     def test_requested_parts_are_kept_from_the_persons_message(self) -> None:
         message = (
@@ -1006,6 +1017,10 @@ class SchemaGateTests(unittest.IsolatedAsyncioTestCase):
         model.sink = None
         model.spent = Decimal(0)
         model.has_attachments = False
+        model.estimate = Mock(return_value=Reservation(0, Decimal("0")))
+        model.complete = AsyncMock(
+            return_value=Turn("Document summary.", (), Reservation(0, Decimal("0")))
+        )
         model.produces_files = False
         model.required_file_tool = None
         model.max_tokens = 6000
@@ -1226,6 +1241,10 @@ class PipelineGateTests(unittest.IsolatedAsyncioTestCase):
         model.sink = None
         model.spent = Decimal(0)
         model.has_attachments = False
+        model.estimate = Mock(return_value=Reservation(0, Decimal("0")))
+        model.complete = AsyncMock(
+            return_value=Turn("Document summary.", (), Reservation(0, Decimal("0")))
+        )
         model.produces_files = False
         model.required_file_tool = None
         model.max_tokens = 6000
@@ -1408,6 +1427,86 @@ class PipelineGateTests(unittest.IsolatedAsyncioTestCase):
             "create_artifact",
             [tool["function"]["name"] for tool in run.call_args.args[1].tools],
         )
+
+    async def test_routed_research_forces_the_first_search_only_when_eligible(
+        self,
+    ) -> None:
+        from packages import privacy
+
+        req = routed(request("And the year before?"), kind="research")
+        run, _, _, _ = await self.process(req)
+        self.assertIsNone(run.call_args.kwargs["required_first_tool"])
+
+        with patch.dict(os.environ, {"ATLAS_ROUTED_RESEARCH": "on"}):
+            run, _, _, _ = await self.process(
+                routed(request("And the year before?"), kind="research")
+            )
+            self.assertEqual(run.call_args.kwargs["required_first_tool"], "web_search")
+
+            run, _, _, _ = await self.process(
+                routed(request("Explain your answer"), kind="answer")
+            )
+            self.assertIsNone(run.call_args.kwargs["required_first_tool"])
+
+            run, _, _, _ = await self.process(
+                routed(request("What is the latest LumenOS version?"), kind="research")
+            )
+            self.assertIsNone(run.call_args.kwargs["required_first_tool"])
+
+            run, _, _, _ = await self.process(
+                routed(
+                    request(
+                        "And the year before?",
+                        history=[
+                            {
+                                "role": "assistant",
+                                "content": "The fictional Lumenville population in 2025 was 12,000.",
+                            },
+                            {
+                                "role": "user",
+                                "content": "Continue",
+                            },
+                        ],
+                        continuation=True,
+                    ),
+                    kind="research",
+                )
+            )
+            self.assertTrue(
+                routed(
+                    request(
+                        "And the year before?",
+                        documents=[
+                            {
+                                "filename": "notes.txt",
+                                "file_data": "data:text/plain;base64,RmljdGlvbmFsIG5vdGVzIHdpdGggZW5vdWdoIHJlYWRhYmxlIHRleHQu",
+                            }
+                        ],
+                    ),
+                    kind="research",
+                ).documents
+            )
+
+            self.assertTrue(
+                routed(
+                    request(
+                        "And the year before?",
+                        documents=[
+                            {
+                                "filename": "notes.txt",
+                                "file_data": "data:text/plain;base64,RmljdGlvbmFsIG5vdGVzIHdpdGggZW5vdWdoIHJlYWRhYmxlIHRleHQu",
+                            }
+                        ],
+                    ),
+                    kind="research",
+                ).documents
+            )
+
+            token = privacy.elevate(privacy.STRICT)
+            try:
+                self.assertFalse(privacy.tool_allowed("web_search"))
+            finally:
+                privacy.reset(token)
 
     async def test_the_capability_statement_follows_the_offered_tools(self) -> None:
         from packages import privacy

@@ -212,6 +212,7 @@ class GatewayModel:
         self.url, self.configuration = url.rstrip("/"), configuration
         self.tools = declarations()
         self.required_file_tool: str | None = None
+        self.required_first_tool: str | None = None
         # The call may use no tool: the gateway answers with the Work tools'
         # context but sends the provider none (a streamed document, Work only).
         self.answer_only = False
@@ -696,6 +697,11 @@ class GatewayModel:
             payload["tool_choice"] = {
                 "type": "function",
                 "function": {"name": self.required_file_tool},
+            }
+        elif self.required_first_tool and payload["tools"]:
+            payload["tool_choice"] = {
+                "type": "function",
+                "function": {"name": self.required_first_tool},
             }
         if self.profile:
             payload.update(

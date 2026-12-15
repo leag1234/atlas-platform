@@ -461,6 +461,395 @@ CASES: list[Case] = [
         ],
         True,
     ),
+    (
+        "et l'année précédente ?",
+        ("research",),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "Combien de visiteurs le Musée Lumière a-t-il accueillis en 2025 ?",
+            },
+            {
+                "role": "assistant",
+                "content": "Le musée a accueilli 128 400 visiteurs en 2025.",
+            },
+        ],
+        True,
+    ),
+    (
+        "What about the northern district?",
+        ("research",),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "What is the current population of New Avalon?",
+            },
+            {
+                "role": "assistant",
+                "content": "New Avalon has 42,300 residents.",
+            },
+            {"role": "user", "content": "Thanks."},
+            {"role": "assistant", "content": "You're welcome."},
+        ],
+        True,
+    ),
+    (
+        "Und im Jahr davor?",
+        ("research",),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "Wie hoch ist die aktuelle Arbeitslosenquote in Südhafen?",
+            },
+            {
+                "role": "assistant",
+                "content": "Die Quote liegt bei 5,4 Prozent.",
+            },
+        ],
+        True,
+    ),
+    (
+        "¿Y la semana que viene?",
+        ("research",),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "¿Cuál es el horario actual de la Biblioteca del Puerto?",
+            },
+            {
+                "role": "assistant",
+                "content": "Abre de 10:00 a 19:00.",
+            },
+            {"role": "user", "content": "Perfecto."},
+            {"role": "assistant", "content": "Me alegra que sirva."},
+        ],
+        True,
+    ),
+    (
+        "E per la versione precedente?",
+        ("research",),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "Qual è l'ultimo prezzo del biglietto del Teatro Aurora?",
+            },
+            {"role": "assistant", "content": "Il biglietto costa 18 euro."},
+        ],
+        True,
+    ),
+    (
+        "E em Vila Nova?",
+        ("research",),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "Qual é a temperatura atual em Porto Alvor?",
+            },
+            {"role": "assistant", "content": "Estão 21 graus em Porto Alvor."},
+        ],
+        True,
+    ),
+    (
+        "and for the coastal route?",
+        ("research",),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "How long does the current ferry from Harborlight to Elmford take?",
+            },
+            {
+                "role": "assistant",
+                "content": "The ferry takes 45 minutes.",
+            },
+            {"role": "user", "content": "Good."},
+            {"role": "assistant", "content": "Glad that helped."},
+        ],
+        True,
+    ),
+    (
+        "et pour la ville voisine de Castelmont ?",
+        ("research",),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "Combien de vélos en libre-service compte Rivermont aujourd'hui ?",
+            },
+            {
+                "role": "assistant",
+                "content": "Rivermont compte 1 250 vélos en libre-service.",
+            },
+        ],
+        True,
+    ),
+    (
+        "Was steht in der älteren Fassung?",
+        ("research",),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "Was steht in der aktuellen Richtlinie der Stiftung Blauwald?",
+            },
+            {
+                "role": "assistant",
+                "content": "Die Richtlinie erlaubt Förderungen bis 20 000 Euro.",
+            },
+            {"role": "user", "content": "Alles klar."},
+            {"role": "assistant", "content": "Wenn du noch Fragen hast, sag Bescheid."},
+        ],
+        True,
+    ),
+    (
+        "¿Cuánto costaba el modelo anterior?",
+        ("research",),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "¿Cuánto cuesta hoy el coche Solaris GT?",
+            },
+            {"role": "assistant", "content": "Cuesta 32 000 euros."},
+        ],
+        True,
+    ),
+    (
+        "E il secondo aeroporto?",
+        ("research",),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "Quanti passeggeri ha gestito l'aeroporto di Castelnuovo nel 2025?",
+            },
+            {
+                "role": "assistant",
+                "content": "Ha gestito 3,1 milioni di passeggeri.",
+            },
+        ],
+        True,
+    ),
+    (
+        "Qual foi o valor em março?",
+        ("research",),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "Qual é a cotação atual da moeda fictícia aurora?",
+            },
+            {
+                "role": "assistant",
+                "content": "Uma aurora vale 1,12 euros.",
+            },
+            {"role": "user", "content": "Obrigado."},
+            {"role": "assistant", "content": "Disponha."},
+        ],
+        True,
+    ),
+    (
+        "Explain your answer",
+        ("answer",),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "What is the current population of New Avalon?",
+            },
+            {"role": "assistant", "content": "New Avalon has 42,300 residents."},
+        ],
+        True,
+    ),
+    (
+        "Peux-tu raccourcir ?",
+        ("answer",),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "Quel est le prix actuel du billet du Musée Lumière ?",
+            },
+            {
+                "role": "assistant",
+                "content": "Le billet coûte 12 euros et comprend l'exposition temporaire.",
+            },
+        ],
+        True,
+    ),
+    (
+        "Traduz para inglês",
+        ("answer",),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "Qual é a temperatura atual em Porto Alvor?",
+            },
+            {"role": "assistant", "content": "Estão 21 graus em Porto Alvor."},
+        ],
+        True,
+    ),
+    (
+        "Was ist deine Meinung dazu?",
+        ("answer",),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "Soll ich den Zug über Südhafen oder Blauwald nehmen?",
+            },
+            {
+                "role": "assistant",
+                "content": "Der Zug über Südhafen dauert 20 Minuten länger.",
+            },
+        ],
+        True,
+    ),
+    (
+        "Grazie!",
+        ("answer", "other"),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "Qual è l'ultimo prezzo del biglietto del Teatro Aurora?",
+            },
+            {"role": "assistant", "content": "Il biglietto costa 18 euro."},
+        ],
+        None,
+    ),
+    (
+        "Schreib es als Gedicht",
+        ("answer",),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "Wie hoch ist die aktuelle Arbeitslosenquote in Südhafen?",
+            },
+            {
+                "role": "assistant",
+                "content": "Die Quote liegt bei 5,4 Prozent.",
+            },
+        ],
+        True,
+    ),
+    (
+        "¿Puedes resumirlo en tres puntos?",
+        ("answer",),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "¿Cuál es el horario actual de la Biblioteca del Puerto?",
+            },
+            {
+                "role": "assistant",
+                "content": "Abre de 10:00 a 19:00, con talleres los sábados.",
+            },
+        ],
+        True,
+    ),
+    (
+        "Rephrase that in simpler words",
+        ("answer",),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "How long does the current ferry from Harborlight to Elmford take?",
+            },
+            {
+                "role": "assistant",
+                "content": "The crossing lasts 45 minutes under normal conditions.",
+            },
+        ],
+        True,
+    ),
+    (
+        "Pourquoi ?",
+        ("answer",),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "Combien de vélos en libre-service compte Rivermont aujourd'hui ?",
+            },
+            {
+                "role": "assistant",
+                "content": "Rivermont compte 1 250 vélos en libre-service.",
+            },
+        ],
+        True,
+    ),
+    (
+        "Can you make it more formal?",
+        ("answer",),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "What is the current population of New Avalon?",
+            },
+            {
+                "role": "assistant",
+                "content": "New Avalon has 42,300 residents.",
+            },
+        ],
+        True,
+    ),
+    (
+        "Écris une version pour un e-mail",
+        ("answer",),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "Combien de visiteurs le Musée Lumière a-t-il accueillis en 2025 ?",
+            },
+            {
+                "role": "assistant",
+                "content": "Le musée a accueilli 128 400 visiteurs en 2025.",
+            },
+        ],
+        True,
+    ),
+    (
+        "No, gracias",
+        ("answer", "other"),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "¿Cuánto cuesta hoy el coche Solaris GT?",
+            },
+            {"role": "assistant", "content": "Cuesta 32 000 euros."},
+        ],
+        None,
+    ),
+    (
+        "Riscrivi la risposta in tono amichevole",
+        ("answer",),
+        None,
+        [
+            {
+                "role": "user",
+                "content": "Quanti passeggeri ha gestito l'aeroporto di Castelnuovo nel 2025?",
+            },
+            {
+                "role": "assistant",
+                "content": "Ha gestito 3,1 milioni di passeggeri.",
+            },
+        ],
+        True,
+    ),
 ]
 
 
