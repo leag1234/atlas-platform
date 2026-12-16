@@ -52,6 +52,27 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await model.complete([], 1)
 
+    async def test_a_silent_caller_still_hears_the_tokens_used(self) -> None:
+        # A Work turn keeps the text of its calls (no sink): the live counter
+        # stayed without tokens for the whole turn (staging 2026-12-16).
+        model, seen = self.model(), AsyncMock()
+        model.usage_sink = seen
+        wire = {
+            "text": "",
+            "usage": {"prompt_tokens": 20, "completion_tokens": 10},
+            "calls": [],
+        }
+        with patch.object(model, "post", new=AsyncMock(return_value=wire)):
+            await model.complete([], 1)
+            await model.complete([], 1)
+        self.assertEqual(
+            [call.args[0]["progress"] for call in seen.await_args_list],
+            [
+                {"input_tokens": 20, "output_tokens": 10},
+                {"input_tokens": 40, "output_tokens": 20},
+            ],
+        )
+
     async def test_a_call_never_asks_more_time_than_the_gateway_allows(self) -> None:
         # The gateway accepts more than 120 s only for a profile call that writes a
         # file or reads attachments; a longer turn deadline used to make it refuse the

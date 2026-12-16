@@ -1568,6 +1568,7 @@ async def process_work(
                 )
             model.work_tools = tools.selection.declarations
             model.sink = None
+            model.usage_sink = tools.sink
             from services.orchestrator import document_stream
 
             # A researched Word or PDF report is written as streamed text, then

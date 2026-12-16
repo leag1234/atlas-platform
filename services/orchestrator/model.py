@@ -224,6 +224,9 @@ class GatewayModel:
         self.live_output_tokens = 0
         self.live_reasoning_tokens = 0
         self.progress_enabled = False
+        # Told the tokens used after each call, for a caller that keeps the text
+        # of its calls to itself (a Work turn has no sink).
+        self.usage_sink: Sink | None = None
         self.observations: list[Observation] = []
         self.local_enabled = True
         self.privacy = "standard"
@@ -936,6 +939,16 @@ class GatewayModel:
         self.output_tokens += result.usage.completion_tokens
         self.live_input_tokens = self.input_tokens
         self.live_output_tokens = self.output_tokens
+        if self.usage_sink is not None:
+            await self.usage_sink(
+                {
+                    "phase": "token_progress",
+                    "progress": {
+                        "input_tokens": self.input_tokens,
+                        "output_tokens": self.output_tokens,
+                    },
+                }
+            )
         usage = result.usage
         self.observe(messages, usage.prompt_tokens)
         cost = (
