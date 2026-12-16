@@ -346,9 +346,12 @@ class ChatPlan:
                 self._start(following, now)
                 active = following
                 self.version += 1
-        self.pool += 1
-        if active is not None:
-            active.calls += 1
+        if status == "completed":
+            # A call that failed did no work: it neither closes a step nor counts
+            # as work seen for it.
+            self.pool += 1
+            if active is not None:
+                active.calls += 1
         if passed or published:
             self._checked(now)
 
@@ -596,10 +599,15 @@ class ChatPlan:
         if self.finished or not self.steps:
             return
         now = time.monotonic()
+        worked = True
         for step in self.steps:
+            if step.type not in {"deliver", "test"} and step.status != "completed":
+                worked = worked and step.status != "failed" and self._seen(step)
             if step.status in {"completed", "failed"}:
                 continue
-            if success and (step.type == "deliver" or self._seen(step)):
+            # An answer is not a delivery: the work it hands over must have been seen.
+            # A missing check is shown on its own step and does not undo the delivery.
+            if success and (worked if step.type == "deliver" else self._seen(step)):
                 # Delivered: the turn's own checks passed (file stored, app
                 # valid, answer done); the step's work was seen in tool calls,
                 # a check step's in a check that passed.

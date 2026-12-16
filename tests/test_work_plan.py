@@ -230,6 +230,22 @@ class TrackingTests(Isolated):
         self.assertIn("- ✗ Write the sorting script", text)
         self.assertIn("- ⊘ Run it on sample photos", text)
 
+    def test_an_answer_without_the_work_delivers_nothing(self) -> None:
+        # The turn ended normally with an answer, for example a command for the
+        # person to run: no step of the plan was done.
+        plan = self.plan()
+        plan.finish(True, 0.01)
+        self.assertEqual(self.states(plan), ["skipped", "skipped", "skipped"])
+
+    def test_a_failed_call_is_not_work(self) -> None:
+        plan = self.plan()
+        plan.tool("write_file", "failed")
+        report = [{"content": "x", "status": "completed"}]
+        report += [{"content": "y", "status": "pending"}] * 2
+        self.assertEqual(plan.update(report)["refused"], [1])
+        plan.finish(True, 0.01)
+        self.assertEqual(self.states(plan), ["skipped", "skipped", "skipped"])
+
     def test_measures_carry_no_content(self) -> None:
         plan = self.plan()
         plan.first_step()
@@ -921,7 +937,8 @@ class PublicationStepTests(Isolated):
         )
         plan.tool("publish_document", "completed", "not_run")
         plan.finish(True, 0.02)
-        self.assertEqual(self.states(plan), ["completed", "skipped", "completed"])
+        # The script was never written: handing it over is not done either.
+        self.assertEqual(self.states(plan), ["completed", "skipped", "skipped"])
 
 
 class ChatStreamCheckTests(StreamTurns):
