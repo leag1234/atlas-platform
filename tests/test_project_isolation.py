@@ -277,6 +277,7 @@ class ProjectIsolationTests(unittest.TestCase):
         match: int | None = None,
         identity: Identity | None = None,
         key: str | None = None,
+        by_hand: bool = False,
     ) -> Any:
         headers = {
             "X-Atlas-Project-Identity": sign(
@@ -286,6 +287,8 @@ class ProjectIsolationTests(unittest.TestCase):
         }
         if match is not None:
             headers["If-Match"] = f'"{match}"'
+        if by_hand:
+            headers["X-Atlas-By-Hand"] = "1"
         return self.client.request(method, path, json=data, headers=headers)
 
     def error(self, response: Any, status: int, code: str) -> None:

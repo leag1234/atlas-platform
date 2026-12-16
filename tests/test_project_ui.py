@@ -8,6 +8,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from services.orchestrator.chat_api import app
+from services.orchestrator.project_ui import BY_HAND
 from services.retrieval.api import app as retrieval
 
 
@@ -30,6 +31,22 @@ class ProjectUITests(unittest.TestCase):
         self.assertIn("textContent", script)
         self.assertNotIn("innerHTML", script)
         self.assertNotIn("eval(", script)
+
+    def test_only_single_gestures_of_the_page_count_as_done_by_hand(self) -> None:
+        root = "orgs/a/projects/b/"
+        for route in (
+            "PUT " + root + "instructions",
+            "DELETE " + root + "files/c",
+            "DELETE " + root + "memory/c",
+        ):
+            self.assertIsNotNone(BY_HAND.fullmatch(route), route)
+        for route in (
+            "POST " + root + "files/c/versions",
+            "DELETE " + root + "memory",
+            "DELETE " + root + "files/c/versions",
+            "PUT " + root + "files/c",
+        ):
+            self.assertIsNone(BY_HAND.fullmatch(route), route)
 
     def test_conversation_management_controls_are_localized(self) -> None:
         client = TestClient(app)

@@ -6112,11 +6112,13 @@ components:
     ApprovalId:
       name: approval_id
       in: query
-      required: true
+      required: false
       schema:
         type: string
         format: uuid
-      description: Single-use broker approval bound to exact deletion/version scope.
+      description: Single-use broker approval bound to exact deletion/version scope, left out
+        only when a member removes one file or memory entry by hand in the project page, and refused
+        otherwise when missing.
   schemas:
     TaskSchedule:
       type: object
@@ -11017,7 +11019,6 @@ components:
       required:
       - text
       - base_version
-      - approval_id
     MemoryCreate:
       type: object
       additionalProperties: false

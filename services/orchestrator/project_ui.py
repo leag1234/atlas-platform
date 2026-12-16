@@ -148,6 +148,12 @@ def public_error(exc: ProjectError) -> JSONResponse:
 
 
 # Deliverable previews, the one HTML this proxy shows inline (see scoped_proxy).
+# A member saving the project instructions, or removing one file or memory entry, in the
+# project page. Only a browser of the same origin, signed in, reaches this proxy with a write.
+BY_HAND = re.compile(
+    r"PUT orgs/[^/]+/projects/[^/]+/instructions"
+    r"|DELETE orgs/[^/]+/projects/[^/]+/(?:files|memory)/[^/]+"
+)
 GALLERY_ROUTE = re.compile(
     r"orgs/[0-9a-f-]{36}/projects/[0-9a-f-]{36}/deliverables/[0-9a-f-]{36}/preview"
 )
@@ -348,6 +354,8 @@ async def scoped_proxy(request: Request, path: str) -> Response:
             if name in request.headers
         }
         headers["X-Atlas-Project-Identity"] = token
+        if BY_HAND.fullmatch(request.method + " " + path):
+            headers["X-Atlas-By-Hand"] = "1"
         reply = await client.request(
             request.method,
             retrieval_url() + "/api/atlas/" + path,

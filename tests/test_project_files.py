@@ -783,6 +783,67 @@ class ProjectFilesTests(ProjectIsolationTests):
             self.upload(folder, name="../escape", revision=1), 422, "invalid_request"
         )
 
+    def test_a_member_saves_and_removes_by_hand_without_an_approval(self) -> None:
+        path = self.project_path() + "/instructions"
+        initial = self.request("GET", path, "viewer").json()
+        change = dict(text="Quantities are in litres.", base_version=initial["version"])
+        # A change that does not come from a member's own gesture still needs an approval.
+        self.error(
+            self.request("PUT", path, "editor", change, match=0),
+            403,
+            "approval_required",
+        )
+        self.assertEqual(
+            self.request(
+                "PUT", path, "viewer", change, match=0, by_hand=True
+            ).status_code,
+            403,
+        )
+        saved = self.request("PUT", path, "editor", change, match=0, by_hand=True)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(
+            self.request("GET", path, "viewer").json()["text"], change["text"]
+        )
+        # Written over an older reading of the page: refused, nothing is lost.
+        stale = self.request("PUT", path, "editor", change, match=1, by_hand=True)
+        self.assertEqual(stale.status_code, 409, stale.text)
+        file = self.uploaded(self.folder(), b"monday 120", "watering.txt")
+        target = self.project_path() + "/files/" + file["id"]
+        self.error(
+            self.request("DELETE", target, "editor", match=0), 403, "approval_required"
+        )
+        removed = self.request("DELETE", target, "editor", match=0, by_hand=True)
+        self.assertEqual(removed.status_code, 202, removed.text)
+        entry = self.request(
+            "POST",
+            self.project_path() + "/memory",
+            "editor",
+            dict(text="Watering is done at dawn", source_refs=[]),
+        ).json()
+        target = self.project_path() + "/memory/" + entry["id"]
+        self.error(
+            self.request("DELETE", target, "editor", match=0), 403, "approval_required"
+        )
+        # One entry at a time: emptying the whole memory keeps its approval.
+        self.assertNotEqual(
+            self.request(
+                "DELETE",
+                self.project_path() + "/memory",
+                "editor",
+                match=1,
+                by_hand=True,
+            ).status_code,
+            200,
+        )
+        removed = self.request("DELETE", target, "editor", match=0, by_hand=True)
+        self.assertEqual(removed.status_code, 200, removed.text)
+        reserved = self.project_path() + "/files/" + initial["file_id"]
+        self.error(
+            self.request("DELETE", reserved, "editor", match=1, by_hand=True),
+            403,
+            "policy_denied",
+        )
+
     def test_instructions_versions_memory_activation_and_context(self) -> None:
         path = self.project_path() + "/instructions"
         initial = self.request("GET", path, "viewer").json()

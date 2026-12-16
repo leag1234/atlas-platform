@@ -160,6 +160,9 @@ def execute_files(
 ) -> tuple[int, Any]:
     files = ProjectFiles(scope)
     expected = headers.get("if-match")
+    # Set by the edge alone, for a member who saves or removes with their own hand in the
+    # project page: that gesture is the approval. A model's change still needs one.
+    by_hand = headers.get("x-atlas-by-hand") == "1"
     if tail == ["folders"]:
         if method == "GET":
             return 200, dict(items=files.listing("folder"), next_cursor=None)
@@ -204,7 +207,10 @@ def execute_files(
                 return 200, files.move(identifier, data, expected)
             if method == "DELETE":
                 return 202, files.delete_file(
-                    identifier, expected, query.get("approval_id")
+                    identifier,
+                    expected,
+                    query.get("approval_id"),
+                    by_hand and "approval_id" not in query,
                 )
         if tail[2:] == ["versions"]:
             file = files.get("file", identifier)
@@ -249,7 +255,8 @@ def execute_files(
                 instructions.text.encode(),
                 str(instructions.base_version),
                 expected,
-                str(instructions.approval_id),
+                str(instructions.approval_id) if instructions.approval_id else None,
+                by_hand and instructions.approval_id is None,
             )
             return 200, files.instructions()
     if tail and tail[0] == "memory":
@@ -267,7 +274,10 @@ def execute_files(
             return 200, files.patch_memory(tail[1], data, expected)
         if method == "DELETE" and len(tail) <= 2:
             return 200, files.delete_memory(
-                tail[1] if len(tail) == 2 else None, expected, query.get("approval_id")
+                tail[1] if len(tail) == 2 else None,
+                expected,
+                query.get("approval_id"),
+                by_hand and len(tail) == 2 and "approval_id" not in query,
             )
     if tail == ["deliverables"] and method == "GET":
         return 200, dict(items=files.listing("deliverable"), next_cursor=None)

@@ -932,17 +932,18 @@
     const [instructions, memory, deliverables, scheduled] = await (prefetched || Promise.all([api(base() + '/instructions'),list(base() + '/memory'),list(base() + '/deliverables'),api(base()+'/scheduled-tasks?limit=100')]));
     checkScope(current); panelData = {instructions,memory,deliverables,scheduled}; renderPanels(); renderTurns();
   }
-  async function requestChange(key, value) {
-    const conversation = await api(base() + '/conversations', 'POST', {title:t(key)});
-    await choose({org:scope.org,project:scope.project,conversation:conversation.id});
-    input.value = t(key) + '\n' + (value.text ?? value.path) + '\n' + t('changeApproval');
-    composer.requestSubmit();
+  // What a member writes or removes here is done at once, by them: no conversation, no model.
+  async function saveInstructions(text, version) {
+    const current = generation, file = await api(base() + '/files/' + projectInfo.instructions_file_id);
+    await jsonResponse(await request(base() + '/instructions', {method:'PUT', body:{text, base_version:version}, headers:{'If-Match':`"${file.revision}"`}}), current);
+    files = await list(base() + '/files'); await panels(); say(t('saved'));
   }
-  function confirmChange(key, value) {
-    const dialog = node('dialog',null,'atlas-project-dialog');
-    dialog.append(node('h2',t('confirmRemove')),node('p',value.path || value.text),node('p',t('changeApproval')),
-      button('remove',async () => {dialog.close(); await requestChange(key,value);}),button('cancel',() => dialog.close()));
-    dialog.addEventListener('close',() => dialog.remove(),{once:true}); root.append(dialog); dialog.showModal();
+  async function removeItem(kind, item, name) {
+    if (!await confirmDialog(t('confirmRemove'), name, 'remove')) return;
+    const current = generation;
+    await jsonResponse(await request(base() + kind + item.id, {method:'DELETE', headers:{'If-Match':`"${item.revision}"`}}), current);
+    selected.delete(item.version_id); [files, folders] = await Promise.all([list(base() + '/files'), list(base() + '/folders')]);
+    await panels(); say(t('saved'));
   }
   function fileCard(item) {
     const file = files.find(f => f.version_id === item.file_version_id), card = node('section', null, 'atlas-project-file-card'); card.dataset.deliverable = item.id;
@@ -1031,7 +1032,7 @@
     const panels = node('div', null, 'atlas-project-panels'); right.append(panels);
     const instructionsPanel = node('section', null, 'atlas-project-panel'); instructionsPanel.dataset.panel = 'instructions';
     const text = node('textarea'); text.value = instructions.text || ''; text.setAttribute('aria-label',t('instructions')); text.placeholder = t('instructionsPlaceholder'); text.maxLength = 4000;
-    const change = button('editInConversation', () => requestChange('changeInstructions', {text:text.value})); change.hidden = true;
+    const change = button('save', () => saveInstructions(text.value, instructions.version)); change.hidden = true;
     text.addEventListener('input', () => {change.hidden = text.value === (instructions.text || '');});
     instructionsPanel.append(node('h2',t('instructions')),text,change); panels.append(instructionsPanel);
     const filePanel = node('section',null,'atlas-project-panel'); filePanel.dataset.panel = 'files';
@@ -1042,9 +1043,9 @@
     drop.addEventListener('drop',guarded(async event => {event.preventDefault();drop.classList.remove('dragging'); if (!uploads.disabled) await upload([...event.dataTransfer.files]);})); filePanel.append(drop);
     for (const file of files.filter(f => f.id !== projectInfo.instructions_file_id)) {
       const item = deliverables.find(d => d.file_version_id === file.version_id);
-      if (item) {const card = fileCard(item); card.append(iconButton('remove','×',() => confirmChange('removeFile',{file_id:file.id,path:file.relative_path,base_version:file.version_id,revision:file.revision}))); filePanel.append(card);continue;}
+      if (item) {const card = fileCard(item); card.append(iconButton('remove','×',() => removeItem('/files/', file, file.relative_path))); filePanel.append(card);continue;}
       const row = node('div',null,'atlas-project-file'); row.dataset.fileId = file.id;
-      const open = button('preview',() => previewFile(file)); open.textContent = file.relative_path; open.title = file.relative_path; row.append(open,iconButton('remove','×',() => confirmChange('removeFile', {file_id:file.id,path:file.relative_path,base_version:file.version_id,revision:file.revision})));
+      const open = button('preview',() => previewFile(file)); open.textContent = file.relative_path; open.title = file.relative_path; row.append(open,iconButton('remove','×',() => removeItem('/files/', file, file.relative_path)));
       if (file.origin) row.append(node('p', `${t('Source')}: ${file.origin}`, 'atlas-project-detail'));
       filePanel.append(row);
     }
@@ -1056,7 +1057,7 @@
     panels.append(filePanel, repositorySection, scheduledPanel(panelData.scheduled));
     if (memory.length) {
       const memoryPanel = node('section',null,'atlas-project-panel'); memoryPanel.dataset.panel = 'memory'; memoryPanel.append(node('h2',t('memory')));
-      for (const entry of memory) { const row = node('div',null,'atlas-project-memory'); row.append(node('p',entry.text),iconButton('remove','×',() => confirmChange('removeMemory',{memory_id:entry.id,text:entry.text,revision:entry.revision}))); memoryPanel.append(row); } panels.append(memoryPanel);
+      for (const entry of memory) { const row = node('div',null,'atlas-project-memory'); row.append(node('p',entry.text),iconButton('remove','×',() => removeItem('/memory/', entry, entry.text))); memoryPanel.append(row); } panels.append(memoryPanel);
     }
     controls();
   }
