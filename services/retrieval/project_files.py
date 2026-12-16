@@ -163,6 +163,16 @@ def reopen_artifact(content: bytes, suffix: str) -> bytes:
     return result.stdout
 
 
+def served_type(mime: str) -> str:
+    """The content type of a text Atlas wrote: always UTF-8, and said so.
+
+    A browser that is told nothing reads text as its old local encoding: "été" was
+    shown as "Ã©tÃ©" in the preview of a script (2026-12-16)."""
+    if mime.startswith("text/") and "charset" not in mime.lower():
+        return mime + "; charset=utf-8"
+    return mime
+
+
 class ProjectFiles:
     def __init__(self, scope: Scope) -> None:
         self.scope = scope
@@ -998,7 +1008,7 @@ class ProjectFiles:
             200,
             content,
             {
-                "Content-Type": derived["mime"],
+                "Content-Type": served_type(derived["mime"]),
                 "Cache-Control": "private, no-store",
                 "X-Content-Type-Options": "nosniff",
             },
