@@ -1847,7 +1847,7 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
           lastPlace = key;
           const [left, top, width, height] = key.split(",");
           button.style.left = left + "px"; button.style.top = top + "px"; button.style.width = width + "px"; button.style.height = height + "px";
-          if (wave) placeWave(Number(left), Number(top), Number(width), Number(height));
+          if (wave) placeWave(mic, Number(left), Number(top), Number(width), Number(height));
         }
         if (note && !note.hidden) placeNote(composer(mic).getBoundingClientRect());
       }
@@ -1858,7 +1858,7 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
   };
   // The waveform takes the free room between the composer's text field and the controls
   // actually present (selector, send, stop, any future control): it shrinks, then hides.
-  const placeWave = (micLeft, micTop, micWidth, micHeight) => {
+  const placeWave = (mic, micLeft, micTop, micWidth, micHeight) => {
     const editor = document.getElementById("chat-input");
     const editorRect = editor ? editor.getBoundingClientRect() : null;
     const column = mic.closest(".justify-between")?.lastElementChild || mic.parentElement;
