@@ -103,6 +103,37 @@ class RunOpencodeTurnTests(unittest.IsolatedAsyncioTestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    async def test_live_token_use_reaches_the_chat_and_is_not_stored(self) -> None:
+        outcome = {"outcome": "complete", "cost": 0.0}
+
+        async def run(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            emit = driver_class.call_args.args[2]
+            for used in (100, 250):
+                await emit({"kind": "usage", "input_tokens": used, "output_tokens": 7})
+            return outcome
+
+        start, stop, driver, _ = _patched(run_side_effect=run)
+        tools, seen = _Tools(), []
+
+        async def sink(event: dict[str, Any]) -> None:
+            seen.append(event)
+
+        tools.sink = sink  # type: ignore[attr-defined]
+        with start, stop, driver as driver_class:
+            await run_opencode_turn(
+                cast(Any, _Request()),
+                cast(Any, _Item()),
+                cast(Any, tools),
+                cast(Any, mock.Mock()),
+                cast(Any, _Limits()),
+                False,
+            )
+        self.assertEqual(
+            [e["progress"]["input_tokens"] for e in seen if "progress" in e], [100, 250]
+        )
+        self.assertEqual([e["phase"] for e in seen], ["token_progress"] * 2)
+        self.assertFalse(tools.events)
+
     async def test_event_mapping_and_dedupe(self) -> None:
         events = [
             {"kind": "text", "text": "partial"},

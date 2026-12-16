@@ -281,6 +281,9 @@ class PlanCardBrowserTest(unittest.TestCase):
         self.assertEqual(counter.get_attribute("role"), "status")
         self.assertIn("2 s", counter.inner_text())
         self.assertIn("15 jetons", counter.inner_text())
+        # The seconds run by themselves when no status arrives.
+        self.page.wait_for_timeout(2300)
+        self.assertRegex(counter.inner_text(), r"^[45] s")
         self.send(
             {
                 "message_id": "m1",
