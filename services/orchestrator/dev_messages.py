@@ -1,9 +1,9 @@
 """Messages events over the shared validated text/function stream."""
 
-import hashlib
 from typing import Any
 from pydantic_core import from_json
 from services.orchestrator.dev_chat import Output
+from packages.reasoning_history import sign
 from packages.user_errors import generic_message
 from services.orchestrator.dev_responses import Wire as ResponsesWire
 
@@ -85,7 +85,7 @@ class Wire:
     @staticmethod
     def signature(text: str) -> str:
         """Opaque signature of a thinking block; clients send it back unchanged."""
-        return "atlas-" + hashlib.sha256(text.encode()).hexdigest()
+        return sign(text)
 
     @staticmethod
     def fetch_blocks(item: dict[str, Any]) -> list[dict[str, Any]]:

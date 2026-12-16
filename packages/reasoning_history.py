@@ -11,6 +11,7 @@ and nothing needs a key.
 
 import base64
 import binascii
+import hashlib
 import zlib
 from typing import Any
 
@@ -33,6 +34,16 @@ def unpack(value: Any) -> str:
         return raw.decode()[:MAX_CHARS]
     except (binascii.Error, ValueError, zlib.error):
         return ""
+
+
+def sign(text: str) -> str:
+    """The signature of a Messages thinking block. The client shows the text and sends
+    both back, so this marks a whole, unchanged Atlas block; it is not a secret."""
+    return "atlas-" + hashlib.sha256(text.encode()).hexdigest()
+
+
+def signed(text: str, signature: Any) -> bool:
+    return isinstance(signature, str) and signature == sign(text)
 
 
 def current_turn(messages: list[Any]) -> list[str]:

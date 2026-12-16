@@ -7,9 +7,16 @@ import unittest
 from typing import Any
 from unittest.mock import patch
 
-from packages.reasoning_history import MAX_CHARS, PREFIX, pack, unpack, with_reasoning
+from packages.reasoning_history import (
+    MAX_CHARS,
+    PREFIX,
+    pack,
+    sign,
+    unpack,
+    with_reasoning,
+)
 from services.orchestrator.dev_chat import RawChatInput
-from services.orchestrator.dev_input import responses_body
+from services.orchestrator.dev_input import messages_body, responses_body
 
 sys.path.insert(0, "services/model-gateway")
 dev_gateway: Any = importlib.import_module("dev_gateway")
@@ -73,6 +80,30 @@ class ReasoningHistoryTest(unittest.TestCase):
             found.setdefault(plan.provider, json.loads(plan.body))
             plan = plan.fallback
         return found
+
+    def test_messages_thinking_blocks_come_back_when_atlas_signed_them(self) -> None:
+        call = {"type": "tool_use", "id": "t1", "name": "run", "input": {}}
+        result = {"type": "tool_result", "tool_use_id": "t1", "content": "a.txt"}
+
+        def body(signature: str) -> list[dict[str, Any]]:
+            thinking = {"type": "thinking", "thinking": "plan", "signature": signature}
+            value = {
+                "model": "atlas-code",
+                "max_tokens": 64,
+                "messages": [
+                    USER,
+                    {"role": "assistant", "content": [thinking, call]},
+                    {"role": "user", "content": [result]},
+                ],
+            }
+            return list(messages_body(value)["messages"])
+
+        kept = body(sign("plan"))
+        self.assertEqual(
+            [m.get("reasoning_content") for m in kept], [None, "plan", None]
+        )
+        for other in (sign("another plan"), "opaque", ""):
+            self.assertFalse(any("reasoning_content" in m for m in body(other)))
 
     def test_each_provider_gets_the_shape_it_accepts(self) -> None:
         found = self.payloads(USER, thought("plan"), CALL, RESULT)
