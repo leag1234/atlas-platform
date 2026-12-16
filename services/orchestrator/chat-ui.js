@@ -1691,7 +1691,8 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
       card = node("div", "atlas-plan");
       card.setAttribute("role", "status"); card.setAttribute("aria-live", "polite");
     }
-    if (host.firstElementChild !== card) host.prepend(card);
+    if (host.id === "response-content-container") { if (host.firstElementChild !== card) host.prepend(card); }
+    else if (card.parentElement !== host) host.append(card);
     return card;
   };
   const render = () => {
@@ -1717,6 +1718,7 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
       const message = document.getElementById("message-" + id);
       const host = message?.querySelector('[id="response-content-container"]') || message;
       if (!host) continue;
+      if (host !== message) [...message.children].find(child => child.classList.contains("atlas-progress"))?.remove();
       let counter = [...host.children].find(child => child.classList.contains("atlas-progress"));
       if (!counter) {
         counter = node("div", "atlas-progress");
@@ -1735,7 +1737,13 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
       counter.textContent = tokens > 0 ? `${seconds} s · ${tokens.toLocaleString()} ${words.tokens}` : `${seconds} s`;
     }
     for (const [id, entry] of [...live]) {
-      const host = document.getElementById("message-" + id)?.querySelector('[id="response-content-container"]');
+      const message = document.getElementById("message-" + id);
+      const content = message?.querySelector('[id="response-content-container"]');
+      // Before the answer starts its container does not exist yet: the plan is then shown
+      // on the message itself, as the counter is, and moves when the container appears.
+      const early = message && [...message.children].find(child => child.classList.contains("atlas-plan"));
+      if (early && content) early.remove();
+      const host = content || message;
       if (!host) { if (entry.ended) live.delete(id); continue; }
       const drawn = [...host.children].find(child => child.classList.contains("atlas-plan"));
       if (drawn?.dataset.final === "true") { live.delete(id); continue; }

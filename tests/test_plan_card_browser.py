@@ -293,6 +293,34 @@ class PlanCardBrowserTest(unittest.TestCase):
         self.assertEqual(counter.count(), 0)
         self.assertEqual(self.errors, [])
 
+    def test_the_plan_is_shown_before_the_answer_starts(self) -> None:
+        # Staging 2026-12-16: the plan reached the page after 4 s and was drawn only
+        # when the answer started, 50 s later.
+        box = (
+            "document.querySelector('#message-m1 [id=\"response-content-container\"]')"
+        )
+        self.page.evaluate(f"() => {{ window.kept = {box}; window.kept.remove(); }}")
+        live = activity(plan(1, ["in_progress", "pending", "pending", "pending"]))
+        live["data"]["data"]["progress"] = {
+            "elapsed_seconds": 4,
+            "input_tokens": 900,
+            "output_tokens": 60,
+        }
+        self.send(live)
+        cards = self.page.locator("#message-m1 .atlas-plan")
+        counters = self.page.locator("#message-m1 .atlas-progress")
+        self.assertEqual((cards.count(), counters.count()), (1, 1))
+        self.assertIn(STEPS[0], cards.inner_text())
+        self.page.evaluate(
+            "() => document.querySelector('#message-m1 .chat-assistant').append(window.kept)"
+        )
+        self.settle()
+        self.assertEqual((cards.count(), counters.count()), (1, 1))
+        card = self.card()
+        assert card is not None
+        self.assertTrue(card["first"])
+        self.assertEqual(self.errors, [])
+
     def test_a_turn_ending_without_its_plan_loses_the_card(self) -> None:
         self.send(activity(plan(1, ["in_progress", "pending", "pending", "pending"])))
         self.assertIsNotNone(self.card())
