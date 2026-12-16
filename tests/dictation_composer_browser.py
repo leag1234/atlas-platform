@@ -594,6 +594,15 @@ def flow_click(
         bool(wave) and not wave["hidden"] and wave["width"] > 0 and wave["height"] > 0,
         wave,
     )
+    # Visible is not enough: an unplaced waveform has a size too, outside the composer.
+    beside = page.evaluate(
+        """() => {
+          const w = document.querySelector('.atlas-dictation-wave').getBoundingClientRect();
+          const c = document.getElementById('message-input-container').getBoundingClientRect();
+          return w.left >= c.left && w.right <= c.right && w.top >= c.top && w.bottom <= c.bottom;
+        }"""
+    )
+    check(f"{name} waveform inside the composer", beside is True, beside)
     overlap = wave_overlap(page)
     check(
         f"{name} waveform intersects no other control",
