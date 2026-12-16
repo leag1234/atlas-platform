@@ -114,7 +114,8 @@ class NearbyRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 wire = json.dumps(result)
                 self.assertNotIn("private typed place", wire)
                 self.assertNotIn("45.758", wire)
-                self.assertNotIn("4.832", wire)
+                # Not inside a longer number: the seconds of evaluated_at can read 24.832.
+        self.assertNotRegex(wire, r"(?<!\d)4\.832")
                 self.assertIn(LEDGER_LABEL, wire)
                 sent = web.call_args.args[0].arguments
                 self.assertIn("Public pharmacy", sent)
