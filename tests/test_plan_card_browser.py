@@ -293,6 +293,21 @@ class PlanCardBrowserTest(unittest.TestCase):
         self.assertEqual(counter.count(), 0)
         self.assertEqual(self.errors, [])
 
+    def test_the_first_status_of_a_turn_does_not_hide_the_plan(self) -> None:
+        # As a real turn sends them: "Thinking…" with neither plan nor progress, then a
+        # status with progress, then the plan (staging 2026-12-16: never drawn live).
+        self.send(activity(None))
+        counted = activity(None)
+        counted["data"]["data"]["progress"] = {"elapsed_seconds": 1}
+        self.send(counted)
+        self.assertIsNone(self.card())
+        live = activity(plan(1, ["in_progress", "pending", "pending", "pending"]))
+        live["data"]["data"]["progress"] = {"elapsed_seconds": 4}
+        self.send(live)
+        card = self.card()
+        assert card is not None
+        self.assertEqual(card["statuses"][0], "in_progress")
+
     def test_the_plan_is_shown_before_the_answer_starts(self) -> None:
         # Staging 2026-12-16: the plan reached the page after 4 s and was drawn only
         # when the answer started, 50 s later.

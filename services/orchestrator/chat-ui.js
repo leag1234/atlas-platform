@@ -1620,10 +1620,11 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
       counters.set(id, { ...data.progress, received: performance.now() });
       tick();
       schedule();
-      // The same status can also carry the plan: keep going so the card stays current.
-      if (!data.atlas_plan) return;
     }
-    // A status without a plan (a search, the start of the answer) leaves the card as it is.
+    // A status without a plan (the first one of a turn, a search, the start of the answer)
+    // leaves the card as it is. Kept as an empty plan, the first one made every later plan
+    // fail its version check, without a trace.
+    if (!data.atlas_plan) return;
     const entry = live.get(id);
     // A plan sent again for a page opened late never brings back an older state.
     if (entry && Number(data.atlas_plan.version) < Number(entry.plan.version)) return;
