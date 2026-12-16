@@ -322,6 +322,10 @@ Retrieval owns metadata and blob publication; the orchestrator never opens its d
   to a remote runner, section 12, item 18); repository import, branch, commit and pull request;
   widening the audience of derived content (PM-SEC-02); future local-byte use under `ask`.
 - Not required for: scratch edits and new deliverables within the requested task.
+- A member who saves the instructions, or removes one file or one memory entry, in the project
+  page gives the approval with that gesture (one confirmation before a removal). The edge marks
+  these three routes; a model's change keeps the approval card. Emptying a project's whole memory
+  and deleting a project keep their own approval.
 - Each approval binds organization, project, addressed member, session, action kind, exact
   paths and versions, destination, maximum bytes, policy revision; SHA-256 digest of canonical
   JSON; single use. Replayed, expired or revoked decisions return 410.
