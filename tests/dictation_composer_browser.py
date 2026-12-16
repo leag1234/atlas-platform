@@ -650,6 +650,11 @@ def flow_click(
     )
     check(f"{name} no horizontal scroll", done["scroll"], done)
     check(f"{name} theme applied", done["dark"] == (theme == "dark"), done)
+    idle = page.evaluate(
+        "() => [document.querySelector('.atlas-dictation-button')?.dataset.state,"
+        " document.querySelector('.atlas-dictation-wave')?.hidden]"
+    )
+    check(f"{name} no waveform when idle", idle[0] != "idle" or idle[1] is True, idle)
     check(f"{name} no page error", not errors, errors)
     page.context.close()
 
@@ -727,6 +732,11 @@ def flow_enter(
         "stop" in page.evaluate("() => window.__dict.sent"),
         page.evaluate("() => window.__dict.sent"),
     )
+    idle = page.evaluate(
+        "() => [document.querySelector('.atlas-dictation-button')?.dataset.state,"
+        " document.querySelector('.atlas-dictation-wave')?.hidden]"
+    )
+    check(f"{name} no waveform when idle", idle[0] != "idle" or idle[1] is True, idle)
     check(f"{name} no page error", not errors, errors)
     page.context.close()
 
@@ -775,6 +785,11 @@ def flow_escape(
     check(f"{name} nothing sent", len(sent) == before, sent[before:])
     shot(page, name + "-2-cancelled.png", viewport)
     check(f"{name} no horizontal scroll", after["scroll"], after)
+    idle = page.evaluate(
+        "() => [document.querySelector('.atlas-dictation-button')?.dataset.state,"
+        " document.querySelector('.atlas-dictation-wave')?.hidden]"
+    )
+    check(f"{name} no waveform when idle", idle[0] != "idle" or idle[1] is True, idle)
     check(f"{name} no page error", not errors, errors)
     page.context.close()
 
@@ -813,6 +828,11 @@ def flow_refused(
     page.keyboard.press("Escape")
     page.wait_for_selector(".atlas-dictation-note", state="hidden", timeout=5000)
     check(f"{name} Escape closes the bubble", True)
+    idle = page.evaluate(
+        "() => [document.querySelector('.atlas-dictation-button')?.dataset.state,"
+        " document.querySelector('.atlas-dictation-wave')?.hidden]"
+    )
+    check(f"{name} no waveform when idle", idle[0] != "idle" or idle[1] is True, idle)
     check(f"{name} no page error", not errors, errors)
     page.context.close()
 

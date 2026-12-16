@@ -306,14 +306,18 @@ async def finish_mechanical_drawing(
 
 
 async def finish_simple_drawing(
-    request: ChatRequest, item: Interaction, result: Result
-) -> None:
-    """Deliver a guest SVG illustration without retrieval, legends, or image generation."""
+    request: ChatRequest, item: Interaction, result: Result, *, painter: bool = False
+) -> bool:
+    """Deliver a guest SVG illustration without retrieval, legends, or image generation.
+
+    False, with nothing said, when the drawing is not valid and a painter can make it."""
     from services.orchestrator.appearance import is_spatial_drawing_request
 
     spatial = is_spatial_drawing_request(request.user_text)
     intro, alt, download, failure, note = simple_drawing_copy(request.lang)
     svg = extract_svg(result.text, canvas=(0.0, 0.0, 400.0, 300.0))
+    if svg is None and painter:
+        return False
     if svg is None:
         item.reponse = failure
     else:
@@ -331,3 +335,4 @@ async def finish_simple_drawing(
     item.state, item.task_type = "done", "drawing"
     if sink := sink_context.get():
         await sink({"delta": {"content": item.reponse}})
+    return True
