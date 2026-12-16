@@ -742,9 +742,14 @@ class ChatPlan:
         if not self.steps or (not self.success and not self.route.startswith("work")):
             return ""
         spent = elapsed(self.language, time.monotonic() - self.started)
+        # The title says "done" only when the work and its delivery were; a check that
+        # did not run is shown on its own step.
+        done = self.success and all(
+            step.status == "completed" for step in self.steps if step.type != "test"
+        )
         note = plan_label(
             self.language,
-            "done_in" if self.success else "stopped_after",
+            "done_in" if done else "stopped_after",
             duration=spent,
         )
         heading = plan_label(self.language, "title")

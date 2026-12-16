@@ -236,6 +236,7 @@ class TrackingTests(Isolated):
         plan = self.plan()
         plan.finish(True, 0.01)
         self.assertEqual(self.states(plan), ["skipped", "skipped", "skipped"])
+        self.assertRegex(plan.markdown(), r"\*\*Plan\*\* \(stopped after \d+ s\)")
 
     def test_a_failed_call_is_not_work(self) -> None:
         plan = self.plan()
