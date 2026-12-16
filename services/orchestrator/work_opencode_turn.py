@@ -189,6 +189,19 @@ async def run_opencode_turn(
         if kind == "text":
             answer = str(mapped.get("text") or answer)
             return
+        if kind == "usage":
+            sink = getattr(tools, "sink", None)
+            if sink is not None:
+                await sink(
+                    {
+                        "phase": "token_progress",
+                        "progress": {
+                            "input_tokens": mapped["input_tokens"],
+                            "output_tokens": mapped["output_tokens"],
+                        },
+                    }
+                )
+            return
         if kind != "tool":
             return
         tool = str(mapped.get("tool") or "tool")

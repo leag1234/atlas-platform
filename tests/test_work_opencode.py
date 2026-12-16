@@ -309,8 +309,11 @@ class DriverTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["input_tokens"], 100)
         self.assertEqual(result["output_tokens"], 40)
         self.assertEqual(
-            [e["kind"] for e in emitted], ["tool", "permission", "text", "turn_end"]
+            [e["kind"] for e in emitted],
+            ["tool", "permission", "usage", "text", "turn_end"],
         )
+        # The live use is shown, not kept with the events of the turn.
+        self.assertNotIn("usage", [e["kind"] for e in result["events"]])
         self.assertEqual(len(asked), 1)
         self.assertEqual(asked[0]["permission_id"], "perm-1")
         self.assertEqual(fake.permissions, [("perm-1", "once")])

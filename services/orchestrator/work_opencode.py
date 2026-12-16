@@ -331,6 +331,15 @@ class OpencodeDriver:
                             outcome = "aborted_budget"
                             await self._abort(http, session_id)
                             break
+                        if usage is not None:
+                            # Live use of the turn: shown as it grows, never stored.
+                            await self.emit(
+                                {
+                                    "kind": "usage",
+                                    "input_tokens": self.input_tokens,
+                                    "output_tokens": self.output_tokens,
+                                }
+                            )
                         mapped = map_event(payload)
                         if mapped is None:
                             continue

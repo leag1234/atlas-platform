@@ -1579,6 +1579,7 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
   // A completion that ended without the checked plan: the card waits this long for the final
   // content to be drawn before it goes away.
   const END_GRACE_MS = 1500;
+  const COUNTER_SILENCE_MS = 60000;
   const COUNTER_WORDS = {
     en: { thinking: "thinking", searching: "searching", writing: "writing", checking: "checking", tokens: "tokens" },
     fr: { thinking: "réflexion", searching: "recherche", writing: "rédaction", checking: "vérification", tokens: "jetons" },
@@ -1592,6 +1593,15 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     return COUNTER_WORDS[(stored || document.documentElement.lang || navigator.language || "en").toLowerCase().split("-")[0]] || COUNTER_WORDS.en;
   };
   const valid = plan => plan && typeof plan === "object" && Array.isArray(plan.steps) && plan.steps.length > 0 && plan.steps.length <= 7;
+  let ticking = 0;
+  const tick = () => {
+    if (ticking) return;
+    ticking = setInterval(() => {
+      // A turn whose end never arrives (a closed connection) stops counting after a while.
+      for (const [id, progress] of [...counters]) if (performance.now() - progress.received > COUNTER_SILENCE_MS) { document.getElementById("message-" + id)?.querySelector(".atlas-progress")?.remove(); counters.delete(id); }
+      if (counters.size) schedule(); else { clearInterval(ticking); ticking = 0; }
+    }, 1000);
+  };
   const received = payload => {
     const id = payload?.message_id, event = payload?.data;
     if (typeof id !== "string" || !/^[\w-]{1,80}$/.test(id)) return;
@@ -1607,7 +1617,8 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     const data = event.data || {};
     if (data.action !== "atlas_activity") return;
     if (data.progress) {
-      counters.set(id, data.progress);
+      counters.set(id, { ...data.progress, received: performance.now() });
+      tick();
       schedule();
       // The same status can also carry the plan: keep going so the card stays current.
       if (!data.atlas_plan) return;
@@ -1716,7 +1727,8 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
       // Elapsed time always; tokens once the provider has reported some (many report them
       // only at the end). The status line above already says what Atlas is doing.
       const words = counterWords();
-      const seconds = Math.max(0, Math.floor(Number(progress.elapsed_seconds) || 0));
+      // The seconds run by themselves between two statuses: a long step never looks frozen.
+      const seconds = Math.max(0, Math.floor((Number(progress.elapsed_seconds) || 0) + (now - progress.received) / 1000));
       const input = Math.max(0, Math.floor(Number(progress.input_tokens) || 0));
       const output = Math.max(0, Math.floor(Number(progress.output_tokens) || 0));
       const tokens = input + output;
