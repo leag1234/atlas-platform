@@ -148,12 +148,6 @@ def public_error(exc: ProjectError) -> JSONResponse:
 
 
 # Deliverable previews, the one HTML this proxy shows inline (see scoped_proxy).
-# A member saving the project instructions, or removing one file or memory entry, in the
-# project page. Only a browser of the same origin, signed in, reaches this proxy with a write.
-BY_HAND = re.compile(
-    r"PUT orgs/[^/]+/projects/[^/]+/instructions"
-    r"|DELETE orgs/[^/]+/projects/[^/]+/(?:files|memory)/[^/]+"
-)
 GALLERY_ROUTE = re.compile(
     r"orgs/[0-9a-f-]{36}/projects/[0-9a-f-]{36}/deliverables/[0-9a-f-]{36}/preview"
 )
@@ -292,6 +286,17 @@ async def broker_identity(
     return result
 
 
+def by_hand(method: str, path: str) -> bool:
+    """A member saving the project instructions, or removing one file or memory entry, in
+    the project page. Only a browser of the same origin, signed in, writes through here."""
+    match path.split("/"):
+        case ["orgs", _, "projects", _, "instructions"]:
+            return method == "PUT"
+        case ["orgs", _, "projects", _, "files" | "memory", item] if item:
+            return method == "DELETE"
+    return False
+
+
 @router.api_route(
     "/api/atlas/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"]
 )
@@ -354,7 +359,7 @@ async def scoped_proxy(request: Request, path: str) -> Response:
             if name in request.headers
         }
         headers["X-Atlas-Project-Identity"] = token
-        if BY_HAND.fullmatch(request.method + " " + path):
+        if by_hand(request.method, path):
             headers["X-Atlas-By-Hand"] = "1"
         reply = await client.request(
             request.method,

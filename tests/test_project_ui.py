@@ -8,7 +8,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from services.orchestrator.chat_api import app
-from services.orchestrator.project_ui import BY_HAND
+from services.orchestrator.project_ui import by_hand
 from services.retrieval.api import app as retrieval
 
 
@@ -39,14 +39,15 @@ class ProjectUITests(unittest.TestCase):
             "DELETE " + root + "files/c",
             "DELETE " + root + "memory/c",
         ):
-            self.assertIsNotNone(BY_HAND.fullmatch(route), route)
+            self.assertTrue(by_hand(*route.split(" ")), route)
         for route in (
             "POST " + root + "files/c/versions",
             "DELETE " + root + "memory",
+            "DELETE " + root + "memory/",
             "DELETE " + root + "files/c/versions",
             "PUT " + root + "files/c",
         ):
-            self.assertIsNone(BY_HAND.fullmatch(route), route)
+            self.assertFalse(by_hand(*route.split(" ")), route)
 
     def test_conversation_management_controls_are_localized(self) -> None:
         client = TestClient(app)
