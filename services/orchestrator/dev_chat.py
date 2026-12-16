@@ -66,6 +66,9 @@ class RawMessage(Strict):
     tool_calls: list[Call] = Field(default_factory=list, max_length=MAX_TOOLS)
     tool_call_id: str | None = None
     name: str | None = Field(default=None, max_length=64)
+    # The model's reasoning before this message, from a Responses reasoning item. Left out
+    # of every dump: only the API route adds it back, in the shape of each provider.
+    reasoning_content: str | None = Field(default=None, exclude=True)
 
 
 class RawChatInput(Sampling):

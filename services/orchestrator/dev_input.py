@@ -1,5 +1,6 @@
 """Text/function input translations at the stateless Responses boundary."""
 
+from packages.reasoning_history import unpack
 from packages.limits import LimitError
 
 import json
@@ -230,7 +231,8 @@ def responses_body(value: dict[str, Any]) -> dict[str, Any]:
     items = value["input"]
     if isinstance(items, str):
         items = [{"role": "user", "content": items}]
-    for item in items:
+    thoughts: list[tuple[int, str]] = []
+    for position, item in enumerate(items):
         kind = item.get("type", "message")
         if kind == "item_reference":
             raise StorageRefusal(ITEM_REFERENCE_MESSAGE)
@@ -447,14 +449,29 @@ def responses_body(value: dict[str, Any]) -> dict[str, Any]:
                 }
             )
         elif kind == "reasoning":
-            # Stateless raw providers cannot consume another provider's opaque state.
+            # Only the state that Atlas packed is readable; another provider's is not.
             fields(item, "type id summary content encrypted_content status")
             if not isinstance(item.get("summary", []), list) or not isinstance(
                 item.get("encrypted_content", ""), (str, type(None))
             ):
                 raise ValueError("invalid_reasoning_item")
+            following = items[position + 1] if position + 1 < len(items) else {}
+            if following.get("role") == "assistant" or str(
+                following.get("type", "")
+            ).endswith("_call"):
+                thoughts.append((len(messages), unpack(item.get("encrypted_content"))))
         else:
             dropped("input", {"type:" + str(kind)})
+    for position, thought in thoughts:
+        # The message this reasoning led to: a new one, or the assistant message that
+        # the following call was added to.
+        if position == len(messages) or messages[position]["role"] != "assistant":
+            position -= 1
+        if thought and position >= 0 and messages[position]["role"] == "assistant":
+            earlier = messages[position].get("reasoning_content")
+            messages[position]["reasoning_content"] = (
+                earlier + "\n\n" + thought if earlier else thought
+            )
     tools = []
     hosted: list[str] = []
     code_options: dict[str, Any] = {}

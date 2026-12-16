@@ -25,6 +25,8 @@
   # Source: https://www.scaleway.com/en/docs/generative-apis/quickstart/; https://www.scaleway.com/en/docs/generative-apis/faq/; https://www.scaleway.com/en/pricing/model-as-a-service/; fetched 2026-10-22.
   "scaleway": {
     "json_response_format": true,
+    # Checked live 2026-12-16: earlier reasoning is read from this message field.
+    "reasoning_history": "reasoning_content",
     "verification": "verified 2026-10-23 by acceptance test",
     "name": "Scaleway", "api_key_env": "SCW_GENERATIVE_API_KEY", "base_url": "https://api.scaleway.ai/v1",
     # Measured 2026-11-06 (E0): the three Scaleway chat models accept these values and reason by default when none is sent; "none" disables reasoning.
@@ -43,6 +45,9 @@
   # EU endpoint and model checked live on 2026-11-11.
   "mistral": {
     "json_response_format": true,
+    # Checked live 2026-12-16: earlier reasoning is read from a "thinking" content part;
+    # the reasoning_content field is refused with HTTP 422.
+    "reasoning_history": "thinking_part",
     "verification": "verified 2026-10-23 by acceptance test",
     "name": "Mistral", "base_url": "https://api.mistral.ai/v1",
     "api_key_env": "MISTRAL_API_KEY", "prompt_cache_key": true, "seed_field": "random_seed",
