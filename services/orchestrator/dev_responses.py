@@ -3,6 +3,7 @@
 import copy
 import json
 from typing import Any
+from packages.reasoning_history import pack
 from packages.owned_server import CODES as OWNED_CODES
 from packages.user_errors import generic_message
 from services.orchestrator.dev_chat import Output, url_citations
@@ -536,6 +537,11 @@ class Wire:
                     )
                 elif item["type"] == "reasoning":
                     part = item["content"][0]
+                    if "reasoning.encrypted_content" in (
+                        self.request.get("include") or []
+                    ):
+                        # The client returns it with the next call of this task.
+                        item["encrypted_content"] = pack(part["text"])
                     events.append(
                         self.event(
                             "response.reasoning_text.done",

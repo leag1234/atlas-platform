@@ -1,5 +1,6 @@
 """M15 code transport with a frozen, conservatively priced request."""
 
+from packages.reasoning_history import current_turn, with_reasoning
 from packages.limits import LimitError
 
 from collections.abc import AsyncGenerator
@@ -198,7 +199,12 @@ def prepare_api(
     # Several choices (n) multiply the output the provider may bill.
     outgoing = request.max_tokens * getattr(request, "n", 1)
     _, entries = targets(usage, effort, strict=strict, pinned=pinned)
-    incoming = len(json.dumps(body, ensure_ascii=False).encode()) + 512
+    history = current_turn(request.messages)
+    incoming = (
+        len(json.dumps(body, ensure_ascii=False).encode())
+        + sum(len(text.encode()) for text in history)
+        + 512
+    )
     # A requested JSON format gets one corrective attempt, like the code route.
     retry_margin = 512 if request.validate_output else 0
     # Estimate tokens as bytes / 4. The reservation remains conservative in
@@ -224,6 +230,11 @@ def prepare_api(
             model=target.model,
             stream=True,
             stream_options={"include_usage": True},
+            messages=with_reasoning(
+                body["messages"],
+                history,
+                provider_settings.preset_value(target.provider, "reasoning_history"),
+            ),
         )
         if not payload.get("temperature"):
             # Greedy sampling ignores top_p and top_k, and one routed provider refuses them with it.
