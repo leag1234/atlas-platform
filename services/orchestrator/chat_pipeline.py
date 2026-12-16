@@ -2364,8 +2364,13 @@ async def _process_request(request: ChatRequest, item: Interaction) -> None:
 DRAWING_COST = Decimal("0.10")
 
 
-async def _process_simple_drawing(request: ChatRequest, item: Interaction) -> None:
-    """Use one text-model pass for a guest SVG, with no search or offered tools."""
+async def _process_simple_drawing(
+    request: ChatRequest, item: Interaction, *, painter: bool = False
+) -> bool:
+    """Use one text-model pass for a guest SVG, with no search or offered tools.
+
+    False when no drawing came out and a painter (pictures by code) can make it: the
+    person asked for a drawing, so the turn goes on instead of an apology."""
     started = time.monotonic()
     model = await GatewayModel.connect(
         os.environ.get("ATLAS_GATEWAY_URL", atlas_ports().url("gateway")),
@@ -2436,11 +2441,13 @@ async def _process_simple_drawing(request: ChatRequest, item: Interaction) -> No
         )
     item.cout_eur = float(result.cost)
     if result.state == "done":
-        await finish_simple_drawing(request, item, result)
-    else:
-        item.reponse, item.state = result.text, result.state
-        if result.reason:
-            item.erreurs.append(result.reason)
+        return await finish_simple_drawing(request, item, result, painter=painter)
+    if painter:
+        return False
+    item.reponse, item.state = result.text, result.state
+    if result.reason:
+        item.erreurs.append(result.reason)
+    return True
 
 
 def _pictures_by_code() -> bool:
@@ -2765,7 +2772,17 @@ async def _process(
         request = request.model_copy(
             update={"lang": simple_drawing_language(request.user_text, request.lang)}
         )
-        await _process_simple_drawing(request, item)
+        if await _process_simple_drawing(request, item, painter=_pictures_by_code()):
+            return
+        spent = item.cout_eur
+        await _picture_turn(
+            request,
+            item,
+            None if cost_limit is None else cost_limit - Decimal(str(spent)),
+            wall_clock_limit,
+            artifact_eligible,
+        )
+        item.cout_eur += spent
         return
     if (
         routed is None

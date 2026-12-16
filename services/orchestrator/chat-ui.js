@@ -1869,9 +1869,12 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
       if (rect.width > 0 && rect.height > 0 && rect.right <= micLeft && rect.top < micTop + micHeight && rect.bottom > micTop) leftEdge = Math.min(leftEdge, rect.left);
     }
     const gap = 8, full = 62, minimum = 24;
-    const available = editorRect ? leftEdge - editorRect.right - gap : 0;
+    // The room kept for it while listening is the text field's own right padding.
+    const kept = editor ? parseFloat(getComputedStyle(editor).paddingRight) || 0 : 0;
+    const available = editorRect ? leftEdge - (editorRect.right - kept) - gap : 0;
     const width = available >= full ? full : available >= minimum ? available : 0;
-    wave.hidden = width <= 0;
+    waveRoom = width > 0;
+    showWave();
     if (width > 0) {
       wave.style.width = width + "px";
       wave.style.left = (leftEdge - width - gap) + "px";
@@ -1934,7 +1937,9 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     button.setAttribute("aria-busy", String(s.state === "finishing"));
     const active = s.state === "starting" || s.state === "live" || s.state === "finishing";
     if (active) document.documentElement.dataset.atlasDictating = ""; else delete document.documentElement.dataset.atlasDictating;
-    if (wave) wave.hidden = !(s.state === "starting" || s.state === "live");
+    // Placed again at each start: the controls beside it are not those of the idle composer.
+    if (listening && !button.dataset.state?.match(/^(starting|live)$/)) { lastPlace = ""; schedule(); }
+    showWave();
     button.dataset.state = s.state;
     const label = listening ? t("stop") : s.state === "finishing" ? t("finishing") : t("dictate");
     if (button.getAttribute("aria-label") !== label) button.setAttribute("aria-label", label);
@@ -2055,7 +2060,9 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
 
   // --- session ---
   // --- the waveform: the microphone's level, drawn beside the button while listening ---
-  let wave = null;
+  let wave = null, waveRoom = true;
+  // Shown only while listening, and only where it fits.
+  const showWave = () => { if (wave) wave.hidden = !(waveRoom && (s.state === "starting" || s.state === "live")); };
   const WAVE_BARS = 22;
   const drawWave = () => {
     s.wave = 0;

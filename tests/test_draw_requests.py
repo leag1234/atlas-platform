@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from typing import Any
 from unittest.mock import AsyncMock, Mock, PropertyMock, patch
 
 from services.orchestrator.appearance import (
@@ -218,6 +219,45 @@ class DrawingRequestTests(unittest.IsolatedAsyncioTestCase):
             await process(drawing_request("draw a house", "fr"), item)
         self.assertEqual(run.call_args.args[0].lang, "en")
         self.assertIn("Gladly", item.reponse)
+
+    async def test_invalid_drawing_is_handed_to_the_painter(self) -> None:
+        bad = Result(text="```\n+--+\n```", state="done", cost=Decimal("0.01"))
+        stopped = Result(text="", state="partial", cost=Decimal("0.02"))
+        for result, spent in ((bad, 0.01), (stopped, 0.02)):
+            model = Mock()
+            model.configure_quality = Mock()
+
+            async def paint(request: Any, item: Interaction, *_: Any) -> None:
+                item.reponse, item.state, item.cout_eur = "Painted.", "done", 0.05
+
+            with (
+                patch(
+                    "services.orchestrator.chat_pipeline.GatewayModel.connect",
+                    new=AsyncMock(return_value=model),
+                ),
+                patch(
+                    "services.orchestrator.chat_pipeline.run",
+                    new=AsyncMock(return_value=result),
+                ),
+                patch(
+                    "services.orchestrator.chat_pipeline.diagram.complete_svg",
+                    new=AsyncMock(),
+                ),
+                patch(
+                    "services.orchestrator.chat_pipeline._pictures_by_code",
+                    return_value=True,
+                ),
+                patch(
+                    "services.orchestrator.chat_pipeline.is_spatial_drawing_request",
+                    return_value=True,
+                ),
+                patch("services.orchestrator.chat_pipeline._picture_turn", new=paint),
+            ):
+                item = Interaction()
+                await process(drawing_request("draw a small house", "en"), item)
+            self.assertEqual(item.reponse, "Painted.")
+            self.assertAlmostEqual(item.cout_eur, 0.05 + spent)
+            self.assertFalse(item.erreurs)
 
     async def test_invalid_drawing_only_offers_a_retry(self) -> None:
         item = Interaction()
