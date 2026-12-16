@@ -1,6 +1,6 @@
 """Text/function input translations at the stateless Responses boundary."""
 
-from packages.reasoning_history import unpack
+from packages.reasoning_history import MAX_CHARS, signed, unpack
 from packages.limits import LimitError
 
 import json
@@ -821,6 +821,7 @@ def messages_body(value: dict[str, Any]) -> dict[str, Any]:
             continue
         texts: list[dict[str, Any]] = []
         calls = []
+        thoughts: list[str] = []
         for block in content:
             kind = block["type"]
             if kind == "text":
@@ -894,8 +895,11 @@ def messages_body(value: dict[str, Any]) -> dict[str, Any]:
                     }
                 )
             elif kind in ("thinking", "redacted_thinking") and role == "assistant":
-                # Reasoning of an earlier turn: the routed models cannot use another
-                # model's signed reasoning, and it is not part of the answer.
+                # Reasoning before this message. Only a block that Atlas signed is given
+                # back: the routed models cannot use another model's signed reasoning.
+                thought = block.get("thinking")
+                if isinstance(thought, str) and signed(thought, block.get("signature")):
+                    thoughts.append(thought[:MAX_CHARS])
                 continue
             elif kind == "image" and role == "user":
                 fields(block, "type source cache_control")
@@ -994,6 +998,11 @@ def messages_body(value: dict[str, Any]) -> dict[str, Any]:
                     "role": role,
                     "content": joined(texts) if texts else "",
                     "tool_calls": calls,
+                    **(
+                        {"reasoning_content": "\n\n".join(thoughts)[:MAX_CHARS]}
+                        if thoughts
+                        else {}
+                    ),
                 }
             )
     tools = []
