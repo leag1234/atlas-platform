@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import threading
@@ -56,6 +57,38 @@ class TextValidationTests(unittest.TestCase):
 
 
 class RetrievalReopenTests(unittest.TestCase):
+    def test_a_text_preview_names_its_encoding(self) -> None:
+        from types import SimpleNamespace
+
+        from services.retrieval.project_files import ProjectFiles
+
+        raw = 'VOWELS = set("aeiouéèà")\n'.encode()
+        derived = {
+            "id": "d1",
+            "source_version_id": "v1",
+            "size_bytes": len(raw),
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "mime": "text/plain",
+        }
+        rows: dict[str, Any] = {
+            "version": {"file_id": "f1"},
+            "file": {"relative_path": "count.py"},
+            "derived": derived,
+        }
+        private: dict[str, Any] = {
+            "deliverable": {"preview_id": "d1"},
+            "derived": {"content": base64.b64encode(raw).decode()},
+        }
+        files = SimpleNamespace(
+            deliverable=lambda _: {"file_version_id": "v1"},
+            get=lambda kind, _: rows[kind],
+            rendered_preview=lambda _: None,
+            row=lambda kind, _: {"private": private[kind]},
+        )
+        status, body, headers = ProjectFiles.preview(files, "x")  # type: ignore[arg-type]
+        self.assertEqual((status, body), (200, raw))
+        self.assertEqual(headers["Content-Type"], "text/plain; charset=utf-8")
+
     def test_reopen_returns_text_bytes_and_names_failures(self) -> None:
         from services.retrieval.project_files import PUBLICATION_MIMES, reopen_artifact
 
