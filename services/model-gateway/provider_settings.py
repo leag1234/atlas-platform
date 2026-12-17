@@ -172,6 +172,44 @@ def request_options(
     reasoning_default: bool | None = None,
     model: str | None = None,
 ) -> dict[str, Any]:
+    """The request as this provider and this model accept it."""
+    adapted = _provider_options(
+        body,
+        provider,
+        role=role,
+        configured_effort=configured_effort,
+        reasoning_ceiling=reasoning_ceiling,
+        reasoning_default=reasoning_default,
+        model=model,
+    )
+    return fixed_sampling(adapted, provider, model or adapted.get("model"))
+
+
+def fixed_sampling(
+    body: dict[str, Any], provider: str | None, model: object
+) -> dict[str, Any]:
+    """Leave out the sampling fields a model refuses, in place.
+
+    Some reasoning models choose their own sampling and answer HTTP 400 to any
+    temperature (preset field ``fixed_sampling_models``).
+    """
+    name = os.environ.get("ATLAS_PROVIDER", "") if provider is None else provider
+    if model in (presets().get(name, {}).get("fixed_sampling_models") or ()):
+        for key in ("temperature", "top_p", "top_k"):
+            body.pop(key, None)
+    return body
+
+
+def _provider_options(
+    body: dict[str, Any],
+    provider: str | None = None,
+    *,
+    role: str | None = None,
+    configured_effort: str = "none",
+    reasoning_ceiling: str | None = None,
+    reasoning_default: bool | None = None,
+    model: str | None = None,
+) -> dict[str, Any]:
     """Provider-specific request body.
 
     `configured_effort` is the operator-configured reasoning effort chosen by the

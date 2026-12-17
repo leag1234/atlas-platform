@@ -58,7 +58,10 @@
     # Live provider answer 2026-11-14: "reasoning_effort none is not supported for this
     # model, supported values: high, low, medium"; without the field it reasons at length.
     "reasoning_values": ["low", "medium", "high"],
-    "reasoning_models": ["mistral-large-4"],
+    "reasoning_models": ["mistral-large-4", "mistral-5-flash", "mistral-5-nano"],
+    # Live provider answer 2026-12-17: "temperature is controlled by reasoning_effort for
+    # this model; omit it or use 1.0."
+    "fixed_sampling_models": ["mistral-5-flash", "mistral-5-nano"],
     "transcription_model": "voxtral-mini-latest",
     "realtime_transcription_model": "voxtral-mini-transcribe-realtime-3",
     "realtime_transcription_base_url": "https://api.eu.mistral.ai/v1",

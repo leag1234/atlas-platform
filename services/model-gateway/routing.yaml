@@ -101,6 +101,10 @@ hidden_roles:
     fallback: code
     capabilities:
       mistral-large-4: {context: 1048576, tools: true, vision: false, reasoning_effort: low}
+      # https://docs.mistral.ai/models/mistral-5-flash and mistral-5-nano (public preview),
+      # consulted 2026-12-17.
+      mistral-5-flash: {context: 1048576, tools: true, vision: false, reasoning_effort: low}
+      mistral-5-nano: {context: 1048576, tools: true, vision: false, reasoning_effort: low}
 
 hidden_profiles:
   atlas-mistral: mistral

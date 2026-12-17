@@ -54,6 +54,16 @@ models:
     input_eur_per_mtok: 0.595
     cached_input_eur_per_mtok: 0.0595
     output_eur_per_mtok: 1.785
+  # Source: https://mistral.ai/news/mistral-5/ (USD 0.21 / 0.025 / 0.60 and 0.105 / 0.0125 / 0.30),
+  # 2026-12-17, converted at the same factor.
+  mistral-5-flash:
+    input_eur_per_mtok: 0.1785
+    cached_input_eur_per_mtok: 0.02125
+    output_eur_per_mtok: 0.51
+  mistral-5-nano:
+    input_eur_per_mtok: 0.08925
+    cached_input_eur_per_mtok: 0.010625
+    output_eur_per_mtok: 0.255
   local:                  # Qwen3-30B served on a rented L40S GPU
     input_eur_per_mtok: 0.0
     output_eur_per_mtok: 0.0
