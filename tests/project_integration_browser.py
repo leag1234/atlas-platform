@@ -464,24 +464,71 @@ class ProjectIntegrationTests(unittest.TestCase):
             )
         ).to_be_disabled()
 
-    def test_instruction_change_uses_scoped_conversation_not_direct_write(self) -> None:
+    def test_instructions_and_removals_are_done_at_once_without_a_model(self) -> None:
+        writes: list[tuple[str, str, str | None, object]] = []
+        text = {"value": "Keep originals"}
+
+        def instructions(route: Route) -> None:
+            request = route.request
+            if request.method == "PUT":
+                body = request.post_data_json
+                assert isinstance(body, dict)
+                writes.append(
+                    ("PUT", "instructions", request.headers.get("if-match"), body)
+                )
+                text["value"] = body["text"]
+            route.fulfill(json={"version": VERSION, "text": text["value"]})
+
+        def item(route: Route) -> None:
+            request = route.request
+            kind, identifier = urlsplit(request.url).path.split("/")[-2:]
+            if request.method == "DELETE":
+                writes.append(
+                    ("DELETE", kind, request.headers.get("if-match"), identifier)
+                )
+                items = self.file_items if kind == "files" else self.memory
+                items[:] = [value for value in items if value["id"] != identifier]
+                route.fulfill(status=202, json={"job_id": VERSION})
+            else:
+                route.fulfill(json={"id": identifier, "revision": 4})
+
+        self.project_items[0]["instructions_file_id"] = SESSION
+        self.file_items[0].update(revision=2)
+        self.memory.append({"id": CONVERSATION, "text": "Dawn", "revision": 3})
+        self.context.route("**" + BASE + "/instructions", instructions)
+        self.context.route("**" + BASE + "/files/*", item)
+        self.context.route("**" + BASE + "/memory/*", item)
         self.open_project()
-        self.page.get_by_role("textbox", name="Instructions", exact=True).fill(
-            "Use concise language."
+        panel = self.page.locator('[data-panel="instructions"]')
+        panel.get_by_role("textbox").fill("Use concise language.")
+        panel.get_by_role("button", name="Enregistrer", exact=True).click()
+        expect(self.page.locator(".atlas-project-notice")).to_have_text("Enregistré")
+        expect(panel.get_by_role("textbox")).to_have_value("Use concise language.")
+        expect(panel.get_by_role("button")).to_be_hidden()
+        for name, count in (("files", len(self.file_items)), ("memory", 1)):
+            rows = self.page.locator(f'[data-panel="{name}"] [data-remove]')
+            expect(rows).to_have_count(count)
+            rows.first.click(force=True)
+            dialog = self.page.locator("dialog[open]")
+            dialog.get_by_role("button", name="Annuler", exact=True).click()
+            expect(rows).to_have_count(count)
+            rows.first.click(force=True)
+            dialog.get_by_role("button", name="Retirer", exact=True).click()
+            expect(rows).to_have_count(count - 1)
+        self.assertEqual(
+            [write[:3] for write in writes],
+            [
+                ("PUT", "instructions", '"4"'),
+                ("DELETE", "files", '"2"'),
+                ("DELETE", "memory", '"3"'),
+            ],
         )
-        self.page.get_by_role(
-            "button", name="Demander la modification", exact=True
-        ).click()
-        expect(self.page.locator(".atlas-project-transcript")).to_contain_text(
-            "Useful 59-site answer"
+        self.assertEqual(
+            writes[0][3], {"text": "Use concise language.", "base_version": VERSION}
         )
-        body = next(
-            body for path, _, body in self.calls if path == "/v1/chat/completions"
+        self.assertFalse(
+            any(path == "/v1/chat/completions" for path, _, _ in self.calls)
         )
-        self.assertEqual(body["project_action"], "work")
-        self.assertEqual(body["work_session_id"], SESSION)
-        self.assertIn("Use concise language.", body["messages"][0]["content"])
-        self.assertFalse(any(method == "PUT" for _, method, _ in self.calls))
 
     def test_all_locales_and_explicit_choice_override_browser(self) -> None:
         for language, label in [

@@ -168,13 +168,6 @@
     "Arrastra archivos aquí o selecciónalos",
     "Trascina i file qui o selezionali"
   ],
-  "editInConversation": [
-    "Request change",
-    "Demander la modification",
-    "Änderung anfordern",
-    "Solicitar cambio",
-    "Richiedi modifica"
-  ],
   "save": [
     "Save",
     "Enregistrer",
@@ -199,8 +192,6 @@
 };
   for (const [key, values] of Object.entries(projectLabels)) { keys.push(key); Object.keys(rows).forEach((language,index) => rows[language].push(values[index])); }
   for (const [key, values] of Object.entries({instructions:['Instructions','Instructions','Anweisungen','Instrucciones','Istruzioni'],upload:['Add files','Ajouter des fichiers','Dateien hinzufügen','Añadir archivos','Aggiungi file'],ordinary:['New chat','Nouvelle discussion','Neuer Chat','Nuevo chat','Nuova chat']})) Object.keys(rows).forEach((language,index) => rows[language][keys.indexOf(key)] = values[index]);
-  const changeLabels = {"changeInstructions": ["Update the project instructions", "Modifier les instructions du projet", "Projektanweisungen ändern", "Modificar las instrucciones del proyecto", "Modifica le istruzioni del progetto"], "removeFile": ["Remove this project file", "Retirer ce fichier du projet", "Diese Projektdatei entfernen", "Quitar este archivo del proyecto", "Rimuovi questo file dal progetto"], "removeMemory": ["Delete this project memory entry", "Supprimer cette entrée de mémoire du projet", "Diesen Projektspeichereintrag löschen", "Eliminar esta entrada de memoria del proyecto", "Elimina questa voce di memoria del progetto"], "changeApproval": ["Request approval before changing the original.", "Demander mon approbation avant de modifier l’original.", "Vor Änderung des Originals meine Genehmigung einholen.", "Pedir mi aprobación antes de modificar el original.", "Chiedi la mia approvazione prima di modificare l’originale."]};
-  for (const [key,values] of Object.entries(changeLabels)) {keys.push(key); Object.keys(rows).forEach((language,index) => rows[language].push(values[index]));}
   const adminLabels = {
   "Repository URL": [
     "Repository URL",

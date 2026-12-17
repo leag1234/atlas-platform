@@ -70,7 +70,7 @@ class FilePatch(Closed):
 class InstructionsPut(Closed):
     text: str = Field(max_length=4000)
     base_version: UUID
-    approval_id: UUID
+    approval_id: UUID | None = None
 
 
 class PageLocator(Closed):

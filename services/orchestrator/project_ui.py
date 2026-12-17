@@ -286,6 +286,17 @@ async def broker_identity(
     return result
 
 
+def by_hand(method: str, path: str) -> bool:
+    """A member saving the project instructions, or removing one file or memory entry, in
+    the project page. Only a browser of the same origin, signed in, writes through here."""
+    match path.split("/"):
+        case ["orgs", _, "projects", _, "instructions"]:
+            return method == "PUT"
+        case ["orgs", _, "projects", _, "files" | "memory", item] if item:
+            return method == "DELETE"
+    return False
+
+
 @router.api_route(
     "/api/atlas/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"]
 )
@@ -348,6 +359,8 @@ async def scoped_proxy(request: Request, path: str) -> Response:
             if name in request.headers
         }
         headers["X-Atlas-Project-Identity"] = token
+        if by_hand(request.method, path):
+            headers["X-Atlas-By-Hand"] = "1"
         reply = await client.request(
             request.method,
             retrieval_url() + "/api/atlas/" + path,

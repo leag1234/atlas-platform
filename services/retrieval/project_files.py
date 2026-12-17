@@ -1268,7 +1268,8 @@ class ProjectFiles:
         content: bytes,
         base: str,
         expected: str | None,
-        approval: str,
+        approval: str | None,
+        by_hand: bool = False,
     ) -> dict[str, Any]:
         file = self.get("file", identifier)
         self.upload_folder(file["folder_id"])
@@ -1281,7 +1282,8 @@ class ProjectFiles:
                     raise ValueError("Instructions exceed 4000 characters")
             except UnicodeDecodeError:
                 raise ProjectError(422, "invalid_request") from None
-        self.consume(approval, "overwrite", self.overwrite_effects(file, content))
+        if not by_hand:
+            self.consume(approval, "overwrite", self.overwrite_effects(file, content))
         version = self.add_version(file, content)
         file.update(
             {
@@ -1401,7 +1403,11 @@ class ProjectFiles:
         )
 
     def delete_memory(
-        self, identifier: str | None, expected: str | None, approval: str | None
+        self,
+        identifier: str | None,
+        expected: str | None,
+        approval: str | None,
+        by_hand: bool = False,
     ) -> dict[str, Any]:
         values = (
             [self.get("memory", identifier)] if identifier else self.listing("memory")
@@ -1412,14 +1418,15 @@ class ProjectFiles:
             else {"revision": self.scope.project_data["memory_revision"]},
             expected,
         )
-        self.consume(
-            approval,
-            "delete",
-            dict(
-                memory_ids=sorted(v["id"] for v in values),
-                memory_revision=self.scope.project_data["memory_revision"],
-            ),
-        )
+        if not by_hand:
+            self.consume(
+                approval,
+                "delete",
+                dict(
+                    memory_ids=sorted(v["id"] for v in values),
+                    memory_revision=self.scope.project_data["memory_revision"],
+                ),
+            )
         revision = self.memory_revision()
         for value in values:
             self.tombstone(value)
@@ -1466,21 +1473,26 @@ class ProjectFiles:
         return value
 
     def delete_file(
-        self, identifier: str, expected: str | None, approval: str | None
+        self,
+        identifier: str,
+        expected: str | None,
+        approval: str | None,
+        by_hand: bool = False,
     ) -> dict[str, Any]:
         file = self.get("file", identifier)
         self.scope.match(file, expected)
         if identifier == self.scope.project_data["instructions_file_id"]:
             raise ProjectError(403, "policy_denied", "PROJECT.md is reserved")
-        self.consume(
-            approval,
-            "delete",
-            dict(
-                file_id=identifier,
-                base_version=file["version_id"],
-                revision=file["revision"],
-            ),
-        )
+        if not by_hand:
+            self.consume(
+                approval,
+                "delete",
+                dict(
+                    file_id=identifier,
+                    base_version=file["version_id"],
+                    revision=file["revision"],
+                ),
+            )
         folder = self.get("folder", file["folder_id"])
         versions = self.listing("version", identifier)
         self.tombstone(file, folder)
