@@ -419,7 +419,7 @@ async def read_announced(
     from packages.file_intent import requests_file_delivery
     from packages.language import user_prose
 
-    from packages.attachment_reader import DOCUMENT_CONTEXT_BYTES
+    from packages.attachment_reader import document_context_bytes
     from services.orchestrator import document_quotes, document_stats
     from services.orchestrator.content import hierarchical_summary
     from services.orchestrator.documents import DocumentError
@@ -450,7 +450,7 @@ async def read_announced(
                         tuple(document.errors),
                     )
                 )
-                share = DOCUMENT_CONTEXT_BYTES // max(1, len(request.documents))
+                share = document_context_bytes() // max(1, len(request.documents))
                 hierarchical = len(text.encode()) > share
                 if hierarchical:
                     text, _, _ = hierarchical_summary(

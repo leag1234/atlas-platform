@@ -747,7 +747,7 @@ the organisation minimum, applied to every request, conversation, project and ke
 Which routes accept strict privacy is part of the deployment: targets
 marked `"privacy": "owned"` in `services/model-gateway/api-routing.json`, each pointing to an
 OpenAI-compatible vLLM server that the owner fully controls, whose address is set with
-`ATLAS_OWNED_VLLM_BASE_URL` (and `ATLAS_OWNED_VLLM_API_KEY` when the server needs one). A request opts in
+`ATLAS_OWNED_VLLM_BASE_URL` (and `ATLAS_OWNED_VLLM_API_KEY` when the server needs one; `ATLAS_OWNED_VLLM_CONTEXT` when it reads fewer tokens than the model allows, for example 32768: attached documents are then condensed to fit). A request opts in
 with the `X-Atlas-Privacy: strict` header; an operator can also make a key strict when issuing it, and a
 project can be set to strict through the project API. In strict mode web search and web fetch are not
 offered. See the strict privacy section of [the platform API notes](08-plateforme-api.md).

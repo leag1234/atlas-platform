@@ -212,6 +212,23 @@ def context_window(profile: str, *, vision: bool = False) -> int:
     return window
 
 
+def owned_context() -> int:
+    """How many tokens the owned server reads in one request, its answer included.
+
+    Its operator decides it when starting the server (vLLM --max-model-len,
+    llama.cpp --ctx-size) and declares it in ATLAS_OWNED_VLLM_CONTEXT.
+    """
+    import os
+    import yaml
+
+    path = Path(__file__).resolve().parents[1] / "services/model-gateway/providers.yaml"
+    declared = yaml.safe_load(path.read_text())["owned-vllm"]["context"]
+    window = int(os.environ.get("ATLAS_OWNED_VLLM_CONTEXT") or declared)
+    if window <= 0:
+        raise ValueError("invalid_context_window")
+    return window
+
+
 # The time limit of a plain chat turn, and of one chat model call, on the
 # shared providers: their answers stream at 57 to 196 tokens/s with a first
 # token under 1 s (strict-model-classes comparison, 2026-11-20).

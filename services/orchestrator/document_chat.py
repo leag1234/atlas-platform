@@ -12,7 +12,7 @@ import aiohttp
 from packages.evidence import estimated_tokens
 from packages import addressing
 from services.orchestrator.chat_schema import ChatRequest
-from packages.attachment_reader import DOCUMENT_CONTEXT_BYTES
+from packages.attachment_reader import document_context_bytes
 from services.orchestrator.content import hierarchical_summary
 from services.orchestrator import document_quotes
 from services.orchestrator.documents import DocumentError
@@ -361,7 +361,7 @@ async def process_documents(request: ChatRequest, item: Interaction) -> None:
             source["text"], _, _ = hierarchical_summary(
                 text,
                 request.messages[-1].text,
-                budget=DOCUMENT_CONTEXT_BYTES // max(1, len(model_sources)),
+                budget=document_context_bytes() // max(1, len(model_sources)),
                 coverage=True,
             )
             metadata["hierarchical_synthesis"] = True
