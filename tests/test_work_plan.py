@@ -9,6 +9,7 @@ measured history, and repeats the checked plan at the end of the answer.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -1009,6 +1010,40 @@ class ChatStreamCheckTests(StreamTurns):
         answer = self.answer(rows)
         self.assertIn("- ⊘ Check the file", answer)
         self.assertIn("- ✓ Hand you the file", answer)
+
+
+class GuessedPlanTests(Isolated):
+    """No plan is guessed for work on the person's own machine."""
+
+    async def asked(self, kind: str) -> bool:
+        from types import SimpleNamespace
+
+        from services.orchestrator import chat_work
+
+        asked: list[str] = []
+
+        async def propose(plan: object, text: str, history: object) -> Decimal:
+            asked.append(text)
+            return Decimal(0)
+
+        request: Any = SimpleNamespace(
+            conversation_messages=[SimpleNamespace(role="user", content="x", text="x")],
+            user_text="List the files of my recipes folder",
+        )
+        token = work_plan.current.set(work_plan.ChatPlan("en", "writer"))
+        try:
+            with patch.object(work_plan, "propose", propose):
+                chat_work._start_plan(request, kind)
+                task = request.__dict__.get(chat_work._PLANNING_KEY)
+                if task is not None:
+                    await task
+        finally:
+            work_plan.current.reset(token)
+        return bool(asked)
+
+    def test_a_machine_turn_shows_only_the_plan_work_reports(self) -> None:
+        self.assertFalse(asyncio.run(self.asked("remote")))
+        self.assertTrue(asyncio.run(self.asked("code")))
 
 
 if __name__ == "__main__":

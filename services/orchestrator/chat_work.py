@@ -431,6 +431,11 @@ def _start_plan(request: ChatRequest, kind: str | None) -> None:
     if plan is None or plan.shown or plan.finished:
         return
     plan.route = work_estimates.route(kind)
+    if kind == "remote":
+        # Steps guessed before looking at the machine do not match the two or three
+        # commands that do the work: finished work read "not done" (staging
+        # 2026-12-17). The plan shown is then the one Work itself reports, if any.
+        return
     history = [
         {"role": message.role, "content": message.text}
         for message in request.conversation_messages[:-1]
