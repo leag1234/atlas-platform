@@ -1,5 +1,6 @@
 """M10: relevant evidence must survive a large source, including Unicode."""
 
+import os
 import tempfile
 import unittest
 from decimal import Decimal
@@ -203,6 +204,23 @@ class LargeFetchTests(unittest.IsolatedAsyncioTestCase):
 
 
 class DocumentBudgetTests(unittest.TestCase):
+    def test_a_document_fits_the_owned_server_that_reads_it(self) -> None:
+        from packages import attachment_reader, privacy
+
+        whole = attachment_reader.DOCUMENT_CONTEXT_BYTES
+        for level, window, expected in (
+            (privacy.STANDARD, "32768", whole),
+            (privacy.STRICT, "262144", whole),
+            (privacy.STRICT, "32768", (32768 - 14192) * 3),
+            (privacy.STRICT, "8192", 8_000),
+        ):
+            with (
+                self.subTest(level=level, window=window),
+                patch.dict(os.environ, {"ATLAS_OWNED_VLLM_CONTEXT": window}),
+                patch("packages.privacy.current", return_value=level),
+            ):
+                self.assertEqual(attachment_reader.document_context_bytes(), expected)
+
     def test_document_budget_gives_every_page_real_content(self) -> None:
         from packages.attachment_reader import DOCUMENT_CONTEXT_BYTES
         from services.orchestrator.content import hierarchical_summary

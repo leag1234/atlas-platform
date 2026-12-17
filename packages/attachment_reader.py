@@ -15,6 +15,27 @@ MAX_TEXT = 4 * 1024 * 1024
 INLINE_BYTES = 7900
 # Attached documents reach the model with about 30k tokens of context (owner decision 2026-10-15).
 DOCUMENT_CONTEXT_BYTES = 120_000
+# Kept free of document text on an owned server: the answer (6000 tokens), and the
+# instructions, tools and earlier messages.
+OWNED_RESERVED_TOKENS = 6000 + 8192
+# A cautious count: dense text (figures, names, accents) has few bytes per token.
+OWNED_BYTES_PER_TOKEN = 3
+
+
+def document_context_bytes() -> int:
+    """The document text one request may carry, for the server that will read it.
+
+    An owned server (strict privacy) reads what its operator gave it room for. A
+    document of 27,000 tokens was sent whole to one that reads 32,768 in all, and
+    the person only saw an interrupted answer (2026-12-17).
+    """
+    from packages import privacy
+    from packages.profiles import owned_context
+
+    if not privacy.owned_only():
+        return DOCUMENT_CONTEXT_BYTES
+    room = (owned_context() - OWNED_RESERVED_TOKENS) * OWNED_BYTES_PER_TOKEN
+    return max(8_000, min(DOCUMENT_CONTEXT_BYTES, room))
 
 
 def xml(archive: zipfile.ZipFile, name: str) -> ET.Element:
