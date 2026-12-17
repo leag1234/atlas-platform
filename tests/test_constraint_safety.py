@@ -112,7 +112,6 @@ class PartScope(ModelProfile):
             pipeline.enforce(
                 [("user", person)],
                 reply,
-                language="en",
                 complete=Gateway(read={"constraints": read}),
                 run_mode="full",
             )
@@ -132,21 +131,18 @@ class PartScope(ModelProfile):
         self.assertEqual({c.part for c in parts}, {"one"})
         verdicts = {r.id: r.passed for r in outcome.results}
         self.assertTrue(all(verdicts[c.id] for c in parts))
-        self.assertEqual(outcome.note, "")
+        self.assertEqual(outcome.unmet(), [])
 
     def test_a_part_no_list_meets_is_a_certain_gap(self) -> None:
         read = [items(4, "one with 4 dishes"), items(6, "one with 6")]
         outcome = self.outcome(self.PERSON_EN, self.menus(4, 5), read)
-        self.assertEqual(
-            outcome.note,
-            "This reply does not yet meet the request: no list of 6 items.",
-        )
+        self.assertEqual([c.count for c in outcome.unmet()], [6])
 
     def test_parts_not_delimited_are_undecided_never_a_gap(self) -> None:
         read = [items(4, "one with 4 dishes"), items(6, "one with 6")]
         merged_list = "Two menus\n\n" + "\n".join(f"- dish {n}" for n in range(10))
         outcome = self.outcome(self.PERSON_EN, merged_list, read)
-        self.assertEqual(outcome.note, "")
+        self.assertEqual(outcome.unmet(), [])
         self.assertEqual(outcome.unmet(), [])
 
     def test_more_part_counts_than_parts_are_undecided(self) -> None:
@@ -164,7 +160,7 @@ class PartScope(ModelProfile):
         )
         outcome = self.outcome(person, reply, read)
         self.assertTrue(all(r.passed is None for r in outcome.results))
-        self.assertEqual(outcome.note, "")
+        self.assertEqual(outcome.unmet(), [])
 
     def test_each_part_is_checked_on_every_introduced_part(self) -> None:
         person = (
@@ -180,23 +176,21 @@ class PartScope(ModelProfile):
             pipeline.enforce(
                 [("user", person)],
                 good,
-                language="de",
                 complete=Gateway(read={"constraints": read}),
                 run_mode="full",
             )
         )
         self.assertEqual([c.part for c in passed.constraints], ["each"])
-        self.assertEqual(passed.note, "")
+        self.assertEqual(passed.unmet(), [])
         failed = run(
             pipeline.enforce(
                 [("user", person)],
                 short,
-                language="de",
                 complete=Gateway(read={"constraints": read}),
                 run_mode="full",
             )
         )
-        self.assertIn("Liste 2: 2 Punkte, verlangt: 3", failed.note)
+        self.assertTrue(failed.unmet())
 
     def test_counts_that_cannot_all_hold_on_the_whole_reply(self) -> None:
         person = "Dame exactamente tres ideas para decorar el faro y dos ejemplos de colores."
@@ -204,7 +198,7 @@ class PartScope(ModelProfile):
         reply = "- guirnaldas\n- farolillos\n- banderines\n- azul\n- blanco"
         outcome = self.outcome(person, reply, read)
         self.assertEqual({c.part for c in outcome.constraints}, {"one"})
-        self.assertEqual(outcome.note, "")
+        self.assertEqual(outcome.unmet(), [])
 
     def test_one_count_read_twice_stays_on_the_whole_reply(self) -> None:
         person = "Réponds en deux phrases : pourquoi les bouées sont-elles rouges ?"
@@ -222,13 +216,12 @@ class PartScope(ModelProfile):
             pipeline.enforce(
                 [("user", person)],
                 reply,
-                language="fr",
                 complete=Gateway(read={"constraints": read}),
                 run_mode="full",
             )
         )
         self.assertEqual([c.part for c in outcome.constraints], [""])
-        self.assertIn("phrases : 4, demandé : 2", outcome.note)
+        self.assertTrue(outcome.unmet())
 
     def test_an_offered_sentence_is_a_part_not_the_reply_length(self) -> None:
         person = "¿Me propones una frase de cierre para el boletín del club de remo?"
@@ -236,20 +229,17 @@ class PartScope(ModelProfile):
             "«Nos vemos en el agua el sábado.»\n\nEs breve y deja la cita clara. "
             "Si prefieres otro tono, dímelo."
         )
-        outcome = run(
-            pipeline.enforce([("user", person)], reply, language="es", run_mode="code")
-        )
+        outcome = run(pipeline.enforce([("user", person)], reply, run_mode="code"))
         self.assertEqual([c.part for c in outcome.constraints], ["one"])
-        self.assertEqual(outcome.note, "")
+        self.assertEqual(outcome.unmet(), [])
         whole = run(
             pipeline.enforce(
                 [("user", "Responde en una frase: ¿cuándo sale el bote?")],
                 "Sale a mediodía. Llega tarde.",
-                language="es",
                 run_mode="code",
             )
         )
-        self.assertIn("frases: 2, se pidió: 1", whole.note)
+        self.assertTrue(whole.unmet())
 
     def test_words_about_parts(self) -> None:
         self.assertEqual(part_of("one with 4 dishes and one with 6"), "one")
@@ -293,7 +283,6 @@ class Repairs(ModelProfile):
                     ("user", person or self.PERSON),
                 ],
                 reply or self.NUMBERED,
-                language="en",
                 complete=gateway,
                 run_mode="full",
             )
@@ -308,7 +297,7 @@ class Repairs(ModelProfile):
         )
         self.assertIn("tide-pool", sent["conversation"][-1]["text"])
         self.assertEqual(outcome.repaired, "model")
-        self.assertEqual(outcome.note, "")
+        self.assertEqual(outcome.unmet(), [])
 
     def test_repair_copying_the_instruction_is_dropped(self) -> None:
         outcome, _ = self.repaired(
@@ -322,7 +311,7 @@ class Repairs(ModelProfile):
         self.assertEqual(outcome.answer, self.NUMBERED)
         self.assertIn("model:new_content", outcome.dropped)
         # What code decided is still said, naming what is missing.
-        self.assertIn("the list is not in the form asked", outcome.note)
+        self.assertTrue(outcome.unmet())
 
     def test_repair_adding_a_turn_failure_is_dropped(self) -> None:
         outcome, _ = self.repaired(
@@ -366,7 +355,6 @@ class Repairs(ModelProfile):
             pipeline.enforce(
                 [("user", person)],
                 reply,
-                language="es",
                 complete=Gateway(
                     repair={"answer": "El ferry sale a las 9 y llega a las 11."}
                 ),
@@ -375,7 +363,7 @@ class Repairs(ModelProfile):
         )
         self.assertEqual(outcome.answer, reply)
         self.assertIn("model:no_gain", outcome.dropped)
-        self.assertIn("frases: 2, se pidió: como máximo 1", outcome.note)
+        self.assertTrue(outcome.unmet())
 
     def test_refusals(self) -> None:
         person = ["Bau die Seite und schick den Link."]
@@ -423,14 +411,13 @@ class Notes(ModelProfile):
                     )
                 ],
                 reply,
-                language="en",
                 complete=gateway,
                 run_mode="full",
             )
         )
         self.assertEqual([r.passed for r in outcome.results], [False])
         self.assertEqual(outcome.unmet(), [])
-        self.assertEqual(outcome.note, "")
+        self.assertEqual(outcome.unmet(), [])
 
 
 class ReliableCalls(ModelProfile):
@@ -446,7 +433,6 @@ class ReliableCalls(ModelProfile):
             pipeline.enforce(
                 [("user", self.PERSON)],
                 self.REPLY,
-                language="en",
                 complete=gateway,
                 reasoning_room=2000,
                 run_mode="full",
@@ -538,51 +524,60 @@ class ReliableCalls(ModelProfile):
         self.assertEqual(read["timeout"], 12.0)
         self.assertEqual(outcome.answer, self.REPLY)
 
-    def test_note_is_impersonal_and_names_what_is_missing(self) -> None:
-        cases = [
-            (
-                "de",
-                "Beginne deine Antwort mit „Kurz gesagt“: wie weit ist die Insel?",
-                "Die Insel liegt vier Kilometer entfernt.",
-                "Diese Antwort erfüllt die Anfrage noch nicht: sie beginnt nicht mit "
-                "„Kurz gesagt“.",
-            ),
-            (
-                "fr",
-                "Réponds en une phrase : combien de marches a le phare ?",
-                "Il en a cent. Elles sont en pierre. La vue est belle.",
-                "Cette réponse ne respecte pas encore la demande : phrases : 3, "
-                "demandé : 1.",
-            ),
-            (
-                "it",
-                "Rispondi in una frase: di che colore è la barca?",
-                "È gialla. Ha una vela bianca.",
-                "Questa risposta non rispetta ancora la richiesta: frasi: 2, "
-                "richiesto: 1.",
-            ),
-        ]
-        for language, person, reply, expected in cases:
-            with self.subTest(language=language):
-                outcome = run(
-                    pipeline.enforce(
-                        [("user", person)], reply, language=language, run_mode="code"
-                    )
-                )
-                self.assertEqual(outcome.note, expected)
-                for address in (" Sie ", " du ", " vous ", " tu ", " usted "):
-                    self.assertNotIn(address, f" {outcome.note} ")
+    def test_a_rewrite_that_mends_nothing_goes_to_the_next_model(self) -> None:
+        person = "Réponds en une phrase : combien de marches a le phare ?"
+        reply, mended = "Bonjour ! Le phare a cent marches.", "Le phare a cent marches."
+        asked: list[str] = []
+
+        async def gateway(payload: dict[str, Any], seconds: float) -> dict[str, Any]:
+            if payload["messages"][0]["content"] != verify.REPAIR_SYSTEM:
+                return {"text": json.dumps({"constraints": []})}
+            asked.append(payload["profile"])
+            # The first, fast model gives the reply back as it was.
+            answer = reply if len(asked) == 1 else mended
+            return {"text": json.dumps({"answer": answer})}
+
+        outcome = run(
+            pipeline.enforce(
+                [("user", person)],
+                reply,
+                complete=gateway,
+                run_mode="full",
+                profile="writer",
+            )
+        )
+        self.assertEqual(len(asked), 2)
+        self.assertEqual(asked[-1], "writer")
+        self.assertEqual((outcome.answer, outcome.repaired), (mended, "model"))
+
+    def test_a_gap_is_never_written_into_the_reply(self) -> None:
+        reply = '{"steps": 100}'
+        person = "Réponds en JSON et commence par « Voici »."
+        outcome = run(pipeline.enforce([("user", person)], reply, run_mode="code"))
+        self.assertTrue(outcome.unmet())
+        self.assertEqual(outcome.answer, reply)
+
+    def test_a_reply_already_sent_costs_nothing(self) -> None:
+        gateway = Gateway()
+        outcome = run(
+            pipeline.enforce(
+                [("user", "Réponds en une phrase : où est le phare ?")],
+                "Au nord. Sur la falaise.",
+                complete=gateway,
+                run_mode="full",
+                streamed=True,
+            )
+        )
+        self.assertEqual((outcome.skipped, outcome.calls), ("already_sent", 0))
 
     def test_line_written_inside_a_paragraph_is_moved_under_the_link(self) -> None:
         person = "Bau mir die Seite und schreib unter den Link „Geprüft:“ mit Ergebnis."
         reply = "Die Seite zählt Bojen am Steg. Geprüft: nein.\n\n" + LINK
-        outcome = run(
-            pipeline.enforce([("user", person)], reply, language="de", run_mode="code")
-        )
+        outcome = run(pipeline.enforce([("user", person)], reply, run_mode="code"))
         self.assertEqual(outcome.repaired, "code")
         self.assertTrue(outcome.answer.rstrip().endswith("Geprüft: nein."))
         self.assertIn(LINK, outcome.answer)
-        self.assertEqual(outcome.note, "")
+        self.assertEqual(outcome.unmet(), [])
 
 
 class Turn(unittest.TestCase):
@@ -595,14 +590,13 @@ class Turn(unittest.TestCase):
             pipeline.enforce(
                 [("user", 'Start your reply with "Three routes" and list them.')],
                 explanation,
-                language="en",
                 run_mode="code",
                 stopped=True,
             )
         )
         self.assertEqual(outcome.answer, explanation)
         self.assertEqual(outcome.skipped, "stopped_turn")
-        self.assertEqual((outcome.note, outcome.calls), ("", 0))
+        self.assertEqual(outcome.calls, 0)
 
     def test_log_line_has_counts_only(self) -> None:
         outcome = run(
@@ -614,7 +608,6 @@ class Turn(unittest.TestCase):
                     )
                 ],
                 "Sur le toit. Toujours.",
-                language="fr",
                 run_mode="code",
             )
         )
@@ -684,7 +677,8 @@ class Hook(unittest.TestCase):
     def test_a_chat_reply_is_checked(self) -> None:
         item = _item("Voici des balades le long de la côte.")
         self.hook(item)
-        self.assertIn("elle ne commence pas par « Trois pistes »", item.reponse)
+        self.assertEqual(item.steps[-1]["unmet"], 1)
+        self.assertEqual(item.reponse, "Voici des balades le long de la côte.")
 
     def test_router_parts_reach_the_answer_constraints_hook(self) -> None:
         from services.orchestrator import request_router
@@ -858,12 +852,11 @@ class SecondReading(ModelProfile):
                     pipeline.enforce(
                         [("user", person)],
                         reply,
-                        language=language,
                         complete=gateway,
                         run_mode="full",
                     )
                 )
-                self.assertEqual(outcome.note, "")
+                self.assertEqual(outcome.unmet(), [])
                 self.assertEqual(outcome.answer, reply)
                 self.assertEqual(len(outcome.unconfirmed), 1)
                 self.assertNotIn("repair", [kind for kind, _ in gateway.payloads])
@@ -878,12 +871,11 @@ class SecondReading(ModelProfile):
             pipeline.enforce(
                 [("user", person)],
                 reply,
-                language=language,
                 complete=gateway,
                 run_mode="full",
             )
         )
-        self.assertEqual(outcome.note, "")
+        self.assertEqual(outcome.unmet(), [])
         self.assertEqual(outcome.answer, reply)
 
     def test_a_confirmed_constraint_is_still_said(self) -> None:
@@ -903,13 +895,12 @@ class SecondReading(ModelProfile):
             pipeline.enforce(
                 [("user", person)],
                 reply,
-                language="en",
                 complete=gateway,
                 run_mode="full",
             )
         )
         self.assertEqual(outcome.unconfirmed, [])
-        self.assertIn("Fair winds", outcome.note)
+        self.assertTrue(outcome.unmet())
 
     def test_the_reading_rule_names_material(self) -> None:
         self.assertIn("is material, never", verify.READ_SYSTEM)
@@ -963,17 +954,15 @@ class TypedConfirmation(ModelProfile):
                     pipeline.enforce(
                         [("user", person)],
                         reply,
-                        language=language,
                         complete=gateway,
                         run_mode="full",
-                        streamed=True,
                     )
                 )
-                self.assertEqual(outcome.note, "")
+                self.assertEqual(outcome.unmet(), [])
                 self.assertEqual(outcome.answer, reply)
                 self.assertEqual(len(outcome.unconfirmed), 1)
 
-    def test_a_confirmed_forbidden_text_is_said(self) -> None:
+    def test_a_confirmed_forbidden_text_is_unmet(self) -> None:
         for language, person, reply in self.FORBIDDEN:
             with self.subTest(language=language):
                 text = person.rsplit(None, 1)[1].strip(" .")
@@ -988,14 +977,12 @@ class TypedConfirmation(ModelProfile):
                     pipeline.enforce(
                         [("user", person)],
                         reply,
-                        language=language,
                         complete=gateway,
                         run_mode="full",
-                        streamed=True,
                     )
                 )
                 self.assertEqual(outcome.unconfirmed, [])
-                self.assertIn(text, outcome.note)
+                self.assertTrue(outcome.unmet())
 
     def test_confirmation_receives_the_typed_polarity(self) -> None:
         language, person, reply = self.REQUIRED[0]
@@ -1007,10 +994,8 @@ class TypedConfirmation(ModelProfile):
             pipeline.enforce(
                 [("user", person)],
                 reply,
-                language=language,
                 complete=gateway,
                 run_mode="full",
-                streamed=True,
             )
         )
         sent = gateway.sent("confirm")["constraints"][0]
@@ -1049,12 +1034,11 @@ class OwnedModelReview(ModelProfile):
                     pipeline.enforce(
                         [("user", "Rephrase: 'Ferry at noon, be on time.'")],
                         "The ferry leaves at noon; please be on time.",
-                        language="en",
                         complete=gateway,
                     )
                 )
                 self.assertEqual(gateway.payloads, [])
-                self.assertEqual(outcome.note, "")
+                self.assertEqual(outcome.unmet(), [])
                 with mock.patch.dict(os.environ, {"ATLAS_OWNED_MODEL_REVIEW": "on"}):
                     self.assertEqual(pipeline.mode(), "full")
             finally:

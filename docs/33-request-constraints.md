@@ -166,11 +166,16 @@ every constraint, whoever proposed it:
    was found. Code refuses a rewrite that drops or adds a link, drops a code
    block or adds a figure (list numbers aside). The rewrite is kept only if
    it meets strictly more constraints and breaks none that passed.
-8. What code decided is still not met is said in one closing sentence in
-   the person's language, impersonal (right in either register), naming what
-   is missing, for example "This reply does not yet meet the request:
-   sentences: 5, asked: at most 4." A reply already streamed only gets that
-   sentence.
+8. What code decided is still not met is counted in the log and never said in
+   the reply (since 2026-12-17). The closing sentence used until then was added
+   after JSON replies, which made them unreadable for programs, and was read
+   aloud in voice mode. A reply already streamed cannot be mended and is not
+   checked.
+
+The rewrite goes to the fast profile first. A rewrite that code still measures
+as missing everything it had to mend counts as none, and the profile of the
+conversation is asked: before 2026-12-17 the fast profile often gave the reply
+back as it was, and one rewrite was kept out of 502 in a week.
 
 Holding: a reply is held (not streamed) while it is checked only when code
 found a constraint on it (`code`), or when the message has quotation marks
@@ -344,7 +349,7 @@ read as a list count.
 | reply written by code for a stopped turn | invented answer | not checked nor rewritten |
 | repair invents a fact or drops a link | wrong reply | refused by code |
 | constraint of an earlier turn applied to a later reply | wrong repair | answer constraints bind their own turn unless said to last |
-| reply already streamed | no rewrite possible | closing sentence only |
+| reply already streamed | no rewrite possible | not checked |
 | provider slow | added wait | fast profile first, each call bounded, skipped below 4 s left |
 
 ## 9. Next

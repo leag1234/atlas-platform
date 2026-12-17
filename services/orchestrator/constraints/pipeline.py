@@ -1,5 +1,5 @@
-"""One pass per turn: read the constraints, check the reply, repair once, say
-what is still not met. Never a loop.
+"""One pass per turn: read the constraints, check the reply, repair once.
+Never a loop.
 
 Order of work, cheapest first:
 
@@ -15,15 +15,16 @@ Order of work, cheapest first:
 4. with "full", one model rewrite for what is still not met, kept only when
    code accepts it and it meets strictly more constraints and breaks none
    that passed;
-5. what is still not met is said in one closing sentence, in the person's
-   words. A reply already sent (streamed) only gets that sentence. A
-   constraint only a model read is said only when a second reading of the
-   person's message confirms it (a small owned model read the text to rephrase
-   as text the reply had to contain, staging 2026-12-08); unconfirmed, or when
-   that reading fails, it is not claimed.
+5. what is still not met is counted in the log and never said in the reply: a
+   closing sentence broke replies read by programs, was read aloud in voice
+   mode, and told the person what they could see. A constraint only a model read
+   counts only when a second reading of the person's message confirms it (a small
+   owned model read the text to rephrase as text the reply had to contain,
+   staging 2026-12-08). A reply already sent (streamed) cannot be repaired: it is
+   not checked.
 
-Modes (ATLAS_ANSWER_CONSTRAINTS): "off"; "code" (the default: steps 1, 2, 3
-and 5 by code alone, no model call, no cost); "full".
+Modes (ATLAS_ANSWER_CONSTRAINTS): "off"; "code" (the default: steps 1, 2
+and 3 by code alone, no model call, no cost); "full".
 """
 
 from __future__ import annotations
@@ -211,7 +212,6 @@ class Outcome:
     constraints: list[Constraint] = field(default_factory=list)
     results: list[checks.Result] = field(default_factory=list)
     repaired: str = ""
-    note: str = ""
     calls: int = 0
     cost_eur: Decimal = Decimal(0)
     seconds: float = 0.0
@@ -224,7 +224,7 @@ class Outcome:
     # Gateway calls that failed (timeout, provider error, empty output).
     failed_calls: list[str] = field(default_factory=list)
     # Unmet constraints a model read that a second reading did not confirm:
-    # never said in the closing sentence.
+    # never counted as a gap.
     unconfirmed: list[str] = field(default_factory=list)
 
     def unmet(self) -> list[Constraint]:
@@ -263,7 +263,6 @@ class Outcome:
                 "repair_attempted": "+".join(self.attempted),
                 "repair_kept": self.repaired,
                 "repair_dropped": self.dropped,
-                "noted": bool(self.note),
                 "unconfirmed": len(self.unconfirmed),
                 "calls": self.calls,
                 "failed_calls": len(self.failed_calls),
@@ -595,192 +594,6 @@ def _line_after_file(answer: str, text: str) -> str:
     return "\n\n".join(kept)
 
 
-# ---- the gap note -------------------------------------------------------------------
-
-_QUOTES = {
-    "fr": ("« ", " »"),
-    "de": ("„", "“"),
-    "en": ("“", "”"),
-    "es": ("«", "»"),
-    "it": ("«", "»"),
-}
-# Impersonal, so that it reads right in either register (tu or vous, du or
-# Sie, tu or usted): the note never addresses the person.
-_NOTE = {
-    "fr": "Cette réponse ne respecte pas encore la demande : {items}.",
-    "en": "This reply does not yet meet the request: {items}.",
-    "de": "Diese Antwort erfüllt die Anfrage noch nicht: {items}.",
-    "es": "Esta respuesta todavía no cumple la petición: {items}.",
-    "it": "Questa risposta non rispetta ancora la richiesta: {items}.",
-}
-_AND = {"fr": " et ", "en": " and ", "de": " und ", "es": " y ", "it": " e "}
-# What is missing, by kind: {q} the exact text or the person's words, {found}
-# what code measured, {want} what was asked.
-_MISSING: dict[str, dict[str, str]] = {
-    "fr": {
-        "starts_with": "elle ne commence pas par {q}",
-        "ends_with": "elle ne se termine pas par {q}",
-        "contains": "{q} n’y figure pas",
-        "excludes": "{q} y figure encore",
-        "sentences": "phrases : {found}, demandé : {want}",
-        "items": "éléments de liste : {found}, demandé : {want}",
-        "paragraphs": "paragraphes : {found}, demandé : {want}",
-        "part_items": "aucune liste de {want} éléments",
-        "part_each": "liste {k} : {found} éléments, demandé : {want}",
-        "list_style": "la liste n’a pas la forme demandée ({q})",
-        "order": "l’ordre demandé n’est pas suivi ({q})",
-        "after_file": "la ligne {q} n’est pas sous le lien du fichier",
-        "no_intro": "elle commence par une introduction",
-        "only": "elle ajoute du texte autour de ce qui était demandé",
-        "no_new_file": "un fichier a déjà été créé ou modifié",
-        "other": "{q}",
-    },
-    "en": {
-        "starts_with": "it does not begin with {q}",
-        "ends_with": "it does not end with {q}",
-        "contains": "{q} is missing",
-        "excludes": "{q} is still used",
-        "sentences": "sentences: {found}, asked: {want}",
-        "items": "list items: {found}, asked: {want}",
-        "paragraphs": "paragraphs: {found}, asked: {want}",
-        "part_items": "no list of {want} items",
-        "part_each": "list {k}: {found} items, asked: {want}",
-        "list_style": "the list is not in the form asked ({q})",
-        "order": "the order asked is not followed ({q})",
-        "after_file": "the line {q} is not under the file link",
-        "no_intro": "it begins with an introduction",
-        "only": "it adds text around what was asked",
-        "no_new_file": "a file was already created or changed",
-        "other": "{q}",
-    },
-    "de": {
-        "starts_with": "sie beginnt nicht mit {q}",
-        "ends_with": "sie endet nicht mit {q}",
-        "contains": "{q} fehlt",
-        "excludes": "{q} kommt noch vor",
-        "sentences": "Sätze: {found}, verlangt: {want}",
-        "items": "Listenpunkte: {found}, verlangt: {want}",
-        "paragraphs": "Absätze: {found}, verlangt: {want}",
-        "part_items": "keine Liste mit {want} Punkten",
-        "part_each": "Liste {k}: {found} Punkte, verlangt: {want}",
-        "list_style": "die Liste hat nicht die verlangte Form ({q})",
-        "order": "die verlangte Reihenfolge fehlt ({q})",
-        "after_file": "die Zeile {q} steht nicht unter dem Dateilink",
-        "no_intro": "sie beginnt mit einer Einleitung",
-        "only": "sie enthält mehr als das Verlangte",
-        "no_new_file": "eine Datei wurde bereits erstellt oder geändert",
-        "other": "{q}",
-    },
-    "es": {
-        "starts_with": "no empieza por {q}",
-        "ends_with": "no termina con {q}",
-        "contains": "falta {q}",
-        "excludes": "todavía aparece {q}",
-        "sentences": "frases: {found}, se pidió: {want}",
-        "items": "elementos de lista: {found}, se pidió: {want}",
-        "paragraphs": "párrafos: {found}, se pidió: {want}",
-        "part_items": "ninguna lista de {want} elementos",
-        "part_each": "lista {k}: {found} elementos, se pidió: {want}",
-        "list_style": "la lista no tiene la forma pedida ({q})",
-        "order": "no sigue el orden pedido ({q})",
-        "after_file": "la línea {q} no está debajo del enlace del archivo",
-        "no_intro": "empieza con una introducción",
-        "only": "añade texto alrededor de lo pedido",
-        "no_new_file": "ya se creó o modificó un archivo",
-        "other": "{q}",
-    },
-    "it": {
-        "starts_with": "non inizia con {q}",
-        "ends_with": "non finisce con {q}",
-        "contains": "manca {q}",
-        "excludes": "compare ancora {q}",
-        "sentences": "frasi: {found}, richiesto: {want}",
-        "items": "elementi dell’elenco: {found}, richiesto: {want}",
-        "paragraphs": "paragrafi: {found}, richiesto: {want}",
-        "part_items": "nessun elenco di {want} elementi",
-        "part_each": "elenco {k}: {found} elementi, richiesto: {want}",
-        "list_style": "l’elenco non ha la forma richiesta ({q})",
-        "order": "non segue l’ordine richiesto ({q})",
-        "after_file": "la riga {q} non è sotto il link del file",
-        "no_intro": "inizia con un’introduzione",
-        "only": "aggiunge testo attorno a quanto richiesto",
-        "no_new_file": "un file è già stato creato o modificato",
-        "other": "{q}",
-    },
-}
-_WANT = {
-    "fr": {"exact": "{n}", "max": "{n} au plus", "min": "au moins {n}"},
-    "en": {"exact": "{n}", "max": "at most {n}", "min": "at least {n}"},
-    "de": {"exact": "{n}", "max": "höchstens {n}", "min": "mindestens {n}"},
-    "es": {"exact": "{n}", "max": "como máximo {n}", "min": "al menos {n}"},
-    "it": {"exact": "{n}", "max": "al massimo {n}", "min": "almeno {n}"},
-}
-LABEL_CHARACTERS = 90
-_FOUND = re.compile(r"^(?:page \d+: )?(\d+) ")
-_PART_FOUND = re.compile(r"^list (\d+): (\d+) ")
-
-
-def _clip(text: str) -> str:
-    text = " ".join(text.split()).rstrip(" .;,")
-    if len(text) > LABEL_CHARACTERS:
-        text = text[: LABEL_CHARACTERS - 1].rstrip() + "…"
-    return text
-
-
-def missing(
-    language: str, item: Constraint, result: checks.Result | None = None
-) -> str:
-    """What is missing, in the person's language, for one constraint."""
-    language = language if language in _MISSING else "en"
-    table = _MISSING[language]
-    left, right = _QUOTES[language]
-    quoted = (
-        item.text
-        if item.kind
-        in {"starts_with", "ends_with", "contains", "excludes", "after_file"}
-        else item.label()
-    )
-    q = f"{left}{_clip(quoted)}{right}"
-    if item.kind in COUNT_KINDS and item.count is not None:
-        want = _WANT[language][item.relation].format(n=item.count)
-        if item.part:
-            if item.kind != "items":
-                return table["other"].format(q=q)
-            part = _PART_FOUND.match(result.evidence) if result is not None else None
-            if item.part == "each" and part is not None:
-                return table["part_each"].format(
-                    k=part.group(1), found=part.group(2), want=want
-                )
-            return table["part_items"].format(want=want)
-        found = _FOUND.match(result.evidence) if result is not None else None
-        if found is not None:
-            return table[item.kind].format(found=found.group(1), want=want)
-        return table["other"].format(q=q)
-    return table.get(item.kind, table["other"]).format(q=q)
-
-
-def note(
-    language: str,
-    unmet: Sequence[Constraint],
-    results: dict[str, checks.Result] | None = None,
-) -> str:
-    """One closing sentence naming what is missing, for what code decided is
-    not met; empty when nothing is."""
-    if not unmet:
-        return ""
-    language = language if language in _NOTE else "en"
-    results = results or {}
-    labels = list(
-        dict.fromkeys(missing(language, item, results.get(item.id)) for item in unmet)
-    )[:4]
-    text = (
-        ", ".join(labels[:-1])
-        + (_AND[language] if len(labels) > 1 else "")
-        + labels[-1]
-    )
-    return _NOTE[language].format(items=text)
-
-
 # ---- what a repair may not do ---------------------------------------------------------
 
 _LINK_TARGET = re.compile(r"\]\(([^)\s]+)\)")
@@ -882,7 +695,6 @@ async def enforce(
     messages: Sequence[tuple[str, str]],
     answer: str,
     *,
-    language: str,
     produced: bool | None = None,
     made: str = "",
     streamed: bool = False,
@@ -908,8 +720,8 @@ async def enforce(
     person = [text for role, text in messages if role == "user"]
     if current == "off" or not person or not answer.strip():
         return outcome
-    if stopped:
-        outcome.skipped = "stopped_turn"
+    if stopped or streamed:
+        outcome.skipped = "stopped_turn" if stopped else "already_sent"
         return outcome
     turn = len(person)
     latest = person[-1]
@@ -980,7 +792,7 @@ async def enforce(
     failed = [item for item in items if results[item.id].passed is False]
     doubtful = [item for item in failed if item.source == "model"]
     if doubtful:
-        # Before any repair or closing sentence: a second reading of the
+        # Before any repair: a second reading of the
         # person's message confirms what only a model read (step 5).
         kept = (
             await calls.json(
@@ -996,7 +808,7 @@ async def enforce(
             item.id for item in doubtful if item.id not in (kept or set())
         ]
         failed = [item for item in failed if item.id not in outcome.unconfirmed]
-    if failed and not streamed:
+    if failed:
         outcome.attempted.append("code")
         repaired = code_repair(answer, failed)
         if repaired.strip() and repaired != answer:
@@ -1058,6 +870,18 @@ async def enforce(
                 for item in items
                 if item.count is not None or item.quote
             ]
+
+            def gained(reply: str) -> str | None:
+                # A rewrite that code still measures as missing everything it was asked
+                # to mend is no rewrite: the next model is asked (502 rewrites of the
+                # fast model in a week, one kept, staging and production 2026-12-17).
+                text = verify.parse_repair(reply, answer, numbers)
+                if text is None:
+                    return None
+                measured = check_all(items, text, facts)
+                met = [measured[item.id].passed is not False for item in rewritable]
+                return text if any(met) else None
+
             rewritten = await calls.json(
                 verify.repair_messages(
                     answer,
@@ -1067,7 +891,7 @@ async def enforce(
                 ),
                 verify.REPAIR_TOKENS,
                 min(REPAIR_SECONDS, left()),
-                lambda reply: verify.parse_repair(reply, answer, numbers),
+                gained,
             )
             if not rewritten:
                 outcome.dropped.append("model:no_valid_rewrite")
@@ -1091,7 +915,6 @@ async def enforce(
         results = await judged(answer)
     outcome.answer = answer
     outcome.results = [results[item.id] for item in items]
-    outcome.note = note(language, outcome.unmet(), results)
     outcome.calls, outcome.cost_eur = calls.count, calls.cost
     outcome.failed_calls = calls.failed
     outcome.seconds = time.monotonic() - started
