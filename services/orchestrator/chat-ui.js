@@ -1983,6 +1983,21 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     schedule();
   };
 
+  // Where the text `count` characters before the cursor starts. Counted in the text itself:
+  // moving the cursor back one by one loses a step where a line wraps (Firefox) and takes a
+  // composed character for one.
+  const textBefore = (editor, cursor, count) => {
+    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT), nodes = [];
+    while (walker.nextNode() && cursor.comparePoint(walker.currentNode, 0) <= 0) nodes.push(walker.currentNode);
+    let place = [cursor.startContainer, cursor.startOffset], left = count;
+    while (nodes.length) {
+      const node = nodes.pop(), end = node === cursor.startContainer ? cursor.startOffset : node.length;
+      place = [node, Math.max(0, end - left)]; left -= end;
+      if (left <= 0) break;
+    }
+    return place;
+  };
+
   // --- each write into the composer, through its own editing path ---
   // replace: the characters just before the dictation cursor that this text replaces (the
   // live text shown so far). An empty text removes them.
@@ -2006,7 +2021,7 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
       const target = kept ? cursor.range : document.createRange();
       if (!kept) { target.selectNodeContents(editor); target.collapse(false); }
       selection.removeAllRanges(); selection.addRange(target);
-      if (replace) { selection.collapseToEnd(); for (let i = 0; i < replace; i += 1) selection.modify("extend", "backward", "character"); }
+      if (replace) { selection.collapseToEnd(); const [node, offset] = textBefore(editor, selection.getRangeAt(0), replace); selection.setBaseAndExtent(node, offset, selection.focusNode, selection.focusOffset); }
       const range = selection.getRangeAt(0).cloneRange(); range.collapse(true); range.setStart(editor, 0);
       before = range.toString();
     }
