@@ -1206,6 +1206,7 @@ async def route(request: ChatRequest) -> Decision | None:
         and source in ("model", "local")
         and rule == "none"
         and not change_confirmed
+        and not _agreed_change(settled)
         and bool(history)
         and second_reading_enabled()
     ):
@@ -1324,6 +1325,22 @@ def _previous_assistant_text(history: Sequence[Mapping[str, object]]) -> str:
         and content.strip()
     ]
     return replies[-1] if replies else ""
+
+
+def _agreed_change(routed: Decision) -> bool:
+    """The router said it twice: a follow-up, and one that changes what was delivered.
+
+    The second reading sees the last message and the previous reply only. It
+    turned "shorter please" or "sort by amount" after a delivered file into chat
+    answers ("open it in Word and add the table yourself"): 21 of 75 such
+    requests, for no wrong action avoided in 99 (2026-12-17). A field the router
+    did not write is not an agreement.
+    """
+    return (
+        routed.follow_up
+        and routed.changes_delivered
+        and "changes_delivered" in routed.model_fields_set
+    )
 
 
 async def _second_reading(
