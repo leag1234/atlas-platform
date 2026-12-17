@@ -80,6 +80,15 @@ class LiveText(unittest.TestCase):
         page.evaluate("document.querySelector('.atlas-dictation-button').click()")
         page.wait_for_function("Boolean(window.speech?.onmessage)")
         page.wait_for_timeout(200)
+        # The editor draws its content again without the piece just written (seen on the real
+        # page in Firefox): what the person typed must stay whole.
+        page.evaluate("speech.say({type: 'partial', text: 'Al'})")
+        page.wait_for_function(
+            "document.getElementById('chat-input').textContent.endsWith('Al')"
+        )
+        page.evaluate(
+            "document.getElementById('chat-input').innerHTML = '<p>Note :</p>'"
+        )
         for count in range(1, len(WORDS) + 1):
             text = " ".join(WORDS[:count])
             page.evaluate("text => speech.say({type: 'partial', text})", text)
