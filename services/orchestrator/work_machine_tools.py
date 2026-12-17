@@ -17,6 +17,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+from collections.abc import Sequence
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -1064,7 +1065,22 @@ RELAY_RULES = """
 - Commands that delete, push, publish, use sudo, run inline code, act on another host or write outside that folder wait for the user's yes: when remote_run returns approval_question, show it as returned and end your turn. Never ask the user to run such a command themselves instead."""
 
 
-def instructions(unattended_turn: bool) -> str:
+def at_hand(connected: Sequence[str]) -> str:
+    """Said when the person's computer is connected: the turn starts there."""
+    if not connected:
+        return ""
+    names = ", ".join(connected)
+    return (
+        f"\n- Connected now: {names}. This is the user's own computer: what they call "
+        "my files, my folder, my project or my server is there, or reached from there "
+        "over SSH. Start with remote_run on it at once, without asking which computer, "
+        "without machine_list or machine_connect, and without showing any command to "
+        "connect it. When they name a folder or a project without its place, look for "
+        "it there first."
+    )
+
+
+def instructions(unattended_turn: bool, connected: Sequence[str] = ()) -> str:
     text = INSTRUCTIONS + (CHAT_MODE if unattended_turn else PROJECT_MODE)
     if not relay_enabled():
         return text
@@ -1082,7 +1098,7 @@ def instructions(unattended_turn: bool) -> str:
             )
         )
     ]
-    return "\n".join(lines) + RELAY_RULES
+    return "\n".join(lines) + RELAY_RULES + at_hand(connected)
 
 
 # Approvals asked in the conversation (a connected computer, behind the chat).
@@ -1091,21 +1107,28 @@ def instructions(unattended_turn: bool) -> str:
 # approves it, through the same decision endpoint as a click.
 APPROVAL_LEAD = {
     "en": "Atlas asks your permission to run this command on",
-    "fr": "Atlas vous demande l'autorisation de lancer cette commande sur",
+    "fr": "Atlas demande l'autorisation de lancer cette commande sur",
     "de": "Atlas bittet um Ihre Erlaubnis, diesen Befehl auszuführen auf",
     "es": "Atlas te pide permiso para ejecutar este comando en",
     "it": "Atlas chiede il permesso di eseguire questo comando su",
 }
 APPROVAL_REPLY = {
     "en": "Reply yes to allow it, or no.",
-    "fr": "Répondez oui pour l'autoriser, ou non.",
+    "fr": "Répondre oui pour l'autoriser, ou non.",
     "de": "Antworten Sie ja, um es zu erlauben, oder nein.",
     "es": "Responde sí para permitirlo, o no.",
     "it": "Rispondi sì per consentirlo, oppure no.",
 }
 _APPROVAL = re.compile(
     "(?:"
-    + "|".join(re.escape(lead) for lead in APPROVAL_LEAD.values())
+    + "|".join(
+        re.escape(lead)
+        # The last one: the wording of questions asked before 2026-12-17.
+        for lead in (
+            *APPROVAL_LEAD.values(),
+            "Atlas vous demande l'autorisation de lancer cette commande sur",
+        )
+    )
     + r") \*\*(?P<machine>[^*\n]{1,120})\*\*(?: \(`(?P<cwd>[^`\n]{1,1000})`\))?:\n\n```bash\n(?P<command>[^\n]{1,15000})\n```"
 )
 

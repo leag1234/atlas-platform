@@ -1474,7 +1474,14 @@ async def process_work(
                 if tools.selection.remote_enabled:
                     from services.orchestrator.work_machine_tools import instructions
 
-                    tools.instructions = instructions(tools.approvals_unattended)
+                    tools.instructions = instructions(
+                        tools.approvals_unattended,
+                        [
+                            str(item["name"])
+                            for item in targets.get("items", [])
+                            if item.get("connected")
+                        ],
+                    )
             repository = None
             if execution.session.get("repository_id"):
                 status, repositories = await broker.public("GET", "repositories")

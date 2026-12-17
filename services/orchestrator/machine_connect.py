@@ -149,6 +149,61 @@ async def _as_member(
     )
 
 
+_computers: dict[str, tuple[float, tuple[str, ...]]] = {}
+COMPUTERS_S = 20.0
+
+
+async def connected_computers(subject: str) -> tuple[str, ...]:
+    """The member's computers connected now, by name; none when it cannot be told.
+
+    Asked before a plain chat turn is routed, so it is bounded and kept a few
+    seconds: an answer never waits for it.
+    """
+    if not subject or not enabled():
+        return ()
+    now = time.monotonic()
+    known = _computers.get(subject)
+    if known and now - known[0] < COMPUTERS_S:
+        return known[1]
+    import asyncio
+
+    import aiohttp
+
+    from services.orchestrator.code_api import ExecutionBroker
+    from services.orchestrator.project_ui import broker_identity
+    from services.retrieval.project_identity import ProjectError
+
+    try:
+        async with asyncio.timeout(1.5):
+            async with aiohttp.ClientSession(trust_env=False) as client:
+                found = await broker_identity(client, subject, None, None)
+            org = str(UUID(str(found["memberships"][0]["org_id"])))
+            status, listed = await ExecutionBroker(subject, org, "").member(
+                "GET", "machines", timeout=2
+            )
+    except (
+        ProjectError,
+        aiohttp.ClientError,
+        TimeoutError,
+        ValueError,
+        KeyError,
+        TypeError,
+        IndexError,
+    ):
+        return ()
+    if status != 200:
+        return ()
+    names = tuple(
+        str(item["name"])
+        for item in listed.get("items", [])
+        if item.get("transport") == "relay" and item.get("connected")
+    )
+    if len(_computers) > 2000:
+        _computers.clear()
+    _computers[subject] = (now, names)
+    return names
+
+
 def _refused(error: str, status: int = 400) -> JSONResponse:
     return JSONResponse(
         dict(error=error), status_code=status, headers={"Cache-Control": "no-store"}
