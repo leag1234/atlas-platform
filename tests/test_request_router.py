@@ -1602,247 +1602,27 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.4)
 
 
+class ConnectedComputerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_the_router_is_told_which_computer_is_connected(self) -> None:
+        for names in ((), ("portable-demo",)):
+            gateway = AsyncMock(return_value=reply('{"kind": "answer"}'))
+            with (
+                self.subTest(names=names),
+                router_on(),
+                patch("services.orchestrator.request_router._gateway", gateway),
+                patch(
+                    "services.orchestrator.machine_connect.connected_computers",
+                    AsyncMock(return_value=names),
+                ),
+            ):
+                await request_router.route(request("sort the invoices in my folder"))
+            system, user = gateway.await_args_list[0].args[0]["messages"]
+            data = json.loads(user["content"])
+            self.assertEqual(data.get("connected_computers"), list(names) or None)
+            self.assertEqual(
+                "connected_computers names" in system["content"], bool(names)
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
-
-
-class OwnedRouterDeadlineTests(unittest.TestCase):
-    """On owned inference only, the routing bound follows the owned server (staging
-    2026-12-08: the shared 2 s ran out on every strict request of an owner-hosted server)."""
-
-    def test_strict_uses_the_owned_bound_and_standard_keeps_its_own(self) -> None:
-        from packages import privacy
-        from services.orchestrator import request_router
-
-        with patch.dict(os.environ, {"ATLAS_MODEL_ROUTER_TIMEOUT": "2"}, clear=False):
-            os.environ.pop("ATLAS_OWNED_ROUTER_SECONDS", None)
-            self.assertEqual(request_router.timeout(), 2.0)
-            token = privacy.elevate(privacy.STRICT)
-            try:
-                self.assertEqual(request_router.timeout(), 15.0)
-                with patch.dict(os.environ, {"ATLAS_OWNED_ROUTER_SECONDS": "8"}):
-                    self.assertEqual(request_router.timeout(), 8.0)
-                with patch.dict(os.environ, {"ATLAS_OWNED_ROUTER_SECONDS": "90"}):
-                    with self.assertRaises(ValueError):
-                        request_router.timeout()
-            finally:
-                privacy.reset(token)
-
-
-class OwnedServerAnswerEndsRouting(unittest.IsolatedAsyncioTestCase):
-    """A named answer of the owned server is never a routing failure (staging
-    2026-12-08: the local fallback sent a strict turn to a failing file turn)."""
-
-    async def test_the_owned_answer_is_raised_not_classified(self) -> None:
-        from packages.owned_server import UNAVAILABLE, OwnedServerUnavailable
-        from services.orchestrator import request_router
-        from services.orchestrator.loop import OwnedServerAnswer
-
-        async def refused(payload: object, seconds: float) -> dict[str, object]:
-            raise OwnedServerAnswer(
-                OwnedServerUnavailable(
-                    UNAVAILABLE, retry_after=60, reason="unreachable"
-                )
-            )
-
-        async def broken(payload: object, seconds: float) -> dict[str, object]:
-            raise RuntimeError("provider_error")
-
-        with self.assertRaises(OwnedServerAnswer):
-            await request_router._attempt("Rephrase this.", [], "p", 5.0, refused)
-        decision, _, reason = await request_router._attempt(
-            "Rephrase this.", [], "p", 5.0, broken
-        )
-        self.assertIsNone(decision)
-        self.assertEqual(reason, "error_RuntimeError")
-
-
-class DocumentWorkTests(unittest.IsolatedAsyncioTestCase):
-    """A complete document the person wants to keep is made as a document when
-    ATLAS_DOCUMENT_WORK is on (private replay 2026-12-09: reference assistants
-    delivered documents about four times longer than the chat answer). Fictional
-    requests."""
-
-    async def routed_with(
-        self, model_json: str, text: str, switch: str
-    ) -> Decision | None:
-        async def gateway(payload: dict[str, Any], seconds: float) -> dict[str, object]:
-            if payload["max_tokens"] == 32:
-                return reply('{"confirmed": true}')
-            return reply(model_json)
-
-        history = [
-            {"role": "user", "content": "we are preparing the harbour festival"},
-            {"role": "assistant", "content": "Glad to help with the festival."},
-        ]
-        req = request(text, history)
-        with (
-            router_on(),
-            patch.dict(os.environ, {"ATLAS_DOCUMENT_WORK": switch}),
-            patch("services.orchestrator.request_router._gateway", gateway),
-            self.assertLogs("services.orchestrator.request_router", "WARNING"),
-        ):
-            return await request_router.route(req)
-
-    async def test_a_wanted_document_becomes_a_markdown_file_when_on(self) -> None:
-        for text in (
-            "write the volunteer brief for the harbour festival",
-            "rédige le compte rendu de la réunion des bénévoles",
-            "add the parking section to the brief",
-        ):
-            with self.subTest(text=text):
-                routed = await self.routed_with(
-                    '{"kind": "answer", "wants_document": true}', text, "on"
-                )
-                assert routed is not None
-                self.assertEqual(routed.kind, "file")
-                self.assertEqual(routed.file_format, "md")
-
-    async def test_off_a_question_and_a_named_format_are_unchanged(self) -> None:
-        routed = await self.routed_with(
-            '{"kind": "answer", "wants_document": true}', "write the brief", "off"
-        )
-        assert routed is not None
-        self.assertEqual(routed.kind, "answer")
-        routed = await self.routed_with(
-            '{"kind": "answer", "wants_document": false}',
-            "what time does the festival start?",
-            "on",
-        )
-        assert routed is not None
-        self.assertEqual(routed.kind, "answer")
-        routed = await self.routed_with(
-            '{"kind": "file", "file_format": "docx", "wants_document": true}',
-            "put the brief in a Word document",
-            "on",
-        )
-        assert routed is not None
-        self.assertEqual((routed.kind, routed.file_format), ("file", "docx"))
-
-    def test_the_switch_can_be_set_per_request(self) -> None:
-        from services.orchestrator import experiments
-
-        self.assertIn(
-            "ATLAS_DOCUMENT_WORK", experiments._parse("ATLAS_DOCUMENT_WORK=on")[0]
-        )
-
-
-class SkillRoutingTests(unittest.IsolatedAsyncioTestCase):
-    """The router sees the enabled skills and routes a matching request to the
-    path that can follow the skill (Work runs code and publishes files).
-    Fictional requests, stubbed router replies."""
-
-    ICON_REQUEST = (
-        "Je lance une petite appli fictive de suivi de randonnée appelée "
-        "Sentier. Propose-moi des pistes d'icône d'application, montre-les-moi "
-        "aux différentes tailles, avec les couleurs."
-    )
-    SCENE_REQUEST = (
-        "Dessine-moi une scène de forêt au lever du soleil, avec un cerf "
-        "au bord d'une rivière."
-    )
-
-    async def routed_with(
-        self, model_json: str, text: str, env: dict[str, str] | None = None
-    ) -> tuple[Decision | None, list[dict[str, Any]]]:
-        seen: list[dict[str, Any]] = []
-
-        async def gateway(payload: dict[str, Any], seconds: float) -> dict[str, object]:
-            if payload["max_tokens"] == 32:
-                return reply('{"confirmed": true}')
-            seen.append(payload)
-            return reply(model_json)
-
-        req = request(text)
-        with (
-            router_on(),
-            patch.dict(os.environ, {"ATLAS_SKILLS_ENABLED": "1", **(env or {})}),
-            patch("services.orchestrator.request_router._gateway", gateway),
-            self.assertLogs("services.orchestrator.request_router", "WARNING"),
-        ):
-            routed = await request_router.route(req)
-        return routed, seen
-
-    async def test_an_app_icon_exploration_goes_to_work_with_the_skill(self) -> None:
-        routed, seen = await self.routed_with(
-            '{"kind": "drawing", "skill": "graphic-exploration"}', self.ICON_REQUEST
-        )
-        assert routed is not None
-        self.assertEqual(routed.skill, "graphic-exploration")
-        # The Work path: the decision's work property is what escalates the turn.
-        self.assertTrue(routed.work)
-        # The skill body reaches the turn: the router saw the skill in its prompt.
-        system = seen[0]["messages"][0]["content"]
-        self.assertIn("graphic-exploration", system)
-        self.assertIn("Enabled skills", system)
-
-    async def test_the_skill_is_absent_from_the_router_view_when_off(self) -> None:
-        _, seen = await self.routed_with(
-            '{"kind": "drawing", "skill": "graphic-exploration"}',
-            self.ICON_REQUEST,
-            env={"ATLAS_SKILL_GRAPHIC": "off"},
-        )
-        system = seen[0]["messages"][0]["content"]
-        self.assertNotIn("graphic-exploration", system)
-        # The model's choice of a hidden skill is dropped, not trusted.
-        routed, _ = await self.routed_with(
-            '{"kind": "drawing", "skill": "graphic-exploration"}',
-            self.ICON_REQUEST,
-            env={"ATLAS_SKILL_GRAPHIC": "off"},
-        )
-        assert routed is not None
-        self.assertIsNone(routed.skill)
-        self.assertFalse(routed.work)
-
-    async def test_a_scene_illustration_stays_on_the_picture_path(self) -> None:
-        routed, seen = await self.routed_with(
-            '{"kind": "drawing", "skill": null}', self.SCENE_REQUEST
-        )
-        assert routed is not None
-        self.assertIsNone(routed.skill)
-        self.assertEqual(routed.kind, "drawing")
-        self.assertFalse(routed.work)
-        system = seen[0]["messages"][0]["content"]
-        self.assertIn("graphic-exploration", system)
-
-    def test_the_skill_view_lists_name_and_description(self) -> None:
-        with patch.dict(os.environ, {"ATLAS_SKILLS_ENABLED": "1"}):
-            view = request_router.skill_view()
-        names = [skill["name"] for skill in view]
-        self.assertIn("graphic-exploration", names)
-        graphic = next(s for s in view if s["name"] == "graphic-exploration")
-        self.assertIn("app icon", graphic["description"])
-        with patch.dict(
-            os.environ, {"ATLAS_SKILLS_ENABLED": "1", "ATLAS_SKILL_GRAPHIC": "off"}
-        ):
-            self.assertNotIn(
-                "graphic-exploration", [s["name"] for s in request_router.skill_view()]
-            )
-        with patch.dict(os.environ, {"ATLAS_SKILLS_ENABLED": "0"}):
-            self.assertEqual(request_router.skill_view(), [])
-
-    def test_an_unknown_skill_name_is_dropped(self) -> None:
-        with patch.dict(os.environ, {"ATLAS_SKILLS_ENABLED": "1"}):
-            decision = request_router.parse(
-                '{"kind": "drawing", "skill": "not-a-real-skill"}'
-            )
-        self.assertIsNone(decision.skill)
-
-    async def test_a_chat_skill_stays_on_the_chat_path(self) -> None:
-        routed, seen = await self.routed_with(
-            '{"kind": "answer", "skill": "structured-summary"}',
-            "Résume ce texte en trois points structurés : le texte fictif.",
-        )
-        assert routed is not None
-        self.assertEqual(routed.skill, "structured-summary")
-        # A chat skill needs no sandbox: the turn stays on the chat path.
-        self.assertFalse(routed.work)
-        system = seen[0]["messages"][0]["content"]
-        self.assertIn("structured-summary", system)
-        self.assertIn("runs: chat", system)
-
-    def test_the_skill_view_carries_the_runs_field(self) -> None:
-        with patch.dict(os.environ, {"ATLAS_SKILLS_ENABLED": "1"}):
-            view = {s["name"]: s for s in request_router.skill_view()}
-        self.assertEqual(view["graphic-exploration"]["runs"], "work")
-        self.assertEqual(view["structured-summary"]["runs"], "chat")

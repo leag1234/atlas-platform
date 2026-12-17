@@ -36,6 +36,7 @@ import re
 import time
 import unicodedata
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -497,6 +498,28 @@ def _skills_section(skills: Sequence[Mapping[str, str]]) -> str:
     )
 
 
+# The person's computers connected now, for the calls of this turn (route sets it).
+CONNECTED: ContextVar[tuple[str, ...]] = ContextVar("connected", default=())
+
+
+def _computer_section(names: Sequence[str]) -> str:
+    """What the last message may mean when the person's computer is at hand.
+
+    The person does not name it: for them this assistant is on their computer.
+    """
+    if not names:
+        return ""
+    return (
+        "\nconnected_computers names the user's own computers connected to this "
+        "assistant now. A request to look at, find, change, sort or run something "
+        "that is theirs and already exists on their computer (their files, folders, "
+        "programs, projects, settings, disk) or on a server they reach from it is "
+        '"remote", even when the message names no computer. It is not "remote" when '
+        "it is about material given in this conversation, or asks for something new "
+        "to answer, write, draw or build without saying it goes on their computer.\n"
+    )
+
+
 def messages(
     text: str,
     history: Sequence[Mapping[str, object]],
@@ -531,7 +554,13 @@ def messages(
     ):
         data["delivered_before"] = "an interactive app or drawing in the side panel"
     data["last_message"] = _clip(text, _MESSAGE_CHARACTERS)
-    system = SYSTEM + _skills_section(skills if skills is not None else skill_view())
+    if computers := CONNECTED.get():
+        data["connected_computers"] = list(computers)
+    system = (
+        SYSTEM
+        + _skills_section(skills if skills is not None else skill_view())
+        + _computer_section(computers)
+    )
     return [
         {"role": "system", "content": system},
         {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
@@ -1111,6 +1140,15 @@ def _settle(text: str, routed: Decision | None) -> tuple[Decision | None, str]:
     return routed, ""
 
 
+def _subject(request: ChatRequest) -> str:
+    """The member, as Work names him (chat_work.escalate_to_work)."""
+    return str(
+        getattr(request, "_project_subject", None)
+        or getattr(request, "artifact_owner", "")
+        or ""
+    ).strip()
+
+
 async def route(request: ChatRequest) -> Decision | None:
     """Decide this plain chat turn once and store it on the request.
 
@@ -1127,7 +1165,9 @@ async def route(request: ChatRequest) -> Decision | None:
         for message in request.conversation_messages[:-1]
     ]
     from services.orchestrator import router_local
+    from services.orchestrator.machine_connect import connected_computers
 
+    CONNECTED.set(await connected_computers(_subject(request)))
     # Trained while the calls run (about half a second, once per process).
     router_local.warm()
     routed, milliseconds, cost, reason, attempts = await _classify(

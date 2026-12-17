@@ -591,6 +591,20 @@ class UnreachableMachineTests(unittest.TestCase):
             self.assertIn("own workspace", text)
             self.assertIn("Never guess a name for remote_run", text)
 
+    def test_a_connected_computer_is_named_to_the_turn(self) -> None:
+        relay = {"ATLAS_RELAY_PUBLIC_URL": "wss://atlas.example.org/relay/"}
+        with patch.dict(os.environ, relay):
+            self.assertNotIn("Connected now", machines.instructions(True))
+            text = machines.instructions(True, ["portable-demo"])
+        self.assertIn("Connected now: portable-demo.", text)
+
+    def test_an_approval_asked_with_the_former_wording_is_still_read(self) -> None:
+        now = machines.approval_block("portable-demo", "rm a.txt", ".", "fr")
+        before = now.replace("Atlas demande", "Atlas vous demande")
+        self.assertNotEqual(now, before)
+        self.assertEqual(machines.approval_shown(now), machines.approval_shown(before))
+        self.assertIsNotNone(machines.approval_shown(now))
+
     def test_with_a_relay_a_named_machine_is_tried_from_the_connected_computer(
         self,
     ) -> None:
