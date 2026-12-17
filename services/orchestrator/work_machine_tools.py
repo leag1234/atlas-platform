@@ -1138,10 +1138,16 @@ _APPROVAL = re.compile(
 )
 
 
-def approval_block(machine: str, command: str, cwd: str, lang: str) -> str:
+def approval_block(
+    machine: str, command: str, cwd: str, lang: str, purpose: str = ""
+) -> str:
     where = f" (`{cwd}`)" if cwd not in {"", "."} else ""
+    # One line, before the question: a person who does not read commands knows
+    # what the yes is for.
+    said = " ".join(purpose.split())[:400]
     return (
-        f"{APPROVAL_LEAD.get(lang, APPROVAL_LEAD['en'])} **{machine}**{where}:\n\n"
+        (said + "\n\n" if said else "")
+        + f"{APPROVAL_LEAD.get(lang, APPROVAL_LEAD['en'])} **{machine}**{where}:\n\n"
         f"```bash\n{command}\n```\n\n{APPROVAL_REPLY.get(lang, APPROVAL_REPLY['en'])}"
     )
 
