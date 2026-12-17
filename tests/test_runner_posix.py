@@ -82,6 +82,16 @@ class PosixRunnerTests(unittest.TestCase):
             ):
                 self.assertIsNone(remote_process.process_identity(123))
 
+    def test_macos_identity_needs_no_privileged_program(self) -> None:
+        # The sandbox of the desktop application refuses `ps`.
+        with (
+            patch.object(sys, "platform", "darwin"),
+            patch.object(remote_process, "darwin_started", return_value="7.000001"),
+            patch.object(subprocess, "run", side_effect=PermissionError) as run,
+        ):
+            self.assertEqual(remote_process.process_identity(123), "7.000001")
+        run.assert_not_called()
+
     def test_cancel_never_signals_missing_or_reused_pid(self) -> None:
         with tempfile.TemporaryDirectory(dir="BRAIN") as directory:
             root = Path(directory) / "workspace"
