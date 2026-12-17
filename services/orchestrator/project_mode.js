@@ -1521,11 +1521,11 @@
     const folder = node('select'); folder.name = 'folder_id'; folder.required = true;
     for (const [key, control] of [['Connector', connector], ['Folder', folder]]) form.append(field(key, control));
     const issue = node('button', t('Approve import')); issue.type = 'submit'; form.append(issue);
-    const cancel = node('button', t('Cancel')); cancel.type = 'button'; cancel.addEventListener('click', () => dialog.close()); form.append(cancel);
-    const approvalCard = node('section');
+    const cancel = node('button', t('cancel')); cancel.type = 'button'; cancel.addEventListener('click', () => dialog.close()); form.append(cancel);
+    const approvalCard = node('section'); let connectors = [];
     panel.append(form, status, approvalCard);
     async function reload() {
-      const [repositories, connectors] = await Promise.all([list(base() + '/repositories'), list(base() + '/repositories/connectors')]); checkScope(current);
+      let repositories; [repositories, connectors] = await Promise.all([list(base() + '/repositories'), list(base() + '/repositories/connectors')]); checkScope(current);
       connector.replaceChildren();
       for (const item of connectors) connector.append(new Option(item.repository, item.id));
       folder.replaceChildren();
@@ -1541,17 +1541,17 @@
       event.preventDefault(); issue.disabled = true; status.textContent = t('loading');
       try {
         const data = Object.fromEntries(new FormData(form));
+        const selected = connectors.find(item => item.id === data.connector_id); data.remote_ref = selected?.remote_ref;
         const approval = await api(base() + '/repositories/import-approvals', 'POST', data); checkScope(current);
-        const selected = connectors.find(item => item.id === data.connector_id);
         const card = node('article'); card.dataset.importApproval = approval.id;
-        card.append(node('h3', t('Import approval')), node('p', `${t('repository')}: ${selected?.repository || data.connector_id}`), node('p', `${t('Branch')}: ${approval.branch || t('unknown')}`), node('p', `${t('Files')}: ${approval.paths.length}`));
-        const approve = node('button', t('Approve')); approve.type = 'button';
+        card.append(node('h3', t('Import approval')), node('p', `${t('repository')}: ${selected?.repository || data.connector_id}`), node('p', `${t('Branch')}: ${approval.branch || t('unknown')}`), node('p', `${t('files')}: ${approval.paths.length}`));
+        const approve = node('button', t('accept')); approve.type = 'button';
         approve.addEventListener('click', guarded(async () => {
           approve.disabled = cancel.disabled = true;
           try { await api(base() + '/repositories', 'POST', {...data, approval_id: approval.id}); status.textContent = t('Saved'); dialog.close(); [files, folders] = await Promise.all([list(base() + '/files'), list(base() + '/folders')]); await panels(); }
           catch (error) { approve.disabled = cancel.disabled = false; throw error; }
         }));
-        card.append(approve, cancel); approvalCard.replaceChildren(card);
+        card.append(approve, cancel); approvalCard.replaceChildren(card); status.textContent = '';
       } catch (error) {
         const key = error.status === 403 ? 'connectorNotAllowed' : error.status === 409 ? 'revisionConflict' : error.status >= 502 ? 'forgeUnavailable' : 'failure';
         status.textContent = t(key); throw error;
