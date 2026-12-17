@@ -352,8 +352,7 @@ class ProjectComposerTests(unittest.TestCase):
         self.page.locator("[data-send]:not([disabled])").wait_for()
         text = self.page.locator("[data-turn=cancelled-turn]").inner_text()
         self.assertIn("Work cancelled by request", text)
-        self.assertIn("Cost EUR: 0.02", text)
-        self.assertIn("Unknown usage reservation EUR: 0.3", text)
+        self.assertIn("Cost EUR: 0.02 – 0.32", text)
 
     def test_failed_work_reason_survives_reload(self) -> None:
         self.turns = [
@@ -731,7 +730,9 @@ class ProjectComposerTests(unittest.TestCase):
             )
             self.page.reload()
             self.page.locator("[data-send]:not([disabled])").wait_for()
-            self.assertEqual(self.page.locator("[data-send]").inner_text(), label)
+            self.assertEqual(
+                self.page.locator("[data-send]").get_attribute("aria-label"), label
+            )
 
     def test_decoded_response_from_old_scope_cannot_restore_content(self) -> None:
         self.mount()
@@ -807,5 +808,5 @@ class ProjectComposerTests(unittest.TestCase):
         ]
         self.mount()
         text = self.page.locator(".atlas-project-transcript").inner_text()
-        self.assertIn("Unknown usage reservation EUR: 0.3", text)
-        self.assertIn("Active reservation EUR: 0.1", text)
+        self.assertIn("Cost EUR: 0.00 – 0.30", text)
+        self.assertNotIn("reservation", text)

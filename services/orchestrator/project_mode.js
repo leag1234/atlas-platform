@@ -559,9 +559,11 @@
       for (const item of panelData?.deliverables || []) if (item.turn_id === turn.request_id || item.request_id === turn.request_id || turn.content_refs.some(ref => ref.text?.includes(item.download_route))) article.append(fileCard(item));
       if (turn.usage) {
         // Amounts are rounded in the user's locale (a raw float showed 0.018945800000000002).
-        // The amounts the service sets aside are its own accounts: not shown.
+        // A call the provider never measured was set aside at its highest price: the cost is then
+        // a range, never the measured part alone.
         const amount = new Intl.NumberFormat(window.atlasProjectLocale.language(), {minimumFractionDigits:2, maximumFractionDigits:3, useGrouping:false});
-        if (Number(turn.usage.cost_eur)) article.append(detail('cost', amount.format(Number(turn.usage.cost_eur))));
+        const least = Number(turn.usage.cost_eur) || 0, most = least + (Number(turn.usage.unknown_eur) || 0);
+        if (most) article.append(detail('cost', most > least ? amount.format(least) + ' – ' + amount.format(most) : amount.format(least)));
       }
       const lastContext = turn.usage?.context;
       if (lastContext?.layers) {
