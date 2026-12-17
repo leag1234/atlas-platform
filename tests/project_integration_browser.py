@@ -603,16 +603,20 @@ class ProjectIntegrationTests(unittest.TestCase):
         modal.get_by_role("button", name="Approuver l’importation").click()
         card = modal.locator("[data-import-approval]")
         expect(card).to_contain_text("Approbation d’importation")
-        expect(card).to_contain_text("Branche : main")
-        expect(card).to_contain_text("Fichiers : 2")
-        card.get_by_role("button", name="Approuver", exact=True).click()
+        expect(card).to_contain_text("Branche: main")
+        expect(card).to_contain_text("Fichiers: 2")
+        card.get_by_role("button", name="Accepter", exact=True).click()
         expect(modal).to_have_count(0)
         expect(self.page.locator("[data-panel='files']")).to_contain_text("README.md")
         expect(self.page.locator("[data-panel='files']")).to_contain_text(
-            "Source : import"
+            "Source: import"
         )
         self.assertEqual(
-            self.import_approvals,
+            [
+                body
+                for path, _, body in self.calls
+                if path == BASE + "/repositories/import-approvals"
+            ],
             [
                 dict(
                     connector_id=VERSION,
