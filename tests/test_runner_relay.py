@@ -14,6 +14,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
+from typing import Any
 import unittest
 from unittest.mock import patch
 
@@ -253,6 +254,79 @@ class TokenTests(unittest.TestCase):
             machine_connect.known_host("ws://edge:8081/relay/", key),
             "[edge]:8081 " + key,
         )
+
+
+class ThisComputerTests(unittest.TestCase):
+    """The desktop application relates this computer without a command to paste."""
+
+    ORG = "11111111-1111-4111-8111-111111111111"
+    MACHINE = "22222222-2222-4222-8222-222222222222"
+    ORIGIN = "https://atlas.example"
+
+    def post(self, body: object, origin: str = ORIGIN, status: int = 201) -> Any:
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from services.orchestrator import machine_connect
+
+        self.asked: list[tuple[str, dict[str, object]]] = []
+
+        async def subject(request: object, client: object) -> str:
+            return "alex@example.test"
+
+        async def identity(*args: object) -> dict[str, object]:
+            return {"memberships": [{"org_id": self.ORG, "role": "member"}]}
+
+        async def member(
+            broker: Any, method: str, tail: str, data: dict[str, object], **_: object
+        ) -> tuple[int, dict[str, object]]:
+            self.asked.append((broker.subject, data))
+            if status != 201:
+                return status, {"error": "runner_machine_limit"}
+            return 201, {"id": self.MACHINE, "enrol_nonce": "once"}
+
+        app = FastAPI()
+        app.include_router(machine_connect.router)
+        env = {
+            "ATLAS_RELAY_PUBLIC_URL": "wss://atlas.example/relay/",
+            "ATLAS_REMOTE_RUNNERS": "1",
+            "ATLAS_PROJECT_ORIGIN": self.ORIGIN,
+            "ATLAS_PROJECT_IDENTITY_SECRET": "s" * 40,
+        }
+        with (
+            patch.dict(os.environ, env),
+            patch("services.orchestrator.project_ui.verified_subject", subject),
+            patch("services.orchestrator.project_ui.broker_identity", identity),
+            patch("services.orchestrator.code_api.ExecutionBroker.member", member),
+        ):
+            reply = TestClient(app).post(
+                "/api/atlas/this-computer",
+                json=body,
+                headers={"Origin": origin},
+            )
+            if reply.status_code == 200:
+                self.claims = machine_connect.unseal(reply.json()["token"], "enrol")
+        return reply
+
+    def test_the_signed_in_member_gets_a_token_for_this_computer(self) -> None:
+        reply = self.post({"name": "Alex laptop"})
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(reply.json()["origin"], self.ORIGIN)
+        self.assertEqual(
+            (self.claims["s"], self.claims["o"], self.claims["m"], self.claims["n"]),
+            ("alex@example.test", self.ORG, self.MACHINE, "once"),
+        )
+        self.assertEqual(self.asked[0][1]["transport"], "relay")
+
+    def test_another_site_or_a_wrong_request_gets_nothing(self) -> None:
+        self.assertEqual(
+            self.post({"name": "x"}, origin="https://evil.example").status_code, 403
+        )
+        self.assertEqual(self.asked, [])
+        self.assertEqual(self.post({"name": "x", "org": "y"}).status_code, 400)
+        refused = self.post({"name": "x"}, status=409)
+        self.assertEqual(refused.status_code, 409)
+        self.assertEqual(refused.json(), {"error": "runner_machine_limit"})
 
 
 class DialogueTests(unittest.TestCase):

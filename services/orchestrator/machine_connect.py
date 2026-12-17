@@ -6,6 +6,9 @@ The person pastes one command on that computer (connect.sh, readable at
 /api/atlas/connect.sh). The script presents a one-time token once (enrolment)
 and then announces each session it starts, signed with the computer's host key.
 
+The desktop application needs no command: signed in on the site, it asks for
+the same one-time token itself (`this_computer`) and makes the same two calls.
+
 Both calls come from a terminal, with no browser session: the token and the
 machine reference are bound to one member, one organization and one machine
 by an HMAC under the instance's identity secret, and the member's own machines
@@ -161,6 +164,56 @@ async def script() -> Response:
         media_type="text/x-shellscript",
         headers={"Cache-Control": "no-cache"},
     )
+
+
+@router.post("/api/atlas/this-computer")
+async def this_computer(request: Request) -> Response:
+    """The one-time token for the computer the signed-in member is using.
+
+    Asked by the desktop application from the site's own page: the session and
+    the origin are checked as for every write of that page.
+    """
+    if not enabled():
+        return _refused("not_found", 404)
+    import aiohttp
+
+    from services.orchestrator.code_api import ExecutionBroker
+    from services.orchestrator.project_ui import (
+        broker_identity,
+        browser_origin,
+        verified_subject,
+    )
+    from services.retrieval.project_identity import ProjectError
+
+    try:
+        browser_origin(request)
+        data = await _body(request)
+        if set(data) != {"name"} or not isinstance(data["name"], str):
+            raise ValueError("invalid_request")
+        async with aiohttp.ClientSession(
+            trust_env=False, timeout=aiohttp.ClientTimeout(total=30)
+        ) as client:
+            subject = await verified_subject(request, client)
+            found = await broker_identity(client, subject, None, None)
+        org = str(UUID(str(found["memberships"][0]["org_id"])))
+        status, created = await ExecutionBroker(subject, org, "").member(
+            "POST",
+            "machines",
+            dict(name=data["name"], transport="relay", permission_mode="auto"),
+            timeout=30,
+        )
+        if status != 201 or not created.get("enrol_nonce"):
+            return _refused(str(created.get("error", "connect_refused")), status)
+        machine = str(created["id"])
+        token = enrolment_token(subject, org, machine, str(created["enrol_nonce"]))
+        return JSONResponse(
+            dict(origin=origin(), token=token, machine_id=machine),
+            headers={"Cache-Control": "no-store"},
+        )
+    except ProjectError as exc:
+        return _refused(str(exc.body.get("error", "connect_refused")), exc.status)
+    except (ValueError, KeyError, TypeError, IndexError):
+        return _refused("invalid_request")
 
 
 @router.post("/api/atlas/connect/enrol")
