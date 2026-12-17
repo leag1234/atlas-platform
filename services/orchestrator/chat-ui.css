@@ -241,7 +241,7 @@ html[data-atlas-style="document"] .user-message { box-shadow:inset 3px 0 var(--a
 #chat-input-container { padding:0!important; max-height:160px; }
 html:root body #chat-input, html:root body #chat-input p { font-family:var(--atlas-body-font); font-size:var(--atlas-body-size)!important; line-height:1.5!important; margin:0!important; }
 #message-input-container > .justify-between { display:contents!important; }
-#message-input-container > .justify-between > :first-child { grid-column:1; grid-row:2; display:flex!important; align-items:center; justify-content:center; min-width:0; min-height:52px; margin:0!important; }
+#message-input-container > .justify-between > :first-child { grid-column:1; grid-row:2; display:flex!important; align-items:center; justify-content:center; min-width:0; max-width:none!important; gap:0!important; min-height:52px; margin:0!important; }
 #message-input-container > .justify-between > :first-child > :not(:has(#input-menu-button)) { display:none!important; }
 #message-input-container > .justify-between > :last-child { grid-column:3; grid-row:2; display:flex!important; align-items:center; justify-content:center; min-width:0; min-height:52px; margin:0!important; }
 #message-input-container > .justify-between > :last-child > :not(:has(#send-message-button,#stop-response-button)) { display:none!important; }
@@ -307,7 +307,7 @@ html.dark .atlas-dictation-message { color:#ff8a80; }
 [class*="text-indigo-"]:not([class*="bg-indigo-500"]):not([class*="bg-indigo-400/20"]) { color:var(--atlas-muted)!important; }
 /* Read-aloud sits with the answer actions. */
 .atlas-actions [data-atlas-read], .atlas-project-turn-actions [data-atlas-read] { min-width:32px; min-height:32px; }
-#input-menu-button { position:static!important; width:40px; height:40px; background:var(--atlas-border)!important; border-radius:50%; color:var(--atlas-text)!important; }
+#input-menu-button { position:static!important; width:40px; height:40px; display:flex; align-items:center; justify-content:center; padding:0!important; background:var(--atlas-border)!important; border-radius:50%; color:var(--atlas-text)!important; }
 #send-message-button, #stop-response-button,
 #message-input-container > .justify-between > .self-end > .items-center > .flex > button { position:static!important; width:40px; height:40px; display:flex; justify-content:center; align-items:center; border-radius:50%; background:var(--atlas-accent)!important; color:var(--atlas-on-accent)!important; }
 /* Actual image nodes are small utility thumbnails upstream; size the visible preview and its touch target here. */
