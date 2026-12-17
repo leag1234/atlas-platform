@@ -1805,6 +1805,9 @@ async def process(request: ChatRequest, item: Interaction) -> None:
             await sink({"delta": {"content": item.reponse}})
 
 
+_CONSTRAINT_READING = "_constraint_reading"
+
+
 async def _answer_constraints(
     request: ChatRequest,
     item: Interaction,
@@ -1860,6 +1863,7 @@ async def _answer_constraints(
         and not plan.success
         and bool(plan.steps),
         parts_requested=routed.requested_parts if routed is not None else (),
+        reading=request.__dict__.pop(_CONSTRAINT_READING, None),
     )
     logging.getLogger(__name__).warning(outcome.log_line())
     if spent:
@@ -2918,6 +2922,15 @@ async def _process(
         os.environ.get("ATLAS_GATEWAY_URL", atlas_ports().url("gateway")),
         local_enabled=os.environ.get("GPU_LOCAL", "0") == "1",
     )
+    if answer_constraints.mode() == "full" and not request.user_text.startswith(
+        "### Task:"
+    ):
+        request.__dict__[_CONSTRAINT_READING] = answer_constraints.start_reading(
+            [(m.role, m.text) for m in request.conversation_messages],
+            profile=str(request.model),
+            strict=privacy.owned_only(),
+            reasoning_room=_reasoning_room(model),
+        )
     if followup and os.environ.get("ATLAS_TERMINAL_ENABLED") != "1":
         model.tools = []
     elif (

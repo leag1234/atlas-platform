@@ -691,6 +691,57 @@ def better(before: dict[str, checks.Result], after: dict[str, checks.Result]) ->
     return _passed(before) < _passed(after)
 
 
+@dataclass
+class Reading:
+    """The model's reading of the person's message, started with the answer."""
+
+    latest: str
+    task: asyncio.Task[list[Constraint] | None]
+    calls: _Calls
+
+
+def start_reading(
+    messages: Sequence[tuple[str, str]],
+    *,
+    profile: str = "",
+    strict: bool = False,
+    complete: COMPLETE | None = None,
+    reasoning_room: int = 0,
+) -> Reading | None:
+    """Read the message while the answer is written: the message is known from the
+    start, and reading it once the answer was there added up to five seconds when the
+    provider was slow (production 2026-12-17)."""
+    person = [text for role, text in messages if role == "user"]
+    if mode() != "full" or not person or not phrases.worth_reading(person[-1]):
+        return None
+    calls = _Calls(profile, strict, complete, None, reasoning_room)
+    task = asyncio.create_task(
+        _read(messages, phrases.read(person[-1], len(person)), calls, READ_SECONDS)
+    )
+    # A turn that ends without its answer leaves the reading alone: it is bounded.
+    task.add_done_callback(lambda done: done.cancelled() or done.exception())
+    return Reading(person[-1], task, calls)
+
+
+async def _read(
+    messages: Sequence[tuple[str, str]],
+    found: Sequence[Constraint],
+    calls: _Calls,
+    seconds: float,
+) -> list[Constraint] | None:
+    person = [text for role, text in messages if role == "user"]
+    shown = next(
+        (text for role, text in reversed(messages[:-1]) if role == "assistant"), ""
+    )
+    read: list[Constraint] | None = await calls.json(
+        verify.reading_messages(person, shown, found),
+        verify.READ_TOKENS,
+        seconds,
+        lambda reply: verify.parse_reading(reply, len(person), person, shown),
+    )
+    return read
+
+
 async def enforce(
     messages: Sequence[tuple[str, str]],
     answer: str,
@@ -707,6 +758,7 @@ async def enforce(
     run_mode: str | None = None,
     stopped: bool = False,
     parts_requested: Sequence[str] = (),
+    reading: Reading | None = None,
 ) -> Outcome:
     """The reply checked against the person's constraints, repaired once.
 
@@ -754,12 +806,21 @@ async def enforce(
         else [],
     )
     if current == "full" and phrases.worth_reading(latest) and left() > MIN_SECONDS:
-        read = await calls.json(
-            verify.reading_messages(person, shown, found),
-            verify.READ_TOKENS,
-            min(READ_SECONDS, left()),
-            lambda reply: verify.parse_reading(reply, turn, person, shown),
-        )
+        read: list[Constraint] | None = None
+        if reading is not None and reading.latest == latest:
+            try:
+                read = await asyncio.wait_for(
+                    asyncio.shield(reading.task), min(READ_SECONDS, left())
+                )
+            except Exception:  # noqa: BLE001 - a failed reading never blocks the turn
+                calls.failed.append("early_reading")
+            calls.count += reading.calls.count
+            calls.cost += reading.calls.cost
+            calls.failed += reading.calls.failed
+            if spend is not None and reading.calls.cost > 0:
+                spend(reading.calls.cost)
+        else:
+            read = await _read(messages, found, calls, min(READ_SECONDS, left()))
         found = verify.deduplicated(found, read or [])
     items = merged(part_scoped(consistent(applicable(found, turn))))
     outcome.constraints = items
