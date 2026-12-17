@@ -403,32 +403,25 @@ class CodeRepairs(unittest.TestCase):
             ("user", 'Make the tide clock page and write under the file "Opened: no".')
         ]
         answer = "The clock shows the next high tide.\n\nOpened: no\n\n" + LINK
-        outcome = run(
-            pipeline.enforce(messages, answer, language="en", run_mode="code")
-        )
+        outcome = run(pipeline.enforce(messages, answer, run_mode="code"))
         self.assertEqual(outcome.repaired, "code")
         self.assertTrue(outcome.answer.rstrip().endswith("Opened: no"))
         self.assertIn(LINK, outcome.answer)
-        self.assertEqual(outcome.note, "")
+        self.assertEqual(outcome.unmet(), [])
 
     def test_lead_in_dropped(self) -> None:
         messages = [("user", "Sin introducción, dame los pasos para regar un bonsái.")]
         answer = "Claro, aquí tienes los pasos:\n\n1. Riega por la mañana.\n2. Deja escurrir."
-        outcome = run(
-            pipeline.enforce(messages, answer, language="es", run_mode="code")
-        )
+        outcome = run(pipeline.enforce(messages, answer, run_mode="code"))
         self.assertTrue(outcome.answer.startswith("1. Riega"))
-        self.assertEqual(outcome.note, "")
+        self.assertEqual(outcome.unmet(), [])
 
-    def test_unmet_names_what_is_missing(self) -> None:
+    def test_a_forbidden_word_still_used_is_unmet(self) -> None:
         messages = [("user", "Beschreibe den Leuchtturm ohne das Wort „romantisch“.")]
         answer = "Der Leuchtturm steht romantisch auf der Klippe."
-        outcome = run(
-            pipeline.enforce(messages, answer, language="de", run_mode="code")
-        )
+        outcome = run(pipeline.enforce(messages, answer, run_mode="code"))
         self.assertEqual(outcome.answer, answer)
-        self.assertIn("„romantisch“ kommt noch vor", outcome.note)
-        self.assertTrue(outcome.note.startswith("Diese Antwort erfüllt die Anfrage"))
+        self.assertTrue(outcome.unmet())
 
     def test_a_file_made_against_a_deferral_is_said(self) -> None:
         messages = [
@@ -441,7 +434,6 @@ class CodeRepairs(unittest.TestCase):
             pipeline.enforce(
                 messages,
                 "Done: [poster.pdf](/api/atlas/orgs/o/projects/p/deliverables/d/download)",
-                language="en",
                 produced=True,
                 made="poster.pdf",
                 run_mode="code",
@@ -463,7 +455,6 @@ class CodeRepairs(unittest.TestCase):
             pipeline.enforce(
                 messages,
                 answer,
-                language="en",
                 produced=True,
                 made="report.pdf",
                 run_mode="code",
@@ -471,14 +462,13 @@ class CodeRepairs(unittest.TestCase):
         )
         self.assertEqual(outcome.answer, answer)
         self.assertEqual(outcome.repaired, "")
-        self.assertEqual(outcome.note, "")
+        self.assertEqual(outcome.unmet(), [])
 
     def test_plain_turn_costs_nothing(self) -> None:
         outcome = run(
             pipeline.enforce(
                 [("user", "Quanto è alto il Monte Bianco?")],
                 "4806 m.",
-                language="it",
                 run_mode="code",
             )
         )
@@ -491,16 +481,12 @@ class CodeRepairs(unittest.TestCase):
             ("assistant", "Deux idées : A et B."),
             ("user", "Je prends A, fais-le."),
         ]
-        outcome = run(
-            pipeline.enforce(messages, "C'est fait.", language="fr", run_mode="code")
-        )
+        outcome = run(pipeline.enforce(messages, "C'est fait.", run_mode="code"))
         self.assertEqual(outcome.constraints, [])
 
     def test_off(self) -> None:
         outcome = run(
-            pipeline.enforce(
-                [("user", "Commence par « X »")], "Y", language="fr", run_mode="off"
-            )
+            pipeline.enforce([("user", "Commence par « X »")], "Y", run_mode="off")
         )
         self.assertEqual(outcome.constraints, [])
 
@@ -585,7 +571,6 @@ class ModelSteps(unittest.TestCase):
             pipeline.enforce(
                 [("user", person)],
                 answer,
-                language="fr",
                 profile="writer",
                 complete=fake,
                 spend=spent.append,
@@ -594,7 +579,7 @@ class ModelSteps(unittest.TestCase):
         )
         self.assertEqual(outcome.repaired, "model")
         self.assertIn("- [ ] Pailler", outcome.answer)
-        self.assertEqual(outcome.note, "")
+        self.assertEqual(outcome.unmet(), [])
         self.assertEqual(fake.payloads[0]["profile"], "fast-check")
         self.assertTrue(all(p["sampling_temperature"] == 0.0 for p in fake.payloads))
         self.assertEqual(len(spent), outcome.calls)
@@ -650,7 +635,6 @@ class ModelSteps(unittest.TestCase):
             pipeline.enforce(
                 [("user", person)],
                 answer,
-                language="en",
                 complete=fake,
                 run_mode="full",
                 parts_requested=(
@@ -662,7 +646,7 @@ class ModelSteps(unittest.TestCase):
         )
         self.assertEqual(outcome.repaired, "part")
         self.assertIn("Recommendation: visit at dawn.", outcome.answer)
-        self.assertEqual(outcome.note, "")
+        self.assertEqual(outcome.unmet(), [])
 
     def test_one_part_request_makes_no_extra_call(self) -> None:
         class NoCalls:
@@ -675,7 +659,6 @@ class ModelSteps(unittest.TestCase):
             pipeline.enforce(
                 [("user", "Describe the fictional Lumen Trail.")],
                 "It is a quiet coastal path.",
-                language="en",
                 complete=NoCalls(),
                 run_mode="full",
             )
@@ -698,7 +681,6 @@ class ModelSteps(unittest.TestCase):
             pipeline.enforce(
                 [("user", person)],
                 "Lumen Trail is quiet.",
-                language="en",
                 complete=fake,
                 run_mode="full",
                 parts_requested=("a summary",),
@@ -748,7 +730,6 @@ class ModelSteps(unittest.TestCase):
             pipeline.enforce(
                 [("user", "List three rivers in Wales, numbered.")],
                 "1. Usk\n2. Wye\n3. Teifi",
-                language="en",
                 complete=fake,
                 run_mode="full",
             )
@@ -763,7 +744,6 @@ class ModelSteps(unittest.TestCase):
             pipeline.enforce(
                 [("user", "Answer in exactly two sentences: why do cats purr?")],
                 "Nobody knows for sure.",
-                language="en",
                 complete=broken,
                 run_mode="full",
             )

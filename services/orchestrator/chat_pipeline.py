@@ -1837,10 +1837,6 @@ async def _answer_constraints(
     outcome = await answer_constraints.enforce(
         [(m.role, m.text) for m in request.conversation_messages],
         item.reponse,
-        # The gap note is said in the person's language.
-        language=conversation_language(request.conversation_messages, request.ui_locale)
-        or detected_language(item.reponse)
-        or request.answer_language,
         # Made in this turn: a file, an app or picture version, a drawing,
         # or a deliverable the reply links to.
         produced=bool(
@@ -1872,10 +1868,6 @@ async def _answer_constraints(
         return
     if outcome.answer.strip():
         item.reponse = outcome.answer
-    if outcome.note:
-        item.reponse = unsourced_details.with_note(item.reponse, outcome.note, streamed)
-        if streamed and (current_sink := sink_context.get()) is not None:
-            await current_sink({"delta": {"content": "\n\n" + outcome.note}})
     item.steps.append(
         {
             "phase": "answer_constraints",
