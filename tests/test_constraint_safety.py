@@ -14,6 +14,7 @@ Fictional content in English, French, German, Spanish and Italian.
 """
 
 import asyncio
+from decimal import Decimal
 from collections.abc import Coroutine
 import json
 import os
@@ -549,6 +550,50 @@ class ReliableCalls(ModelProfile):
         self.assertEqual(len(asked), 2)
         self.assertEqual(asked[-1], "writer")
         self.assertEqual((outcome.answer, outcome.repaired), (mended, "model"))
+
+    def test_the_message_is_read_while_the_answer_is_written(self) -> None:
+        person = "Réponds en une phrase : où est le phare ?"
+        gateway = Gateway(read={"constraints": []})
+        spent: list[Decimal] = []
+
+        async def slow(payload: dict[str, Any], seconds: float) -> dict[str, Any]:
+            await asyncio.sleep(0.2)
+            return {**await gateway(payload, seconds), "cost_eur": "0.0003"}
+
+        async def turn() -> pipeline.Outcome:
+            with mock.patch.dict(os.environ, {"ATLAS_ANSWER_CONSTRAINTS": "full"}):
+                messages = [("user", person)]
+                reading = pipeline.start_reading(messages, complete=slow)
+                self.assertIsNotNone(reading)
+                await asyncio.sleep(0.3)  # the answer is being written
+                return await pipeline.enforce(
+                    messages,
+                    "Au nord.",
+                    complete=slow,
+                    run_mode="full",
+                    reading=reading,
+                    spend=spent.append,
+                )
+
+        outcome = run(turn())
+        self.assertLess(outcome.seconds, 0.15)
+        self.assertEqual([kind for kind, _ in gateway.payloads], ["read"])
+        self.assertEqual((outcome.calls, outcome.cost_eur), (1, Decimal("0.0003")))
+        self.assertEqual(spent, [Decimal("0.0003")])
+
+    def test_a_reading_that_fails_early_never_blocks_the_answer(self) -> None:
+        async def broken(payload: dict[str, Any], seconds: float) -> dict[str, Any]:
+            raise RuntimeError("provider_error")
+
+        async def turn() -> pipeline.Outcome:
+            with mock.patch.dict(os.environ, {"ATLAS_ANSWER_CONSTRAINTS": "full"}):
+                messages = [("user", "Réponds en une phrase : où est le phare ?")]
+                reading = pipeline.start_reading(messages, complete=broken)
+                return await pipeline.enforce(
+                    messages, "Au nord.", run_mode="full", reading=reading
+                )
+
+        self.assertEqual(run(turn()).answer, "Au nord.")
 
     def test_a_gap_is_never_written_into_the_reply(self) -> None:
         reply = '{"steps": 100}'
