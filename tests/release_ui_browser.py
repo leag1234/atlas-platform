@@ -248,7 +248,7 @@ class ReleaseUITests(unittest.TestCase):
                 action="work",
                 state="completed",
                 content_refs=[dict(kind="answer", text="Le fichier est prêt.")],
-                usage=dict(cost_eur=0, unknown_eur=0.01, reserved_eur=0.02),
+                usage=dict(cost_eur=0, unknown_eur=0, reserved_eur=0.02),
             )
         )
         for seq, status in enumerate(("running", "completed", "running"), 1):
