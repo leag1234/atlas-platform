@@ -48,6 +48,18 @@ def configured(efforts: dict[str, str]) -> dict[str, str]:
     return environment() | {"ATLAS_REASONING_EFFORTS": json.dumps(efforts)}
 
 
+class FixedSamplingTests(unittest.TestCase):
+    def test_a_model_that_chooses_its_sampling_gets_none(self) -> None:
+        body = {"messages": [], "temperature": 0, "top_p": 1, "max_tokens": 10}
+        for model, kept in (("mistral-5-flash", False), ("mistral-large-4", True)):
+            with self.subTest(model=model):
+                sent = request_options(body, "mistral", model=model)
+                self.assertEqual("temperature" in sent, kept)
+                self.assertEqual("top_p" in sent, kept)
+                self.assertEqual(sent["reasoning_effort"], "low")
+        self.assertIn("temperature", body)
+
+
 class PolicyTests(unittest.TestCase):
     def test_default_is_none_for_every_model(self) -> None:
         with patch.dict(os.environ, environment(), clear=True):
