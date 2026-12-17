@@ -28,6 +28,7 @@ from services.orchestrator import owned_wait
 from services.orchestrator import action_claims
 from services.orchestrator.dev_auth import QuotaError, Store
 from services.orchestrator.call_repair import repaired_frames
+from services.orchestrator import api_continue
 from services.orchestrator import api_harness
 from services.orchestrator.dev_chat import ChatInput, Output, RawChatInput
 from services.orchestrator.dev_input import (
@@ -1058,6 +1059,46 @@ async def chat(
     no_fallback = bool(getattr(request.state, "no_fallback", False))
 
     def run() -> AsyncGenerator[dict[str, Any], None]:
+        frames = round_of(request_id, plan, output, cast(RawChatInput, parsed))
+        if (
+            public_model is not None
+            and not strict
+            and api_continue.enabled()
+            and api_continue.under_way(parsed)
+        ):
+            return api_continue.going_on(
+                frames, output, cast(RawChatInput, parsed), next_round
+            )
+        return frames
+
+    async def next_round(
+        again: RawChatInput, answer: Output
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        """One more model call of this answer, with its own reservation."""
+        try:
+            following = gateway.prepare_api(
+                again,
+                public_model or "",
+                request.state.api_key.id,
+                strict=strict,
+                pinned=api_routing.pinned_target(public_model or "") is not None,
+                fallback=not no_fallback,
+            )
+            reserved = store.reserve(
+                developer,
+                following.reserved,
+                monetary=following.reserved > 0 and not following.unpriced,
+            )
+        except (LimitError, QuotaError, ValueError) as exc:
+            yield {"error": {"type": "budget_limit", "message": str(exc)[:200]}}
+            return
+        async with aclosing(round_of(reserved, following, answer, again)) as frames:
+            async for frame in frames:
+                yield frame
+
+    def round_of(
+        request_id: str, plan: gateway.Plan, output: Output, parsed: RawChatInput
+    ) -> AsyncGenerator[dict[str, Any], None]:
         if not hosted or public_model is None:
             return drive(store, developer, request_id, plan, output, deadline)
         return hosted_drive(
@@ -1067,7 +1108,7 @@ async def chat(
             plan,
             output,
             deadline,
-            cast(RawChatInput, parsed),
+            parsed,
             public_model,
             request.state.api_key.id,
             strict,
