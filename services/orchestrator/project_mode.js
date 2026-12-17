@@ -559,10 +559,9 @@
       for (const item of panelData?.deliverables || []) if (item.turn_id === turn.request_id || item.request_id === turn.request_id || turn.content_refs.some(ref => ref.text?.includes(item.download_route))) article.append(fileCard(item));
       if (turn.usage) {
         // Amounts are rounded in the user's locale (a raw float showed 0.018945800000000002).
+        // The amounts the service sets aside are its own accounts: not shown.
         const amount = new Intl.NumberFormat(window.atlasProjectLocale.language(), {minimumFractionDigits:2, maximumFractionDigits:3, useGrouping:false});
-        for (const [key, label] of [['cost_eur', 'cost'], ['unknown_eur', 'unknownCost'], ['reserved_eur', 'reservedCost']]) {
-          if (turn.usage[key] != null && Number(turn.usage[key]) !== 0) article.append(detail(label, amount.format(Number(turn.usage[key]))));
-        }
+        if (Number(turn.usage.cost_eur)) article.append(detail('cost', amount.format(Number(turn.usage.cost_eur))));
       }
       const lastContext = turn.usage?.context;
       if (lastContext?.layers) {

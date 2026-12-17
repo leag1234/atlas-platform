@@ -298,7 +298,9 @@ class ProjectIntegrationTests(unittest.TestCase):
         self.assertFalse(self.page.locator("#sidebar").get_attribute("inert"))
         self.page.locator("[data-conversation]").click()
         expect(self.page.locator('[data-view="conversation"]')).to_be_visible()
-        self.page.get_by_role("button", name="Annual report", exact=True).click()
+        self.page.locator(".atlas-project-center").get_by_role(
+            "button", name="Annual report", exact=True
+        ).click()
         expect(self.page.locator('[data-view="project"]')).to_be_visible()
 
     def test_project_start_conversation_and_scope(self) -> None:
@@ -345,6 +347,7 @@ class ProjectIntegrationTests(unittest.TestCase):
         self.open_projects()
         card = self.page.locator(f'[data-project-card="{PROJECT}"]')
         card.get_by_role("button", name="Archiver", exact=True).click()
+        self.page.locator("dialog[open] [data-confirm]").click()
         expect(self.page.locator("[data-project-card]")).to_have_count(3)
         self.page.get_by_role("tab", name="Archivés", exact=True).click()
         expect(self.page.locator(f'[data-project-card="{PROJECT}"]')).to_have_count(1)

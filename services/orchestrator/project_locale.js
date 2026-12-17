@@ -25,9 +25,6 @@
   keys.push('extractBytes', 'imageBytes');
   const byteLabels = {en:['Extract bytes','Image bytes'],fr:['Octets extraits','Octets images'],de:['Extrahierte Bytes','Bildbytes'],es:['Bytes extraídos','Bytes de imágenes'],it:['Byte estratti','Byte immagini']};
   for (const language of Object.keys(rows)) rows[language].push(...byteLabels[language]);
-  keys.push('unknownCost', 'reservedCost');
-  const costLabels = {en:['Unknown usage reservation EUR','Active reservation EUR'],fr:['Réserve pour usage inconnu EUR','Réserve active EUR'],de:['Reservierung für unbekannte Nutzung EUR','Aktive Reservierung EUR'],es:['Reserva por uso desconocido EUR','Reserva activa EUR'],it:['Riserva per utilizzo sconosciuto EUR','Riserva attiva EUR']};
-  for (const language of Object.keys(rows)) rows[language].push(...costLabels[language]);
   keys.push('details','characters','text','page','pages','paragraph','paragraphs','sheet','table','row','column','of','units','accessFailure','limitFailure','serviceFailure');
   const displayLabels = {
     en:['Details','characters','text','page','pages','paragraph','paragraphs','sheet','table','row','column','of','units','Access is unavailable. Sign in or select another project.','This request reached a limit.','The service is temporarily unavailable.'],
