@@ -90,6 +90,10 @@ def login_environment() -> dict[str, str]:
                 env = found
     except (OSError, subprocess.TimeoutExpired):
         pass
+    # The desktop application's own commands come first: its `sudo` asks for the
+    # password in a window of the computer, as there is no terminal here.
+    if first := os.environ.get("ATLAS_PATH_FIRST"):
+        env["PATH"] = first + os.pathsep + env.get("PATH", os.defpath)
     env.setdefault("LANG", "C.UTF-8")
     # Nobody can answer a prompt: Git and pagers must not wait for one.
     env.update(GIT_TERMINAL_PROMPT="0", GIT_EDITOR="true", GIT_PAGER="cat", PAGER="cat")

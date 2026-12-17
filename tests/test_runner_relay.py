@@ -448,6 +448,19 @@ class FileTests(unittest.TestCase):
             self.assertEqual(list((Path(folder) / "outside").iterdir()), [])
 
 
+class EnvironmentTests(unittest.TestCase):
+    def test_the_desktop_commands_come_before_the_persons_path(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_PATH_FIRST": "/opt/atlas-desktop/bin"}):
+            found = remote_process.login_environment()["PATH"].split(os.pathsep)
+        self.assertEqual(found[0], "/opt/atlas-desktop/bin")
+        self.assertGreater(len(found), 1)
+        with patch.dict(os.environ):
+            os.environ.pop("ATLAS_PATH_FIRST", None)
+            self.assertNotIn(
+                "/opt/atlas-desktop/bin", remote_process.login_environment()["PATH"]
+            )
+
+
 class EnrolmentTests(unittest.TestCase):
     def test_enrolment_input_is_strict(self) -> None:
         valid = dict(
