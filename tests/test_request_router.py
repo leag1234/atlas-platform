@@ -352,10 +352,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
                 ) -> dict[str, object]:
                     if payload["max_tokens"] == 32:
                         return reply('{"confirmed": false}')
-                    return reply(
-                        f'{{"kind": "{kind}", "follow_up": true, '
-                        '"changes_delivered": true}'
-                    )
+                    return reply(f'{{"kind": "{kind}", "follow_up": true}}')
 
                 req = request(text, history)
                 with (
@@ -377,6 +374,36 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
                     reading_logs.output[0],
                 )
                 self.assertIn("second_reading=cleared", router_logs.output[-1])
+
+    async def test_an_agreed_change_of_a_delivery_is_not_read_again(self) -> None:
+        history = [
+            {"role": "user", "content": "Make a budget table."},
+            {"role": "assistant", "content": "Here: [budget.xlsx](https://x.invalid)"},
+        ]
+        for fields, calls in (
+            ('"follow_up": true, "changes_delivered": true', 1),
+            ('"follow_up": true', 2),
+            ('"follow_up": false, "changes_delivered": true', 2),
+        ):
+            gateway = AsyncMock(
+                side_effect=[
+                    reply('{"kind": "file", "file_format": "xlsx", ' + fields + "}"),
+                    reply('{"confirmed": false}'),
+                ]
+            )
+            with (
+                self.subTest(fields=fields),
+                router_on(),
+                patch("services.orchestrator.request_router._gateway", gateway),
+                patch(
+                    "services.orchestrator.request_router.attempts",
+                    return_value=(("fictional", "router", False),),
+                ),
+            ):
+                found = await request_router.route(request("sort by amount", history))
+            assert found is not None
+            self.assertEqual(gateway.await_count, calls)
+            self.assertEqual(found.kind, "file" if calls == 1 else "answer")
 
     async def test_second_reading_confirms_a_real_file_follow_up(self) -> None:
         history = [
@@ -564,7 +591,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             if payload["max_tokens"] == 32:
                 return reply('{"confirmed": true}', cost="0.0001")
             return reply(
-                '{"kind": "app", "follow_up": true, "changes_delivered": true}',
+                '{"kind": "app", "follow_up": true}',
                 cost="0.0002",
             )
 
