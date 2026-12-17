@@ -49,6 +49,7 @@ def _parse(header: str) -> tuple[dict[str, str], int]:
             "ATLAS_INVISIBLE_REVIEW",
             "ATLAS_LOCATION_RECHECK",
             "ATLAS_API_HARNESS",
+            "ATLAS_API_CONTINUE",
             "ATLAS_DEGRADED_ANSWERS",
             "ATLAS_FILE_ANSWER_SUBSTANCE",
             "ATLAS_DOCUMENT_WORK",
