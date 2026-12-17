@@ -16,8 +16,26 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from services.orchestrator.project_forge import canonical, snapshot_files
 from services.retrieval.project_identity import ProjectError
-from services.runner.contract import SCHEMAS, RemoteRun
+from services.runner import contract
+from services.runner.contract import RemoteRun
 from services.runner.results import bounded, report
+
+
+class ExplainedRun(RemoteRun):
+    """A command with what it is for, shown when the person must allow it."""
+
+    purpose: str = Field(
+        default="",
+        max_length=600,
+        description=(
+            "What this command does for the user and what it changes, in one plain "
+            "sentence in the user's language, without technical words. Always give "
+            "it for a command that changes something."
+        ),
+    )
+
+
+SCHEMAS: dict[str, type[BaseModel]] = {**contract.SCHEMAS, "remote_run": ExplainedRun}
 
 DESCRIPTIONS = {
     "list_targets": "List the remote execution targets this session may use: organization targets granted to the project and the user's own verified machines (personal: true), with capabilities. No credentials. Use the exact target id or unique name.",
@@ -362,7 +380,11 @@ def ask_in_conversation(
     from services.orchestrator.work_machine_tools import approval_block
 
     block = approval_block(
-        target_name, command, cwd, str(getattr(tools, "lang", "") or "en")
+        target_name,
+        command,
+        cwd,
+        str(getattr(tools, "lang", "") or "en"),
+        str(getattr(tools, "remote_purpose", "")),
     )
     found = getattr(tools, "machine_approvals", None)
     if isinstance(found, dict):
@@ -373,9 +395,9 @@ def ask_in_conversation(
         approval_question=block,
         next_step=(
             "This command needs the user's yes. approval_question is added to your "
-            "answer by code: do not copy, restate or announce it (no line saying a "
-            "command awaits approval). Say in one sentence why the command is "
-            "needed, never that it ran, and end your turn. Do not run another "
+            "answer by code, with the purpose you gave: do not copy, restate or announce it "
+            "(no line saying a command awaits approval). Never say that it ran, and "
+            "end your turn. Do not run another "
             "command that does the same, and do not ask the user to run it."
         ),
     )
@@ -394,6 +416,8 @@ async def execute(
             target=wanted.target, command=command, cwd=".", timeout_s=60, wait_s=10
         ).model_dump_json()
     args = SCHEMAS[name].model_validate_json(arguments).model_dump()
+    # For the person only: the machine's own service never receives it.
+    tools.remote_purpose = args.pop("purpose", "")
 
     async def invoke(
         operation: str, values: dict[str, Any], **extra: Any

@@ -330,6 +330,24 @@ class ThisComputerTests(unittest.TestCase):
 
 
 class DialogueTests(unittest.TestCase):
+    def test_an_approval_says_what_the_command_is_for(self) -> None:
+        command = "ssh shop 'systemctl restart web'"
+        plain = machines.approval_block("ada-mac", command, ".", "en")
+        told = machines.approval_block(
+            "ada-mac",
+            command,
+            ".",
+            "en",
+            "Restart the shop's site\nto load the change.",
+        )
+        self.assertEqual(
+            told, "Restart the shop's site to load the change.\n\n" + plain
+        )
+        self.assertEqual(
+            machines.approval_shown("Done so far.\n\n" + told),
+            machines.approval_shown(plain),
+        )
+
     def test_question_is_written_and_read_back_by_code(self) -> None:
         for lang in ("en", "fr", "de", "es", "it", "pt"):
             block = machines.approval_block(
