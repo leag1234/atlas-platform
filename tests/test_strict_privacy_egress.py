@@ -90,6 +90,8 @@ INTERNAL = {
     "services/orchestrator/kiwix.py",
     "services/orchestrator/model.py",
     "services/orchestrator/project_commands.py",
+    # The instance itself: the member and his machines, for the one-time token.
+    "services/orchestrator/machine_connect.py",
     "services/orchestrator/project_forge.py",
     "services/orchestrator/project_scheduler.py",
     "services/orchestrator/project_transcript.py",
