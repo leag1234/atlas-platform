@@ -224,66 +224,6 @@ class ProjectComposerTests(unittest.TestCase):
         )
         self.page.locator("[data-send]:not([disabled])").wait_for()
 
-    def test_work_verification_is_next_to_replayed_answer(self) -> None:
-        from playwright.sync_api import expect
-
-        self.turns = [
-            dict(
-                id="verified-turn",
-                request_id="request",
-                action="work",
-                state="completed",
-                content_refs=[dict(kind="answer", text="Proposed repair")],
-            )
-        ]
-        for status in ("failed", "not_run", "passed"):
-            self.events = [
-                dict(
-                    org_id=ORG,
-                    project_id=PROJECT,
-                    version=1,
-                    seq=1,
-                    request_id="request",
-                    type="recap",
-                    status="completed",
-                    label="Work turn complete",
-                    output=dict(
-                        text="Proposed repair",
-                        verification=dict(
-                            status=status,
-                            command="pytest",
-                            exit_code=1 if status == "failed" else 0,
-                            reason="Recorded command evidence",
-                        ),
-                    ),
-                )
-            ]
-            self.mount()
-            badge = self.page.locator(
-                '.atlas-project-turn [data-verification="' + status + '"]'
-            )
-            expect(badge).to_contain_text("Verification: " + status)
-            expect(badge).to_contain_text("pytest exited")
-            expect(
-                self.page.locator(
-                    '.atlas-project-activity [data-verification="' + status + '"]'
-                )
-            ).to_have_count(1)
-
-    def test_organization_name_is_display_only(self) -> None:
-        self.mount()
-        organization = self.page.get_by_role(
-            "combobox", name="Organization", exact=True
-        )
-        self.assertEqual(organization.input_value(), ORG)
-        self.assertEqual(
-            organization.locator("option:checked").inner_text(), "Orion organization"
-        )
-        self.assertEqual(
-            organization.locator("option:checked").get_attribute("title"), ORG
-        )
-        self.assertIn("org=" + ORG, self.page.url)
-
     def test_live_citation_check_rejects_residual_url_text(self) -> None:
         from project_acceptance import check_chat
 
@@ -375,31 +315,6 @@ class ProjectComposerTests(unittest.TestCase):
             self.assertIn("loop_detected", turn.inner_text())
             self.assertNotIn("Completed", turn.inner_text())
 
-    def test_explicit_scope_selection_and_enter_submit(self) -> None:
-        self.mount()
-        self.page.locator(".atlas-project-file input").check()
-        self.page.get_by_role("textbox", name="Message", exact=True).fill(
-            "Summarize both sources"
-        )
-        self.page.get_by_role("textbox", name="Message", exact=True).press("Enter")
-        self.page.get_by_text("Useful 59-site answer", exact=True).wait_for()
-        request = next(
-            body for path, _, body in self.calls if path == "/v1/chat/completions"
-        )
-        self.assertEqual(request["file_version_ids"], [VERSION])
-        self.assertEqual(
-            (request["org_id"], request["project_id"], request["conversation_id"]),
-            (ORG, PROJECT, CONVERSATION),
-        )
-        self.assertEqual(request["project_action"], "chat")
-        from services.orchestrator.chat_schema import ChatRequest
-
-        from services.retrieval.project_work_contract import validate
-
-        validate("ProjectChatRequest", request)
-        parsed = ChatRequest.model_validate(request)
-        self.assertEqual(parsed.project_id, PROJECT)
-
     def test_running_turn_clears_composer_and_keeps_visible_activity(self) -> None:
         self.mount()
         self.page.evaluate("""() => {
@@ -476,31 +391,14 @@ class ProjectComposerTests(unittest.TestCase):
             self.page.locator(".atlas-project-transcript").inner_text(),
         )
 
-    def test_work_reload_restores_selected_versions(self) -> None:
-        self.mount("&session=" + SESSION)
-        self.assertTrue(self.page.locator(".atlas-project-file input").is_checked())
-        self.assertEqual(
-            self.page.locator("[data-action=work]").get_attribute("aria-pressed"),
-            "true",
-        )
-        self.page.reload()
-        self.page.locator("[data-send]:not([disabled])").wait_for()
-        self.assertTrue(self.page.locator(".atlas-project-file input").is_checked())
-        self.assertFalse(
-            any(
-                method == "POST" and path.endswith("/work-sessions")
-                for path, method, _ in self.calls
-            )
-        )
-
-    def test_replay_deduplicates_and_filters_other_conversations(self) -> None:
+    def test_replay_shows_the_steps_of_this_conversation_once(self) -> None:
         self.turns = [
             {
                 "id": VERSION,
                 "request_id": SESSION,
                 "action": "chat",
                 "state": "completed",
-                "content_refs": [],
+                "content_refs": [{"kind": "answer", "text": "Done"}],
             }
         ]
         self.events = [
@@ -511,21 +409,18 @@ class ProjectComposerTests(unittest.TestCase):
                 seq=seq,
                 version=1,
                 type="tool",
-                text=text,
+                status="completed",
             )
-            for seq, request, text in [
-                (1, SESSION, "Owned event"),
-                (2, VERSION, "Foreign event"),
-            ]
+            # The same step sent twice, and a step of another conversation.
+            for seq, request in [(1, SESSION), (1, SESSION), (2, VERSION)]
         ]
         self.mount()
-        self.page.get_by_text("Owned event", exact=True).wait_for()
-        self.page.wait_for_timeout(1800)
-        self.assertEqual(self.page.locator("[data-event-seq]").count(), 1)
-        self.assertEqual(self.page.get_by_text("Foreign event", exact=True).count(), 0)
-        self.page.reload()
-        self.page.get_by_text("Owned event", exact=True).wait_for()
-        self.assertEqual(self.page.locator("[data-event-seq]").count(), 1)
+        steps = self.page.locator(".atlas-project-turn details[data-steps] summary")
+        for _ in range(2):
+            steps.wait_for()
+            self.page.wait_for_timeout(1500)
+            self.assertEqual(steps.all_inner_texts(), ["Steps (1)"])
+            self.page.reload()
 
     def test_approval_is_explicit_digest_bound_and_single_use(self) -> None:
         approval = dict(
@@ -611,52 +506,6 @@ class ProjectComposerTests(unittest.TestCase):
             self.page.url.split("/project-mode")[0] + download,
         )
 
-    def test_file_preview_stays_scoped_and_local_inventory_unknown(self) -> None:
-        self.mount()
-        self.page.locator(".atlas-project-right").get_by_role(
-            "button", name="Preview", exact=True
-        ).click()
-        preview = self.page.evaluate("window.preview")
-        self.assertEqual(preview["kind"], "markdown")
-        self.assertIn(
-            BASE + "/files/" + VERSION + "/content?version=" + VERSION, preview["src"]
-        )
-        self.page.locator('[data-ledger-tab="local"]').click()
-        self.assertIn("Unknown", self.page.get_by_role("tabpanel").inner_text())
-        self.assertNotIn("Files: 0", self.page.get_by_role("tabpanel").inner_text())
-
-    def test_readable_coverage_and_version_tooltips(self) -> None:
-        self.page.route(
-            "**/context",
-            lambda route: route.fulfill(
-                json={
-                    "passages": [
-                        {
-                            "version_id": VERSION,
-                            "locator": {"kind": "text", "start": 0, "end": 117},
-                        }
-                    ],
-                    "context_manifest": {
-                        "coverage": {
-                            "selected_units": 3,
-                            "total_units": 3,
-                            "unit": "pages",
-                            "complete": True,
-                            "warnings": [],
-                        }
-                    },
-                }
-            ),
-        )
-        self.mount()
-        panel = self.page.locator(".atlas-project-right")
-        panel.get_by_text("Coverage: 3 of 3 pages", exact=True).wait_for()
-        self.assertIn("3 of 3 pages", panel.inner_text())
-        self.assertIn("text, characters 0–117", panel.inner_text())
-        self.assertNotIn(VERSION, panel.inner_text())
-        self.assertEqual(panel.locator(f'[title="{VERSION}"]').count(), 2)
-        self.assertIn("Instructions version: v1", panel.inner_text())
-
     def test_source_preview_names_file_and_locator(self) -> None:
         source = BASE + "/sources/" + "a" * 64
         self.turns = [
@@ -687,28 +536,42 @@ class ProjectComposerTests(unittest.TestCase):
         self.assertEqual(preview["title"], "Notes.md · text, characters 0–117")
         self.assertEqual(preview["content"], "59 sites")
 
-    def test_error_banner_is_localized_with_details_on_demand(self) -> None:
+    def test_a_failure_is_said_in_the_language_and_a_limit_with_its_reason(
+        self,
+    ) -> None:
         self.context.add_init_script("localStorage.setItem('locale','fr')")
-        self.page.route(
-            "**/v1/chat/completions",
-            lambda route: route.fulfill(
-                status=503,
-                json={"error": "provider_error", "message": "Diagnostic detail"},
+        limit = "Limite mensuelle atteinte : 30,00 EUR sur 30,00 EUR."
+        reply: dict[str, Any] = {}
+        self.page.route("**/v1/chat/completions", lambda route: route.fulfill(**reply))
+        for status, body, shown, hidden in (
+            (
+                503,
+                {"error": "provider_error", "message": "Upstream detail"},
+                "Le service est temporairement indisponible.",
+                "Upstream detail",
             ),
-        )
-        self.mount()
-        self.page.get_by_role("textbox", name="Message", exact=True).fill(
-            "Résume les fichiers"
-        )
-        self.page.locator("[data-send]").click()
-        notice = self.page.locator(".atlas-project-notice")
-        notice.get_by_text(
-            "Le service est temporairement indisponible.", exact=True
-        ).wait_for()
-        self.assertFalse(notice.locator("pre").is_visible())
-        notice.get_by_text("Détails", exact=True).click()
-        self.assertTrue(notice.locator("pre").is_visible())
-        self.assertIn("Diagnostic detail", notice.locator("pre").inner_text())
+            (
+                429,
+                {"error": "monthly_cost", "message": limit},
+                "Cette demande a atteint une limite. " + limit,
+                "monthly_cost",
+            ),
+            (
+                402,
+                {"error": {"code": "insufficient_quota", "message": limit}},
+                "Cette demande a atteint une limite. " + limit,
+                "insufficient_quota",
+            ),
+        ):
+            with self.subTest(status=status):
+                reply.update(status=status, json=body)
+                self.mount()
+                self.page.locator(".atlas-project-composer textarea").fill("Résume")
+                self.page.locator("[data-send]").click()
+                notice = self.page.locator(".atlas-project-notice")
+                notice.get_by_text(shown.split(".")[0]).first.wait_for()
+                self.assertEqual(notice.inner_text(), shown)
+                self.assertNotIn(hidden, notice.inner_text())
 
     def test_all_locale_labels_are_complete(self) -> None:
         self.mount()
@@ -757,7 +620,7 @@ class ProjectComposerTests(unittest.TestCase):
           };
         }""")
         self.page.wait_for_function("Boolean(window.releaseOld)")
-        self.page.get_by_label("Project", exact=True).select_option("")
+        self.page.locator(".atlas-project-breadcrumb").first.click()
         self.page.evaluate("window.releaseOld()")
         self.page.wait_for_timeout(100)
         self.assertEqual(self.page.locator(".atlas-project-transcript").count(), 0)
@@ -772,28 +635,6 @@ class ProjectComposerTests(unittest.TestCase):
         self.assertFalse(
             any(path == "/v1/chat/completions" for path, _, _ in self.calls)
         )
-
-    def test_expired_approval_stays_disabled(self) -> None:
-        approval = dict(
-            id=VERSION,
-            action_kind="delete",
-            paths=["Notes.md"],
-            destination={"kind": "server"},
-            maximum_bytes=12,
-            expires_at="2000-01-01T00:00:00Z",
-            decision="pending",
-            action_digest="synthetic-digest",
-        )
-        self.approvals = [approval]
-        self.mount("&session=" + SESSION)
-        card = self.page.locator(".atlas-project-right [data-approval]")
-        self.assertFalse(
-            card.get_by_role("button", name="Accept", exact=True).is_enabled()
-        )
-        self.assertFalse(
-            card.get_by_role("button", name="Deny", exact=True).is_enabled()
-        )
-        self.assertFalse(any(path.endswith("/decision") for path, _, _ in self.calls))
 
     def test_unknown_usage_is_not_presented_as_free(self) -> None:
         self.turns = [

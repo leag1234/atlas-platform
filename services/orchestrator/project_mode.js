@@ -34,9 +34,10 @@
   const storageKey = () => `atlas-project:${identity}`;
   const say = message => { if (notice) notice.textContent = message; };
   function errorNotice(target, error, key = 'failure') {
-    const message = [401,403,404].includes(error.status) ? 'accessFailure' : [413,429].includes(error.status) ? 'limitFailure' : error.status >= 500 ? 'serviceFailure' : key;
+    const message = [401,403,404].includes(error.status) ? 'accessFailure' : [402,413,429].includes(error.status) ? 'limitFailure' : error.status >= 500 ? 'serviceFailure' : key;
     target.replaceChildren(node('span', t(message)));
-
+    // The service says which limit, and until when: its own sentence, after ours.
+    if (message === 'limitFailure' && error.said) target.append(node('span', ' ' + error.said));
   }
   function failure(error) {
     if (error.name === 'AbortError') return;
@@ -92,7 +93,8 @@
       const error = await response.json().catch(() => ({})); checkScope(current);
       const detail = `${t('failure')} (${response.status}): ${error.message || error.error || response.statusText}`;
       if (response.status === 401) { sessionStorage.removeItem(storageKey()); cleanup(); root?.remove(); }
-      throw Object.assign(new Error(detail), { status: response.status });
+      const said = error.message || error.error?.message;
+      throw Object.assign(new Error(detail), { status: response.status, said: /\s/.test(said || '') ? said : '' });
     }
     return response;
   }
