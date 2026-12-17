@@ -23,8 +23,29 @@ MAX_LOG = 16 * 1024 * 1024
 MAX_FETCH = 16 * 1024 * 1024
 
 
+def darwin_started(pid: int) -> str | None:
+    """When a process of this user started, from the system itself.
+
+    `ps` is a privileged program: the sandbox of the desktop application refuses
+    it, and every command then failed on a Mac (2026-12-17).
+    """
+    import ctypes
+    import struct
+
+    information = ctypes.create_string_buffer(136)  # struct proc_bsdinfo
+    library = ctypes.CDLL("/usr/lib/libproc.dylib")
+    size = library.proc_pidinfo(pid, 3, ctypes.c_uint64(0), information, 136)
+    if size != 136:
+        return None
+    return "{}.{:06d}".format(*struct.unpack_from("=QQ", information.raw, 120))
+
+
 def process_identity(pid: int) -> str | None:
     if sys.platform == "darwin":
+        try:
+            return darwin_started(pid)
+        except (OSError, AttributeError):
+            pass
         reply = subprocess.run(
             ["/bin/ps", "-p", str(pid), "-o", "lstart="],
             capture_output=True,

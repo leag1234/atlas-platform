@@ -287,13 +287,18 @@ UNREACHABLE = frozenset(
         "runner_transport_failed",
         "runner_connection_unknown",
         "runner_host_key_unavailable",
+        # The machine answers, but no command can start on it.
+        "remote_supervisor_failed",
     }
 )
 UNREACHABLE_STEP = (
     RELAY + " Say it once, plainly. This machine cannot be reached from Atlas: "
     "no other call in this turn will change that. Do not call machine_add, "
     "machine_verify, list_targets or remote_run for it again, and never give the "
-    "user commands to run instead. If the request does not need "
+    "user commands to run instead. When the request is about the user's own files, "
+    "folders or projects, they are on that machine and nowhere else: never look for "
+    "them or make them again in Atlas's own workspace; say what could not be done "
+    "there and end your turn. If the request does not need "
     "this machine (a public repository, a computation, a file to write), do it "
     "now in Atlas's own workspace (switch_tool_group to code, then run_command) "
     "and say so in one sentence. Otherwise ask one short question (a public "

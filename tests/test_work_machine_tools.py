@@ -598,6 +598,17 @@ class UnreachableMachineTests(unittest.TestCase):
             text = machines.instructions(True, ["portable-demo"])
         self.assertIn("Connected now: portable-demo.", text)
 
+    def test_a_machine_that_starts_no_command_ends_its_attempts(self) -> None:
+        tools = work_tools(Backend())
+
+        async def broken(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            return dict(state="failed", error="remote_supervisor_failed")
+
+        with patch("services.orchestrator.work_remote_tools.execute", new=broken):
+            result = call(tools, "remote_run", target="portable-demo", command="ls")
+        self.assertIn("never look for them or make them again", result["next_step"])
+        self.assertIn("end your turn", result["next_step"])
+
     def test_an_approval_asked_with_the_former_wording_is_still_read(self) -> None:
         now = machines.approval_block("portable-demo", "rm a.txt", ".", "fr")
         before = now.replace("Atlas demande", "Atlas vous demande")
