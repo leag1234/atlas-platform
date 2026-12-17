@@ -1817,7 +1817,7 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
   // button: the voice button; note: the small error bubble (failures only); status: the
   // screen reader's live region. All three live in document.body.
   let button = null, note = null, ui = null, status = null, observed = null, resize = null, queued = false, lastPlace = "", config = null, nextConfig = 0;
-  const fresh = () => ({ state: "idle", socket: null, audio: null, stream: null, finals: [], partial: "", closed: [], live: null, transcript: "", started: 0, ticker: 0, finishing: 0, deadline: 0, engine: "", fallback: false, privacy: "standard", audioOut: false, textOut: false, error: "", note: "", cursor: null, ready: false, base: 0, carry: "", send: false, shown: "", shownText: "", analyser: null, levels: [], wave: 0, partialAt: 0, liveAt: 0 });
+  const fresh = () => ({ state: "idle", socket: null, audio: null, stream: null, finals: [], partial: "", closed: [], live: null, transcript: "", started: 0, ticker: 0, finishing: 0, deadline: 0, engine: "", fallback: false, privacy: "standard", audioOut: false, textOut: false, error: "", note: "", cursor: null, ready: false, base: 0, carry: "", send: false, shown: "", at: 0, shownText: "", analyser: null, levels: [], wave: 0, partialAt: 0, liveAt: 0 });
   let s = fresh();
 
   // --- text: stable (cleaned or final) and the open utterance ---
@@ -1983,24 +1983,25 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     schedule();
   };
 
-  // Where the text `count` characters before the cursor starts. Counted in the text itself:
-  // moving the cursor back one by one loses a step where a line wraps (Firefox) and takes a
-  // composed character for one.
-  const textBefore = (editor, cursor, count) => {
-    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT), nodes = [];
-    while (walker.nextNode() && cursor.comparePoint(walker.currentNode, 0) <= 0) nodes.push(walker.currentNode);
-    let place = [cursor.startContainer, cursor.startOffset], left = count;
-    while (nodes.length) {
-      const node = nodes.pop(), end = node === cursor.startContainer ? cursor.startOffset : node.length;
-      place = [node, Math.max(0, end - left)]; left -= end;
-      if (left <= 0) break;
-    }
-    return place;
+  // Where the live text shown so far is in the composer: [start, end], or null. Only that text is
+  // ever replaced, at the place it was written or just before the cursor. The editor may have drawn
+  // its content again since, without it: counting characters back then took the person's own words.
+  const plainSpaces = text => text.replace(/\u00a0/g, " ");
+  const placeOf = (content, cursor) => {
+    const text = plainSpaces(content), shown = plainSpaces(s.shown);
+    const start = [s.at, cursor - shown.length].find(at => at >= 0 && text.slice(at, at + shown.length) === shown);
+    return shown && start !== undefined ? [start, start + shown.length] : null;
+  };
+  // The node and offset of a place counted in the text. The cursor is not moved step by step for
+  // it: a step is lost where a line wraps (Firefox), and an emoji is one step but two characters.
+  const nodeAt = (editor, place) => {
+    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT); let left = place, last = null;
+    while (walker.nextNode()) { last = walker.currentNode; if (left <= last.length) return [last, left]; left -= last.length; }
+    return last ? [last, last.length] : [editor, 0];
   };
 
   // --- each write into the composer, through its own editing path ---
-  // replace: the characters just before the dictation cursor that this text replaces (the
-  // live text shown so far). An empty text removes them.
+  // replace: this text takes the place of the live text shown so far. An empty text removes it.
   const write = (text, replace = 0) => {
     const editor = document.getElementById("chat-input");
     if (!editor) return false;
@@ -2009,19 +2010,28 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     // The cursor recorded when dictation started, if the composer still holds it; else the end.
     const cursor = s.cursor;
     editor.focus({ preventScroll: true });
-    let before = "";
+    let before = "", gone = 0;
     if (textarea) {
       const end = editor.value.length;
       const at = cursor && typeof cursor.start === "number" && cursor.start <= end ? cursor : { start: end, end };
-      editor.setSelectionRange(Math.max(0, at.start - replace), Math.min(at.end, end));
+      const place = replace ? placeOf(editor.value, at.start) : null;
+      if (place) { editor.setSelectionRange(place[0], place[1]); gone = place[1] - place[0]; }
+      else editor.setSelectionRange(at.start, Math.min(at.end, end));
       before = editor.value.slice(0, editor.selectionStart);
     } else {
       const selection = getSelection();
       const kept = cursor && cursor.range && editor.contains(cursor.range.startContainer) && editor.contains(cursor.range.endContainer);
       const target = kept ? cursor.range : document.createRange();
       if (!kept) { target.selectNodeContents(editor); target.collapse(false); }
+      // Drawn again, the editor leaves the cursor on itself, before all the text: back to where the piece was.
+      else if (target.startContainer === editor && s.at) { target.setStart(...nodeAt(editor, s.at)); target.collapse(true); }
       selection.removeAllRanges(); selection.addRange(target);
-      if (replace) { selection.collapseToEnd(); const [node, offset] = textBefore(editor, selection.getRangeAt(0), replace); selection.setBaseAndExtent(node, offset, selection.focusNode, selection.focusOffset); }
+      if (replace) {
+        selection.collapseToEnd();
+        const upto = document.createRange(); upto.selectNodeContents(editor); upto.setEnd(selection.focusNode, selection.focusOffset);
+        const place = placeOf(editor.textContent, upto.toString().length);
+        if (place) { selection.setBaseAndExtent(...nodeAt(editor, place[0]), ...nodeAt(editor, place[1])); gone = place[1] - place[0]; }
+      }
       const range = selection.getRangeAt(0).cloneRange(); range.collapse(true); range.setStart(editor, 0);
       before = range.toString();
     }
@@ -2029,7 +2039,7 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     const length = textarea ? editor.value.length : editor.textContent.length;
     if (!value) {
       // Only the live text goes: the selection holds it.
-      if (replace) document.execCommand("delete");
+      if (gone) document.execCommand("delete");
       if (textarea) s.cursor = { start: editor.selectionEnd, end: editor.selectionEnd };
       else { const selection = getSelection(); s.cursor = selection.rangeCount && editor.contains(selection.anchorNode) ? { range: selection.getRangeAt(0).cloneRange() } : null; }
       s.written = "";
@@ -2037,7 +2047,7 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     }
     // Open WebUI's state follows the editor's own input handling (Tiptap or the textarea binding).
     let done = document.execCommand("insertText", false, value);
-    const grew = () => (textarea ? editor.value.length : editor.textContent.length) >= length - replace + value.length;
+    const grew = () => (textarea ? editor.value.length : editor.textContent.length) >= length - gone + value.length;
     if (!done || !grew()) {
       if (textarea) {
         editor.setRangeText(value, editor.selectionStart, editor.selectionEnd, "end");
@@ -2049,7 +2059,7 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
       done = grew();
     }
     // The next piece goes right after this one.
-    s.written = done ? value : "";
+    s.written = done ? value : ""; s.at = before.length;
     if (done) {
       if (textarea) s.cursor = { start: editor.selectionEnd, end: editor.selectionEnd };
       else { const selection = getSelection(); s.cursor = selection.rangeCount && editor.contains(selection.anchorNode) ? { range: selection.getRangeAt(0).cloneRange() } : null; }
