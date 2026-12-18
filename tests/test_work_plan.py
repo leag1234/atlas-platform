@@ -139,6 +139,26 @@ class TrackingTests(Isolated):
         plan.tool("switch_tool_group", "completed")
         self.assertEqual(plan.steps[1].calls, 1)
 
+    def test_a_refused_command_does_not_tick_the_delivery(self) -> None:
+        from services.orchestrator.work_remote_tools import not_run
+
+        for result, refused in (
+            (dict(state="failed", exit_code=126), True),
+            (dict(state="failed", exit_code=127), True),
+            (dict(state="timed_out", exit_code=-9), True),
+            (dict(state="cancelled"), True),
+            (dict(state="denied"), True),
+            (dict(state="failed", exit_code=1), False),
+            (dict(state="succeeded", exit_code=0), False),
+        ):
+            with self.subTest(result=result):
+                self.assertEqual(not_run(result), refused)
+        plan = self.plan()
+        plan.tool("remote_run", "failed")
+        plan.finish(True)
+        self.assertNotEqual(plan.steps[-1].status, "completed")
+        self.assertNotIn("completed", self.states(plan))
+
     def test_done_is_refused_without_a_tool_call(self) -> None:
         plan = self.plan()
         told = plan.update(

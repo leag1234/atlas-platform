@@ -605,6 +605,22 @@ async def follow(
     return result
 
 
+def not_run(result: dict[str, Any]) -> bool:
+    """A command that did not do its work: refused, not found, stopped or cut by time.
+
+    The tool call itself succeeded, so it carries no error, but nothing it was asked
+    for happened. 126 is a refused permission (the desktop application's `sudo` when
+    the person says no) and 127 a missing program, in every POSIX shell; any other
+    exit code may be an ordinary answer (grep finding nothing) and is the model's to
+    read. Used for the plan: a step whose only command was refused is not done
+    (staging 2026-12-18: "show you the folder" ticked after a refused sudo).
+    """
+    state = result.get("state")
+    return state in {"timed_out", "cancelled", "denied"} or (
+        state == "failed" and result.get("exit_code") in {126, 127}
+    )
+
+
 def approval_failed(tools: Any, machine: str, command: str, error: str) -> None:
     """Record a command the person approved that did not run, for the answer."""
     found = getattr(tools, "machine_approval_failures", None)
