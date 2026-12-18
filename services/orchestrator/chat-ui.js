@@ -1,4 +1,11 @@
 (() => {
+// Also on a plain http address of a local network, where browsers leave
+// crypto.randomUUID out (secure contexts only) and every chat request failed.
+const atlasId = () =>
+  typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) =>
+        (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16));
   "use strict";
   // Sovereignty: Open WebUI lets any user pick the browser "Web API" speech engine; in
   // Chrome it streams the microphone to Google. Atlas dictation never uses it, so the
@@ -204,7 +211,7 @@
       const locale = (localStorage.getItem("locale") || document.documentElement.lang || "").toLowerCase().split("-")[0];
       if (["en", "fr", "de", "es", "it", "nl"].includes(locale)) {
         const body = JSON.parse(options.body);
-        const cancel_id = crypto.randomUUID();
+        const cancel_id = atlasId();
         activeCancellation = cancel_id;
         options = { ...options, body: JSON.stringify({ ...body, ui_locale: locale, cancel_id }) };
       }
@@ -1324,7 +1331,7 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
       const storageKey = `atlas-code:${currentPath}`;
       let state;
       try { state = JSON.parse(sessionStorage.getItem(storageKey)); } catch { /* An unavailable saved session starts empty. */ }
-      if (!state?.id) state = { id: crypto.randomUUID(), imported: false, messages: [], queue: [] };
+      if (!state?.id) state = { id: atlasId(), imported: false, messages: [], queue: [] };
       let busy = false, controller, upload, shown = false, stopping = false;
       const panel = node("section", "atlas-code-panel"); panel.id = "atlas-code-panel"; panel.hidden = true; panel.setAttribute("aria-label", "Code workspace"); mounted = panel;
       const header = node("header", "atlas-code-header"), title = node("strong", "", "Code workspace"), session = node("span", "atlas-code-session"), status = node("span", "atlas-code-status", "Import a project to begin"), plan = node("ol", "atlas-code-plan"), transcript = node("div", "atlas-code-transcript"), footer = node("form", "atlas-code-composer"), input = node("textarea"), queue = node("div", "atlas-code-queue"), notice = node("p", "atlas-code-notice");

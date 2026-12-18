@@ -261,7 +261,7 @@ html.dark #atlas-project .atlas-project-file-card a {color:var(--atlas-accent,#8
 /* Owner request 2026-11-10: the project UI uses the chat's design tokens (colours, font, bubbles), not a palette of its own. */
 .atlas-project, #atlas-project, html.dark .atlas-project, html.dark #atlas-project {
   --project-bg:var(--atlas-chat-panel,var(--atlas-bg)); --project-card:var(--atlas-chat-panel,var(--atlas-bg)); --project-line:var(--atlas-border);
-  --project-ink:var(--atlas-text); --project-muted:var(--atlas-muted); --project-accent:var(--atlas-accent); --project-hover:var(--atlas-side);
+  --project-ink:var(--atlas-text); --project-muted:var(--atlas-muted); --project-accent:var(--atlas-accent,#c2410c); --project-hover:var(--atlas-side);
   font-family:var(--atlas-body-font); font-size:var(--atlas-ui-size);
 }
 /* Same frame as the chat's main panel: a rounded card with the same margins next to the sidebar. */
@@ -269,7 +269,7 @@ html.dark #atlas-project .atlas-project-file-card a {color:var(--atlas-accent,#8
 /* Conversation turns use the chat's message size; chrome keeps the interface size. */
 .atlas-project-turn { font-size:var(--atlas-body-size); }
 /* System dark mode follows the same tokens as the chat's dark theme. */
-@media(prefers-color-scheme:dark) { html:not(.light) .atlas-project, html:not(.light) #atlas-project { --project-bg:var(--atlas-chat-panel,var(--atlas-bg)); --project-card:var(--atlas-chat-panel,var(--atlas-bg)); --project-line:var(--atlas-border); --project-ink:var(--atlas-text); --project-muted:var(--atlas-muted); --project-accent:var(--atlas-accent); --project-hover:var(--atlas-side); } }
+@media(prefers-color-scheme:dark) { html:not(.light) .atlas-project, html:not(.light) #atlas-project { --project-bg:var(--atlas-chat-panel,var(--atlas-bg)); --project-card:var(--atlas-chat-panel,var(--atlas-bg)); --project-line:var(--atlas-border); --project-ink:var(--atlas-text); --project-muted:var(--atlas-muted); --project-accent:var(--atlas-accent,#c2410c); --project-hover:var(--atlas-side); } }
 /* Headings use the chat font instead of Inter. */
 .atlas-project :is(h1,h2,h3) { font-family:var(--atlas-font); }
 /* The user's message in a project looks like the chat's user bubble. */
@@ -279,7 +279,7 @@ html.dark #atlas-project .atlas-project-file-card a {color:var(--atlas-accent,#8
 /* Focus rings use the chat accent rather than the former project orange. */
 .atlas-project :focus-visible { outline-color:var(--atlas-accent); }
 /* Project dialogs live outside the project view (appended to the page body): they take the chat tokens too. */
-.atlas-project-dialog, html.dark .atlas-project-dialog { --project-bg:var(--atlas-bg); --project-card:var(--atlas-bg); --project-line:var(--atlas-border); --project-ink:var(--atlas-text); --project-muted:var(--atlas-muted); --project-accent:var(--atlas-accent); --project-hover:var(--atlas-side); background:var(--atlas-bg)!important; color:var(--atlas-text)!important; font-family:var(--atlas-body-font); }
+.atlas-project-dialog, html.dark .atlas-project-dialog { --project-bg:var(--atlas-bg); --project-card:var(--atlas-bg); --project-line:var(--atlas-border); --project-ink:var(--atlas-text); --project-muted:var(--atlas-muted); --project-accent:var(--atlas-accent,#c2410c); --project-hover:var(--atlas-side); background:var(--atlas-bg)!important; color:var(--atlas-text)!important; font-family:var(--atlas-body-font); }
 /* The project list in the chat sidebar sits outside the project view: one row per project, like the chat rows. */
 .atlas-project-host-projects .atlas-project-sidebar-row, .atlas-project-host-projects .atlas-project-sidebar-all { display:block; width:100%; border:0; margin:0; padding:7px 8px; border-radius:var(--atlas-radius-sm,8px); background:transparent; color:var(--atlas-text); font:inherit; font-size:14px; text-align:left; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; cursor:pointer; }
 .atlas-project-host-projects .atlas-project-sidebar-all { color:var(--atlas-muted); font-size:13px; }
@@ -330,7 +330,7 @@ html.dark .atlas-project-move-dialog form button:hover, html.dark .atlas-project
 /* Project surfaces appended to the page body (the move menu, row menus, dialogs) sit outside .atlas-project and #atlas-project:
    the project tokens are defined on the root too, so none of them resolves to an empty value. The move menu had no
    background at all and the conversation behind it showed through its entries (owner report 2026-11-13). */
-html { --project-bg:var(--atlas-bg); --project-card:var(--atlas-bg); --project-line:var(--atlas-border); --project-ink:var(--atlas-text); --project-muted:var(--atlas-muted); --project-accent:var(--atlas-accent); --project-hover:var(--atlas-side); }
+html { --project-bg:var(--atlas-bg); --project-card:var(--atlas-bg); --project-line:var(--atlas-border); --project-ink:var(--atlas-text); --project-muted:var(--atlas-muted); --project-accent:var(--atlas-accent,#c2410c); --project-hover:var(--atlas-side); }
 /* Menus over the chat use the raised surface in dark mode, like the native menus. */
 html.dark .atlas-project-move-menu, html.dark .atlas-project-row-menu { background:var(--atlas-surface); }
 /* The move menu is a column: its heading stays in place and only the project list scrolls. */
