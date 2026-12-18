@@ -72,6 +72,15 @@ def call(operation: str, auth: Json, **data: Any) -> Json:
             )
             if response.status_code != 200:
                 error = response.json().get("error", "runner_unavailable")
+                import logging
+
+                # The runner's own refusal, told apart from the project's checks.
+                logging.getLogger(__name__).warning(
+                    "runner_refused operation=%s status=%s error=%s",
+                    operation,
+                    response.status_code,
+                    str(error)[:40],
+                )
                 raise ProjectError(response.status_code, str(error))
             return dict(response.json())
     except (httpx.HTTPError, ValueError):
