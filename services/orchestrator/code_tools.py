@@ -936,7 +936,11 @@ class WorkTools(CodeTools):
                 "tool",
                 tool=call.name,
                 label=call.name,
-                status="failed" if result.get("error") else "completed",
+                # A refused or cut command did not do the work the plan waits for.
+                status="failed"
+                if result.get("error")
+                or (call.name == "remote_run" and work_remote_tools.not_run(result))
+                else "completed",
                 output=dict(
                     remote=result,
                     **({"error": result["error"]} if result.get("error") else {}),
