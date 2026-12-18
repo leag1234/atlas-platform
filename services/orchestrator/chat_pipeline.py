@@ -261,6 +261,23 @@ def retrieval_url() -> str:
     )
 
 
+def interface_task_log(kind: str, request: ChatRequest) -> None:
+    """The interface's side tasks (title, tags, follow-up questions) in the journal.
+
+    They quote the conversation, so in a Strict conversation they must stay on the
+    owned server like its answers: one line per task with the level it ran at and
+    whether the conversation was identified, never its text.
+    """
+    from packages import privacy
+
+    logging.getLogger(__name__).warning(
+        "interface_task kind=%s privacy=%s conversation=%s",
+        kind,
+        privacy.current(),
+        "identified" if getattr(request, "native_chat_id", "") else "unknown",
+    )
+
+
 async def source(key: str) -> dict[str, object]:
     async with aiohttp.ClientSession(
         timeout=aiohttp.ClientTimeout(total=5), trust_env=False
@@ -1436,6 +1453,7 @@ async def process(request: ChatRequest, item: Interaction) -> None:
         context_usage.parts.reset(components)
         context_usage.samples.reset(capture)
     if interface_task:
+        interface_task_log("task", request)
         # Raw JSON for the interface: no answer check applies to it.
         return
     from services.orchestrator import protected_text
@@ -2087,6 +2105,7 @@ async def _process_request(request: ChatRequest, item: Interaction) -> None:
     # It is auxiliary UI work, outside the agent loop: one bounded call to the
     # fast profile (ATLAS_MODEL_TITLES=1), or the question's own words.
     if is_title_task(request.user_text):
+        interface_task_log("title", request)
         answer, cost = await title_answer(request.user_text, request.lang)
         item.reponse = answer
         item.state, item.task_type, item.cout_eur = "done", "title", float(cost)
