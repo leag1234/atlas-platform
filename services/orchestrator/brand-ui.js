@@ -5,9 +5,12 @@
     localStorage.setItem('atlas-sidebar-default', '1');
     if (window.innerWidth >= 1024) localStorage.setItem('sidebar', 'true');
   }
+  // The first visit takes the browser's language, as the interface names it (fr-FR, not fr).
+  // Another language is left to the interface itself: never French by default.
   if (!localStorage.getItem('locale')) {
-    const language = (navigator.language || 'fr').split('-')[0];
-    localStorage.setItem('locale', ['fr','en','de','es','it'].includes(language) ? language : 'fr');
+    const supported = { fr: 'fr-FR', en: 'en-US', de: 'de-DE', es: 'es-ES', it: 'it-IT' };
+    const preferred = (navigator.languages || [navigator.language]).find(value => supported[String(value).split('-')[0]]);
+    if (preferred) localStorage.setItem('locale', supported[preferred.split('-')[0]]);
   }
   const sourcePaths = new Set([
     '/favicon.png',
