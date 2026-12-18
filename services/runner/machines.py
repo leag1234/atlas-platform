@@ -183,6 +183,9 @@ class Enrolment(Input):
     os: Literal["linux", "macos"]
     arch: str = Field(min_length=1, max_length=40)
     work_root: str = Field(min_length=2, max_length=500)
+    # "atlas-desktop": the desktop application answers `atlas-bridge probe|helper`
+    # itself, so the computer needs no Python. "script": the connect command.
+    agent: Literal["script", "atlas-desktop"] = "script"
 
     @field_validator("nonce")
     @classmethod

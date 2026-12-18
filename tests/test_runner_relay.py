@@ -504,6 +504,116 @@ class EnrolmentTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 Enrolment.model_validate(dict(valid, **change))
         self.assertEqual(valid_project_dir("/srv/app/"), "/srv/app")
+        self.assertEqual(Enrolment.model_validate(valid).agent, "script")
+        desktop = dict(valid, agent="atlas-desktop")
+        self.assertEqual(Enrolment.model_validate(desktop).agent, "atlas-desktop")
+        with self.assertRaises(ValueError):
+            Enrolment.model_validate(dict(valid, agent="other"))
+
+
+class NativeHelperTests(unittest.TestCase):
+    """A computer connected by the desktop application is driven without Python."""
+
+    class Link:
+        def __init__(self, native: bool, answer: str) -> None:
+            self.sent: list[tuple[str, bytes | None]] = []
+            self.is_native, self.answer = native, answer
+
+        def relayed(self) -> bool:
+            return True
+
+        def native(self) -> bool:
+            return self.is_native
+
+        def run(self, command: str, data: bytes | None = None, **_: Any) -> bytes:
+            self.sent.append((command, data))
+            return self.answer.encode()
+
+    def auth(self) -> dict[str, Any]:
+        return dict(
+            org_id=MACHINE,
+            project_id=MACHINE,
+            session=dict(id=MACHINE),
+            target=dict(transport="relay", work_root=FOLDER),
+        )
+
+    def test_the_desktop_application_gets_its_own_command(self) -> None:
+        broker = Broker.__new__(Broker)
+        for native, expected in ((True, "atlas-bridge helper"), (False, "python3 -c ")):
+            link = self.Link(native, json.dumps(dict(state="running")))
+            found = broker.helper(link, FOLDER, dict(operation="status"), self.auth())  # type: ignore[arg-type]
+            self.assertEqual(found["state"], "running")
+            command, data = link.sent[0]
+            self.assertTrue(command.startswith(expected), command)
+            assert data is not None
+            request = json.loads(data)
+            self.assertEqual(request["root"], FOLDER)
+            self.assertTrue(request["in_place"])
+            self.assertTrue(request["control"].startswith("~/.atlas/runs/"))
+
+    def test_the_probe_asks_the_application_and_checks_the_system(self) -> None:
+        from services.runner.ssh import SSH
+
+        with tempfile.TemporaryDirectory() as folder:
+            target = dict(
+                id=MACHINE,
+                transport="relay",
+                agent="atlas-desktop",
+                os="macos",
+                work_root=FOLDER,
+            )
+            ssh = SSH(None, Path(folder), MACHINE, target)  # type: ignore[arg-type]
+            answer = dict(
+                os="macos",
+                arch="aarch64",
+                free_bytes=5,
+                git="git version 2",
+                agent="atlas-desktop",
+            )
+            with patch.object(
+                SSH, "run", return_value=json.dumps(answer).encode()
+            ) as run:
+                found = ssh.probe()
+            run.assert_called_once_with("atlas-bridge probe")
+            self.assertEqual(
+                found,
+                dict(
+                    status="available",
+                    os="macos",
+                    arch="aarch64",
+                    free_bytes=5,
+                    git="git version 2",
+                ),
+            )
+            with patch.object(
+                SSH, "run", return_value=json.dumps(dict(answer, os="linux")).encode()
+            ):
+                with self.assertRaises(RunnerError):
+                    ssh.probe()
+            plain = dict(target, agent="script")
+            self.assertFalse(SSH(None, Path(folder), MACHINE, plain).native())  # type: ignore[arg-type]
+
+    def test_forgetting_a_session_only_removes_atlas_records(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.dict(os.environ, {"HOME": folder}),
+        ):
+            project = Path(folder) / "orbit"
+            project.mkdir()
+            (project / "keep.txt").write_text("mine")
+            runs = Path(folder) / ".atlas/runs/session"
+            runs.mkdir(parents=True)
+            (runs / "state.json").write_text("{}")
+            found = remote_process.main(
+                dict(root=str(project), control=str(runs), operation="forget")
+            )
+            self.assertEqual(found, dict(state="closed"))
+            self.assertFalse(runs.exists())
+            self.assertTrue((project / "keep.txt").exists())
+            remote_process.main(
+                dict(root=str(project), control=str(project), operation="forget")
+            )
+            self.assertTrue((project / "keep.txt").exists())
 
 
 class ScriptTests(unittest.TestCase):

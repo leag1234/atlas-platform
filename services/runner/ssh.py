@@ -135,6 +135,10 @@ class SSH:
         """A connected computer, reached through the Atlas relay."""
         return self.target.get("transport") == "relay"
 
+    def native(self) -> bool:
+        """A computer connected by the desktop application, which has its own helper."""
+        return self.relayed() and self.target.get("agent") == "atlas-desktop"
+
     def login(self) -> str:
         """The SSH user: the account, or the session a connected computer announced."""
         if not self.relayed():
@@ -382,6 +386,14 @@ class SSH:
     def probe(self) -> Json:
         import json
 
+        if self.native():
+            found: Json = json.loads(self.run("atlas-bridge probe"))
+            if found.get("os") != self.target.get("os"):
+                raise RunnerError("unsupported_target_os")
+            return dict(
+                status="available",
+                **{k: found.get(k) for k in ("os", "arch", "free_bytes", "git")},
+            )
         script = (
             "import json,platform,shutil,subprocess; print(json.dumps(dict(os=platform.system().lower(),arch=platform.machine(),free_bytes=shutil.disk_usage("
             + repr(self.target["work_root"])
