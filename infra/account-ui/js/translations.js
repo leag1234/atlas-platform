@@ -3,6 +3,7 @@
 
   const translations = {
     fr: {
+      "field.identifier": "Identifiant ou adresse e-mail",
       "app.name": "Atlas",
       "language.label": "Langue",
       "signup.title": "Créer un compte",
@@ -83,6 +84,7 @@
       "message.1070011": "Code de vérification"
     },
     en: {
+      "field.identifier": "Name or e-mail address",
       "app.name": "Atlas",
       "language.label": "Language",
       "signup.title": "Create an account",
@@ -163,6 +165,7 @@
       "message.1070011": "Verification code"
     },
     de: {
+      "field.identifier": "Name oder E-Mail-Adresse",
       "app.name": "Atlas",
       "language.label": "Sprache",
       "signup.title": "Konto erstellen",
@@ -243,6 +246,7 @@
       "message.1070011": "Bestätigungscode"
     },
     es: {
+      "field.identifier": "Nombre o correo electrónico",
       "app.name": "Atlas",
       "language.label": "Idioma",
       "signup.title": "Crear una cuenta",
@@ -323,6 +327,7 @@
       "message.1070011": "Código de verificación"
     },
     it: {
+      "field.identifier": "Nome o indirizzo e-mail",
       "app.name": "Atlas",
       "language.label": "Lingua",
       "signup.title": "Crea un account",

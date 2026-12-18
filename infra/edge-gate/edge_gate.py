@@ -51,6 +51,11 @@ KRATOS_CACHE_SECONDS = 5
 KRATOS_FAILURE_SECONDS = 1
 KRATOS_CACHE_SIZE = 1024
 KRATOS_TIMEOUT = 2
+# Sign-in from the page (POST /login): a body this size at most, and after FAILURES_ALLOWED
+# wrong passwords for one name, FAILURE_PAUSE seconds before the next try is even checked.
+LOGIN_BODY_BYTES = 4096
+FAILURES_ALLOWED = 5
+FAILURE_PAUSE = 60
 
 
 def htpasswd_table(path: str) -> Any:
@@ -82,6 +87,11 @@ class Gate:
         self.verified: dict[str, tuple[str, float]] = {}
         # sha256(session cookie) -> (member, display name, verified_at): whoami once per 5 s.
         self.kratos_verified: dict[str, tuple[str | None, str | None, float]] = {}
+        # name -> (wrong passwords in a row, time of the last one), for the sign-in page.
+        self.failures: dict[str, tuple[int, float]] = {}
+        self.email_domain = os.environ.get(
+            "ATLAS_GATE_EMAIL_DOMAIN", "atlas.indidea.org"
+        )
 
     def table(self) -> Any:
         mtime = os.stat(self.path).st_mtime
@@ -112,6 +122,34 @@ class Gate:
                         return name_
             except (ValueError, UnicodeDecodeError):
                 return None
+        return None
+
+    def password_member(self, identifier: str, password: str) -> str | None:
+        """The member a name and password from the sign-in page belong to, or None.
+
+        The name may be written as the interface shows it (name@domain). Repeated wrong
+        passwords for one name are paused, so the page cannot be used to guess them.
+        """
+        name = identifier.strip()
+        suffix = "@" + self.email_domain
+        if name.lower().endswith(suffix.lower()):
+            name = name[: -len(suffix)]
+        if not name or len(name) > 200 or not password or len(password) > 1024:
+            return None
+        now = time.time()
+        with self.lock:
+            count, last = self.failures.get(name, (0, 0.0))
+            if count >= FAILURES_ALLOWED and now - last < FAILURE_PAUSE:
+                return None
+        table = self.table()
+        if name in table.users() and table.check_password(name, password):
+            with self.lock:
+                self.failures.pop(name, None)
+            return name
+        with self.lock:
+            if len(self.failures) > 10000:
+                self.failures.clear()
+            self.failures[name] = (count + 1, now)
         return None
 
     def basic_member(self, header: str) -> str | None:
@@ -209,7 +247,9 @@ class Gate:
             )
         with self.lock:
             if len(self.kratos_verified) >= KRATOS_CACHE_SIZE:
-                oldest = min(self.kratos_verified, key=lambda item: self.kratos_verified[item][1])
+                oldest = min(
+                    self.kratos_verified, key=lambda item: self.kratos_verified[item][1]
+                )
                 del self.kratos_verified[oldest]
             self.kratos_verified[key] = (member, display_name, time.monotonic())
         return member, display_name
@@ -217,7 +257,9 @@ class Gate:
     def cache_kratos_failure(self, key: str) -> None:
         with self.lock:
             if len(self.kratos_verified) >= KRATOS_CACHE_SIZE:
-                oldest = min(self.kratos_verified, key=lambda item: self.kratos_verified[item][1])
+                oldest = min(
+                    self.kratos_verified, key=lambda item: self.kratos_verified[item][1]
+                )
                 del self.kratos_verified[oldest]
             self.kratos_verified[key] = (None, None, time.monotonic())
 
@@ -238,7 +280,9 @@ def handler(gate: Gate) -> type[BaseHTTPRequestHandler]:
             fresh = None
             display_name = None
             if member is None:
-                member, display_name = gate.kratos_member(self.headers.get("Cookie", ""))
+                member, display_name = gate.kratos_member(
+                    self.headers.get("Cookie", "")
+                )
             if member is None:
                 member = gate.basic_member(authorization)
                 if member is not None:
@@ -246,6 +290,42 @@ def handler(gate: Gate) -> type[BaseHTTPRequestHandler]:
             if member is None:
                 return self.answer(401, "")
             return self.answer(200, member, fresh, display_name)
+
+        def do_POST(self) -> None:  # noqa: N802 (http.server API)
+            # The sign-in page (/account/gate/sign-in through nginx): the same members as
+            # Basic, in a form of Atlas instead of the browser's own password box.
+            if self.path != "/login":
+                return self.reply(404, {"error": "not_found"})
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0 or length > LOGIN_BODY_BYTES:
+                return self.reply(400, {"error": "invalid_request"})
+            try:
+                body = json.loads(self.rfile.read(length))
+                identifier, password = str(body["identifier"]), str(body["password"])
+            except (ValueError, KeyError, TypeError):
+                return self.reply(400, {"error": "invalid_request"})
+            member = gate.password_member(identifier, password)
+            if member is None:
+                return self.reply(401, {"error": "invalid_credentials"})
+            cookie = gate.sign(member, int(time.time()) + LIFETIME)
+            return self.reply(
+                200,
+                {"ok": True},
+                f"{COOKIE}={cookie}; Path=/; Max-Age={LIFETIME}; HttpOnly; Secure; SameSite=Lax",
+            )
+
+        def reply(
+            self, status: int, value: dict[str, Any], cookie: str | None = None
+        ) -> None:
+            data = json.dumps(value).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            if cookie:
+                self.send_header("Set-Cookie", cookie)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
 
         def answer(
             self,

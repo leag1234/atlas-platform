@@ -241,10 +241,82 @@
     return { response, body };
   }
 
+  // Where to go once signed in: a path of this site only, never another site.
+  function returnTo() {
+    const value = new URLSearchParams(global.location.search).get("return_to") || "/";
+    return value.startsWith("/") && !value.startsWith("//") && !value.startsWith("/\\") ? value : "/";
+  }
+
+  // The sign-in form of a server without self-service accounts: its members (the names an
+  // operator created) sign in here too, checked by the front door.
+  let gateOnly = false;
+  function renderGateForm() {
+    gateOnly = true;
+    for (const link of document.querySelectorAll(".account-links a[href*='sign-up'], .account-links a[href*='recovery']")) {
+      link.closest("li").hidden = true;
+    }
+    renderFlow({ ui: { nodes: [
+      { type: "input", attributes: { name: "identifier", type: "text", required: true, autocomplete: "username" }, meta: { label: { id: "field.identifier" } } },
+      { type: "input", attributes: { name: "password", type: "password", required: true, autocomplete: "current-password" }, meta: { label: { id: "1070001" } } },
+      { type: "input", attributes: { name: "method", type: "submit", value: "password" }, meta: { label: { id: "1040002" } } }
+    ] } });
+  }
+
+  // A page opened without its flow starts one: the address alone is enough to sign in.
+  async function startFlow() {
+    const kind = { "sign-in": "login", "sign-up": "registration", recovery: "recovery", verification: "verification" }[page];
+    if (!kind) return null;
+    const after = page === "sign-in" ? "?return_to=" + encodeURIComponent(global.location.origin + returnTo()) : "";
+    try {
+      const { response, body } = await requestJson("/account/api/self-service/" + kind + "/browser" + after, {
+        credentials: "include",
+        headers: { Accept: "application/json" }
+      });
+      if (response.ok && body && body.id) {
+        const url = new URL(global.location.href);
+        url.searchParams.set("flow", body.id);
+        global.history.replaceState(null, "", url);
+        return body;
+      }
+      if (response.status === 400 && body && body.error && body.error.id === "session_already_available") {
+        global.location.assign(returnTo());
+        return null;
+      }
+    } catch (error) {
+      // No self-service accounts on this server: handled below.
+    }
+    if (page === "sign-in") renderGateForm();
+    else showMessages([{ id: "error.missing-flow", text: translate("error.missing-flow") }], true);
+    return null;
+  }
+
+  async function gateSignIn(identifier, password) {
+    const response = await fetch("/account/gate/sign-in", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ identifier, password })
+    });
+    if (response.ok) {
+      global.location.assign(returnTo());
+      return true;
+    }
+    return false;
+  }
+
   async function loadFlow() {
     const flowId = new URLSearchParams(global.location.search).get("flow");
     if (!flowId) {
-      showMessages([{ id: "error.missing-flow", text: translate("error.missing-flow") }], true);
+      setBusy(true, "status.loading");
+      try {
+        const started = await startFlow();
+        if (started) {
+          renderFlow(started);
+          if (page === "sign-up") await prepareSignup(started);
+        }
+      } finally {
+        setBusy(false);
+      }
       return;
     }
     setBusy(true, "status.loading");
@@ -420,6 +492,20 @@
 
   async function submitFlow(event) {
     event.preventDefault();
+    const values = collectValues(event.submitter);
+    if (gateOnly) {
+      setBusy(true, "status.loading");
+      try {
+        if (!(await gateSignIn(values.identifier || "", values.password || ""))) {
+          showMessages([{ id: "4000006", text: translate("message.4000006") }], true);
+        }
+      } catch (error) {
+        showMessages([{ id: "status.network", text: translate("status.network") }], true);
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     const flowId = new URLSearchParams(global.location.search).get("flow");
     if (!flowId) {
       showMessages([{ id: "error.missing-flow", text: translate("error.missing-flow") }], true);
@@ -439,9 +525,13 @@
             "Content-Type": "application/json",
             "X-CSRF-Token": csrf ? csrf.value : ""
           },
-          body: JSON.stringify(collectValues(event.submitter))
+          body: JSON.stringify(values)
         }
       );
+      // A member created by an operator has no self-service account: the front door knows them.
+      if (page === "sign-in" && !response.ok && (await gateSignIn(values.identifier || "", values.password || ""))) {
+        return;
+      }
       // A successful sign-up answers with the session and continue_with (no form):
       // the verification step comes first, whatever the shape of the body.
       const verification = body && page === "sign-up"

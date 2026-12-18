@@ -362,6 +362,43 @@ class GateTests(unittest.TestCase):
         status, headers = self.ask(Cookie="ory_kratos_session=fictional-session-value")
         self.assertEqual(status, 401)
 
+    def sign_in(self, identifier: str, password: str) -> tuple[int, Any, Any]:
+        data = json.dumps({"identifier": identifier, "password": password}).encode()
+        request = urllib.request.Request(
+            self.base + "/login", data, {"Content-Type": "application/json"}
+        )
+        try:
+            with urllib.request.urlopen(request) as reply:
+                return reply.status, reply.headers, json.load(reply)
+        except urllib.error.HTTPError as error:
+            return error.code, error.headers, json.load(error)
+
+    def test_the_sign_in_page_gets_the_member_cookie(self) -> None:
+        status, headers, body = self.sign_in("ada@atlas.indidea.org", "first-pass")
+        self.assertEqual((status, body), (200, {"ok": True}))
+        cookie = headers["Set-Cookie"]
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("Secure", cookie)
+        value = cookie.split(";", 1)[0]
+        self.assertEqual(self.ask(Cookie=value)[0], 200)
+        self.assertEqual(self.sign_in("linus", "second-pass")[0], 200)
+
+    def test_wrong_passwords_are_refused_then_paused(self) -> None:
+        for _ in range(edge_gate.FAILURES_ALLOWED):
+            status, headers, body = self.sign_in("ada", "wrong")
+            self.assertEqual((status, body), (401, {"error": "invalid_credentials"}))
+            self.assertIsNone(headers.get("Set-Cookie"))
+        # Paused: even the right password waits, and another member is not affected.
+        self.assertEqual(self.sign_in("ada", "first-pass")[0], 401)
+        self.assertEqual(self.sign_in("linus", "second-pass")[0], 200)
+        self.assertEqual(self.sign_in("nobody", "first-pass")[0], 401)
+
+    def test_a_malformed_sign_in_is_refused(self) -> None:
+        request = urllib.request.Request(self.base + "/login", b"not json", {})
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(request)
+        self.assertEqual(caught.exception.code, 400)
+
     def test_the_atlas_cookie_takes_precedence_over_kratos(self) -> None:
         _, base = self.start_kratos(
             self.kratos_response(True, True, "fictional-identity-other")

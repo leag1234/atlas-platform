@@ -407,6 +407,40 @@ class AccountPagesBrowserTest(unittest.TestCase):
         )
         self.assertEqual(self.errors, [])
 
+    def test_sign_in_without_self_service_accounts_uses_the_front_door(self) -> None:
+        sent: list[Any] = []
+
+        def gate(route: Any) -> None:
+            sent.append(route.request.post_data_json)
+            route.fulfill(
+                status=200, content_type="application/json", body='{"ok":true}'
+            )
+
+        self.context.route("**/account/gate/sign-in", gate)
+        self.page.goto(ORIGIN + "/account/pages/sign-in.html?return_to=/c/fictional")
+        self.page.get_by_label("Identifiant ou adresse e-mail").fill("ada")
+        self.page.get_by_label("Mot de passe").fill("first-pass")
+        with self.page.expect_request("**/c/fictional"):
+            self.page.get_by_role("button", name="Se connecter").click()
+        self.assertEqual(sent, [{"identifier": "ada", "password": "first-pass"}])
+        self.assertTrue(self.page.locator("a[href*='sign-up']").is_hidden())
+        self.assertEqual(self.errors, [])
+
+    def test_sign_in_never_returns_to_another_site(self) -> None:
+        self.context.route(
+            "**/account/gate/sign-in",
+            lambda route: route.fulfill(
+                status=200, content_type="application/json", body="{}"
+            ),
+        )
+        self.page.goto(
+            ORIGIN + "/account/pages/sign-in.html?return_to=//elsewhere.test/x"
+        )
+        self.page.get_by_label("Identifiant ou adresse e-mail").fill("ada")
+        self.page.get_by_label("Mot de passe").fill("first-pass")
+        with self.page.expect_request(ORIGIN + "/"):
+            self.page.get_by_role("button", name="Se connecter").click()
+
     def test_settings_delete_is_disabled_behind_config_flag(self) -> None:
         self.page.goto(ORIGIN + "/account/pages/settings.html")
         self.page.wait_for_selector("[data-account-delete]")

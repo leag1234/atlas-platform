@@ -41,6 +41,26 @@ gate = f"""    # Front door: edge_gate.py checks the HTTP Basic credentials agai
          proxy_set_header X-Original-Uri $request_uri;
      }}
 
+    # A visitor who is not signed in and opens a page gets the sign-in page of Atlas, not the
+    # browser's password box; other requests (scripts, API calls) still get the Basic challenge.
+    error_page 401 = @atlas_sign_in;
+    location @atlas_sign_in {{
+        if ($http_accept ~* "text/html") {{
+            return 302 /account/pages/sign-in?return_to=$request_uri;
+        }}
+        add_header WWW-Authenticate 'Basic realm="Atlas"' always;
+        return 401;
+    }}
+
+    # The sign-in page checks a member's name and password here (edge_gate.py /login).
+    location = /account/gate/sign-in {{
+        auth_request off;
+        limit_req zone={prefix}_sign_in burst=5 nodelay;
+        limit_req_status 429;
+        proxy_pass http://127.0.0.1:{port}/login;
+        proxy_set_header Content-Type $http_content_type;
+    }}
+
     location = /_atlas_gate_api {{
         internal;
         auth_request off;
@@ -51,6 +71,10 @@ gate = f"""    # Front door: edge_gate.py checks the HTTP Basic credentials agai
         proxy_set_header Cookie $http_cookie;
     }}
 """
+# One zone per instance for the sign-in page: a few tries a minute per address.
+text = (
+    f"limit_req_zone $binary_remote_addr zone={prefix}_sign_in:1m rate=10r/m;\n" + text
+)
 text = sub(
     "server auth_basic",
     r'    auth_basic "[^"]+";\n    auth_basic_user_file [^;]+;\n',
@@ -95,7 +119,7 @@ text = sub(
 )
 text = sub(
     "welcome cache",
-    r'(location = /welcome\.html \{[^}]*try_files[^\n]*\n)',
+    r"(location = /welcome\.html \{[^}]*try_files[^\n]*\n)",
     r'\1        add_header Cache-Control "no-store" always;\n',
     text,
 )

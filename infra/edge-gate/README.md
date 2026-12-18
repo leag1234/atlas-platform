@@ -19,6 +19,11 @@ the page makes; the interface's own calls got 401 and a Chrome member never got 
   failures for at most 1 second. Credential order is `atlas_gate`, Kratos session, then Basic, so a
   Kratos outage cannot lock out cookie or Basic members. When the setting is unset, behaviour
   is unchanged.
+- Sign-in page: `POST /login` with `{"identifier", "password"}` checks the same htpasswd members
+  (a name may be written `name@ATLAS_GATE_EMAIL_DOMAIN`) and answers with the `atlas_gate` cookie,
+  so the account sign-in page (`infra/account-ui`, `/account/pages/sign-in`) also signs in members
+  created by an operator, and is the only sign-in form a server without Kratos needs. After 5 wrong
+  passwords in a row for one name, that name waits 60 s; nginx also limits the route per address.
 - `gate_vhost.py SRC DST PORT PREFIX`: rewrites an Atlas vhost from `auth_basic` to the gate
   (server-level `auth_request`, `auth_request off` where `auth_basic off` was, the API-key
   location on `/_atlas_gate_api`, member and display-name headers and role map on
@@ -26,7 +31,8 @@ the page makes; the interface's own calls got 401 and a Chrome member never got 
   Kratos session cookie, so a signed-in member bypasses the cached welcome page, and the
   welcome response is sent with `Cache-Control: no-store`. When self-service signup is enabled,
   the welcome links use the Kratos login and registration flows; operator accounts keep the
-  Basic-auth path. `ATLAS_GATE_EMAIL_DOMAIN`
+  Basic-auth path. A visitor without a session who opens a page is sent to `/account/pages/sign-in`
+  (`error_page 401`); other requests still get the Basic challenge. `ATLAS_GATE_EMAIL_DOMAIN`
   (default `atlas.indidea.org`) is the stable identity-header suffix and the domain used by
   account deletion to find the member's interface user.
 - `atlas-edge-gate.service.example`: one unit per instance (port, htpasswd, secret file, realm),
