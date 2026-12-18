@@ -590,9 +590,8 @@ class NativeHelperTests(unittest.TestCase):
             ):
                 with self.assertRaises(RunnerError):
                     ssh.probe()
-            self.assertFalse(
-                SSH(None, Path(folder), MACHINE, dict(target, agent="script")).native()
-            )  # type: ignore[arg-type]
+            plain = dict(target, agent="script")
+            self.assertFalse(SSH(None, Path(folder), MACHINE, plain).native())  # type: ignore[arg-type]
 
     def test_forgetting_a_session_only_removes_atlas_records(self) -> None:
         with (
