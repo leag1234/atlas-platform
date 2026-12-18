@@ -1,9 +1,10 @@
 :root {
   color-scheme: light dark;
   --atlas-ink: #1a1a18;
-  --atlas-surface: #ffffff;
-  --atlas-muted: #5f5f5b;
-  --atlas-border: #d9d9d4;
+  --atlas-surface: #faf9f6;
+  --atlas-card: #fffefa;
+  --atlas-muted: #6b6a64;
+  --atlas-border: #e3e1db;
   --atlas-accent: #c2410c;
   --atlas-danger: #b42318;
   --atlas-focus: #111827;
@@ -11,11 +12,12 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --atlas-ink: #f4f4f1;
-    --atlas-surface: #171716;
-    --atlas-muted: #a3a39d;
-    --atlas-border: #41413d;
-    --atlas-accent: #f97316;
+    --atlas-ink: #edece8;
+    --atlas-surface: #1b1b19;
+    --atlas-card: #242422;
+    --atlas-muted: #a6a59d;
+    --atlas-border: #3a3a35;
+    --atlas-accent: #e05a2b;
     --atlas-danger: #ff8a80;
     --atlas-focus: #ffffff;
   }
@@ -135,3 +137,29 @@ body {
 dialog:not([open]) {
   display: none;
 }
+
+/* Atlas look (2026-12-18): the same card, field and button as the desktop application's first screen. */
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif; font-size: .9375rem; }
+.account-shell { gap: 1.75rem; }
+.account-brand { justify-self: center; }
+.account-brand img { width: 2.75rem; height: 2.75rem; }
+.account-brand span { font-size: 1.75rem; letter-spacing: -.01em; }
+.account-card { padding: 1.75rem; gap: 1.125rem; border-radius: 1.125rem; background: var(--atlas-card); box-shadow: 0 8px 30px #0000000d; }
+.account-card h1 { font-size: 1.25rem; font-weight: 600; }
+.account-field label { font-weight: 500; font-size: .8125rem; }
+.account-field input { border-radius: .625rem; background: transparent; padding: .6875rem .75rem; }
+.account-field input:focus-visible { outline: 2px solid var(--atlas-accent); outline-offset: 1px; border-color: transparent; }
+.account-fields > button[type="submit"], .account-actions button, .account-continue a {
+  width: 100%; min-height: 2.75rem; margin-top: .25rem; border: 0; border-radius: .625rem;
+  background: var(--atlas-accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; text-align: center; text-decoration: none;
+  display: grid; place-items: center;
+}
+.account-fields > button[type="submit"]:disabled { opacity: .6; cursor: progress; }
+.account-fields > button[type="submit"]:focus-visible { outline: 2px solid var(--atlas-ink); outline-offset: 2px; }
+.account-status { background: transparent; padding: 0; color: var(--atlas-danger); font-size: .875rem; }
+.account-status ul { margin: 0; padding: 0; list-style: none; }
+.account-status:not(.account-error) { color: var(--atlas-muted); }
+.account-links { font-size: .875rem; }
+.account-language { border: 0; padding: 0; background: transparent; color: var(--atlas-muted); font-size: .8125rem; display: flex; gap: .5rem; align-items: center; }
+.account-language select { font: inherit; color: inherit; background: transparent; border: 1px solid var(--atlas-border); border-radius: .375rem; padding: .125rem .25rem; }
+.atlas-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
