@@ -17,7 +17,10 @@ from services.orchestrator.dev_inference import chat
 from services.orchestrator.dev_input import SemanticFieldError, StorageRefusal
 from api_routing import select_public_model
 
-KEY_DEFAULT_OUTPUT_TOKENS = 16384
+# The most this API accepts. Codex sends no max_output_tokens and treats a cut answer as
+# a failure it asks again for, identically: four answers stopped at 16384 tokens ended one
+# client run with nothing done (2026-12-17). OpenAI applies no lower default.
+KEY_DEFAULT_OUTPUT_TOKENS = 32768
 
 
 async def respond(request: Request) -> Response:
