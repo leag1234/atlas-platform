@@ -225,13 +225,31 @@ class RemoteWork:
             auth["jump"] = self.registry.get("targets", target["jump_target_id"])
         return auth
 
+    def settle_stale(self, session: Json) -> None:
+        """Close a session idle for a day, before new work in the project.
+
+        A machine that cannot be reached any more (switched off for good, a
+        lab computer that no longer exists) must never stop work on the
+        machines that are there: its session is closed here and its records
+        stay on that machine (staging 2026-12-18: three idle sessions on a
+        vanished computer refused every command to a connected Mac).
+        """
+        try:
+            close(self.scope, session["work_session_id"], session["target_id"])
+        except ProjectError as exc:
+            error = str(exc.body.get("error") or "unknown")
+            refused(dict(id=session["target_id"]), "stale_session", error)
+            value = dict(session, state="closed", closed_at=timestamp(), cleanup=error)
+            self.registry.save("sessions", value)
+            self.audit("runner_session_closed", value)
+
     def session(self, target: Json, work_session: Json) -> Json:
         stale = self.scope.db.execute(
             "SELECT data FROM atlas_projects.runner_sessions WHERE org_id=%s AND project_id=%s AND data->>'state'<>'closed' AND (data->>'last_activity')::timestamptz < now()-interval '24 hours'",
             (self.registry.org, self.scope.project_id),
         ).fetchall()
         for row in stale:
-            close(self.scope, row["data"]["work_session_id"], row["data"]["target_id"])
+            self.settle_stale(dict(row["data"]))
         rows = self.scope.db.execute(
             "SELECT data FROM atlas_projects.runner_sessions WHERE org_id=%s AND project_id=%s AND data->>'work_session_id'=%s AND data->>'target_id'=%s AND data->>'state'<>'closed' FOR UPDATE",
             (

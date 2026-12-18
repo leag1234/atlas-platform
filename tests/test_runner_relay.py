@@ -552,6 +552,62 @@ class EnrolmentTests(unittest.TestCase):
                 )
 
 
+class StaleSessionTests(unittest.TestCase):
+    """An idle session on a machine that is gone never blocks work elsewhere."""
+
+    def remote(self) -> tuple[Any, list[dict[str, Any]], list[str]]:
+        from services.retrieval.project_runners import RemoteWork
+
+        saved: list[dict[str, Any]] = []
+        audited: list[str] = []
+
+        class Registry:
+            def save(
+                self, kind: str, value: dict[str, Any], create: bool = False
+            ) -> None:
+                saved.append(dict(value, kind=kind))
+
+        remote: Any = RemoteWork.__new__(RemoteWork)
+        remote.scope = object()
+        remote.registry = Registry()
+        remote.audit = lambda event, value: audited.append(event)
+        return remote, saved, audited
+
+    def test_an_unreachable_machine_closes_its_idle_session_here(self) -> None:
+        from services.retrieval import project_runners
+        from services.retrieval.project_identity import ProjectError
+
+        remote, saved, audited = self.remote()
+        session = dict(
+            id="s1", work_session_id="w1", target_id=MACHINE, state="open", revision=1
+        )
+        with patch.object(
+            project_runners,
+            "close",
+            side_effect=ProjectError(409, "machine_not_connected"),
+        ):
+            remote.settle_stale(session)
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["state"], "closed")
+        self.assertEqual(saved[0]["cleanup"], "machine_not_connected")
+        self.assertEqual(saved[0]["kind"], "sessions")
+        self.assertEqual(audited, ["runner_session_closed"])
+
+    def test_a_reachable_machine_is_closed_by_the_usual_path(self) -> None:
+        from services.retrieval import project_runners
+
+        remote, saved, audited = self.remote()
+        session = dict(
+            id="s1", work_session_id="w1", target_id=MACHINE, state="open", revision=1
+        )
+        with patch.object(
+            project_runners, "close", return_value=dict(state="closed")
+        ) as closed:
+            remote.settle_stale(session)
+        closed.assert_called_once()
+        self.assertEqual(saved, [])
+
+
 class NativeHelperTests(unittest.TestCase):
     """A computer connected by the desktop application is driven without Python."""
 
