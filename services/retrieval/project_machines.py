@@ -281,6 +281,7 @@ class Machines:
             os=fields["os"],
             arch=fields["arch"],
             work_root=fields["work_root"],
+            agent=fields["agent"],
             relay_user=None,
             status="unverified" if not target.get("verified_at") else "unavailable",
         )

@@ -191,9 +191,13 @@ class Broker:
             data = dict(root=remote, control=self.control(auth), in_place=True, **data)
         else:
             data = dict(root=remote + "/workspace", **data)
-        result: Json = json.loads(
-            ssh.run("python3 -c " + shlex.quote(source), json.dumps(data).encode())
+        # The desktop application runs the same protocol natively (no Python needed).
+        command = (
+            "atlas-bridge helper"
+            if ssh.native()
+            else "python3 -c " + shlex.quote(source)
         )
+        result: Json = json.loads(ssh.run(command, json.dumps(data).encode()))
         if result.get("error") and result.get("state") not in {
             "failed",
             "timed_out",
@@ -473,7 +477,12 @@ class Broker:
                         time.sleep(0.1)
                     else:
                         raise RunnerError("runner_cleanup_unknown")
-            if auth["target"].get("transport") == "relay":
+            if self.transport(auth).native():
+                # Only Atlas's own records: the project is the person's.
+                self.helper(
+                    self.transport(auth), remote, dict(operation="forget"), auth
+                )
+            elif auth["target"].get("transport") == "relay":
                 # Only Atlas's own records: the project is the person's.
                 self.transport(auth).run(
                     'rm -rf -- "$HOME"/' + shlex.quote(self.control(auth)[2:])

@@ -312,6 +312,13 @@ def main(data: dict[str, Any]) -> dict[str, Any]:
                 dict(name=path.name, content=base64.b64encode(content).decode())
             )
         return dict(reports=reports, bytes_received=size)
+    if operation == "forget":
+        # Only Atlas's own records of a session: the project is the person's.
+        if control.resolve().is_relative_to(Path.home().resolve() / ".atlas" / "runs"):
+            import shutil
+
+            shutil.rmtree(control, ignore_errors=True)
+        return dict(state="closed")
     if operation == "fetch":
         pattern = data["path_or_glob"]
         inside(root, pattern)
