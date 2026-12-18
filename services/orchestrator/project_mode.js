@@ -1,3 +1,10 @@
+// Also on a plain http address of a local network, where browsers leave
+// crypto.randomUUID out (secure contexts only) and every chat request failed.
+const atlasId = () =>
+  typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) =>
+        (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16));
 /* REQ-PROJ-08: canonical scoped state; no host transcript or Svelte stores. */
 (() => {
   'use strict';
@@ -84,7 +91,7 @@
   function field(key, control) { const label = node('label', t(key)); label.append(control); control.setAttribute('aria-label', t(key)); return label; }
   async function request(path, options = {}) {
     const headers = new Headers(options.headers);
-    if (options.method && options.method !== 'GET') headers.set('Idempotency-Key', crypto.randomUUID());
+    if (options.method && options.method !== 'GET') headers.set('Idempotency-Key', atlasId());
     if (options.body && !(options.body instanceof FormData)) { headers.set('Content-Type', 'application/json'); options.body = JSON.stringify(options.body); }
     const current = generation;
     const response = await fetch(path, { credentials: 'same-origin', signal: lifecycle ? AbortSignal.any([lifecycle.signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000), ...options, headers });
