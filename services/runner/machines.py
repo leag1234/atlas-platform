@@ -152,10 +152,13 @@ def valid_project_dir(value: str) -> str:
 
     It reaches the computer only inside JSON and Python, never through a shell
     line, so spaces and accents are allowed; control characters, `..` and the
-    filesystem root are not.
+    filesystem root are not. A Windows folder comes with its drive and forward
+    slashes (C:/Users/ada/orbit), as the desktop application's shell reads it.
     """
+    windows = re.fullmatch(r"[A-Za-z]:/.*", value) is not None
     if (
-        not value.startswith("/")
+        not (value.startswith("/") or windows)
+        or (windows and value.rstrip("/").endswith(":"))
         or len(value) > 500
         or value.rstrip("/") == ""
         or any(ord(c) < 32 or ord(c) == 127 for c in value)
@@ -180,12 +183,23 @@ class Enrolment(Input):
     nonce: str = Field(min_length=43, max_length=43)
     host_key: str = Field(min_length=20, max_length=200)
     user: str = Field(min_length=1, max_length=64)
-    os: Literal["linux", "macos"]
+    os: Literal["linux", "macos", "windows"]
     arch: str = Field(min_length=1, max_length=40)
     work_root: str = Field(min_length=2, max_length=500)
     # "atlas-desktop": the desktop application answers `atlas-bridge probe|helper`
     # itself, so the computer needs no Python. "script": the connect command.
     agent: Literal["script", "atlas-desktop"] = "script"
+
+    @model_validator(mode="after")
+    def _windows(self) -> "Enrolment":
+        # Windows has no POSIX shell of its own: only the desktop application, which brings
+        # one (busybox-w32), can run Atlas's commands there; its folder has a drive.
+        drive = re.fullmatch(r"[A-Za-z]:/.*", self.work_root) is not None
+        if (self.os == "windows") != drive or (
+            self.os == "windows" and self.agent != "atlas-desktop"
+        ):
+            raise ValueError("unsupported_target_os")
+        return self
 
     @field_validator("nonce")
     @classmethod
