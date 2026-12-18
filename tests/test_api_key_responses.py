@@ -33,7 +33,7 @@ class KeyResponsesTests(unittest.TestCase):
                     "ATLAS_DATA_DIR": str(root),
                     "ATLAS_PROJECT_MODE": "0",
                     "ATLAS_PROJECT_DSN": "",
-                    # As on atlas.eu.com: Codex turns reserve up to 16384 output tokens.
+                    # As on atlas.eu.com: Codex turns reserve up to 32768 output tokens.
                     "ATLAS_RAW_CALL_MAX_MICRO_EUR": "5000000",
                     "ATLAS_USER_DAILY_EUR": "10",
                     "ATLAS_GLOBAL_DAILY_EUR": "20",
@@ -466,14 +466,14 @@ class KeyResponsesTests(unittest.TestCase):
             self.assertIn("error", reply.json())
         self.assertEqual(self.inputs, [])
 
-    def test_key_route_gives_codex_turns_16384_output_tokens(self) -> None:
-        # Reported 2026-10-31: a Codex turn writing a long file stopped at 4096 tokens.
+    def test_key_route_gives_codex_turns_the_largest_output(self) -> None:
+        # Reported 2026-10-31 (stopped at 4096) and 2026-12-17 (stopped at 16384).
         from services.orchestrator.api_key_responses import KEY_DEFAULT_OUTPUT_TOKENS
 
-        self.assertEqual(KEY_DEFAULT_OUTPUT_TOKENS, 16384)
+        self.assertEqual(KEY_DEFAULT_OUTPUT_TOKENS, 32768)
         reply = self.post(self.payload)
         self.assertEqual(reply.status_code, 200, reply.text)
-        self.assertEqual(self.inputs[-1]["max_tokens"], 16384)
+        self.assertEqual(self.inputs[-1]["max_tokens"], 32768)
 
     def test_nothing_is_stored(self) -> None:
         refused = self.post(dict(self.payload, previous_response_id="resp_1"))
