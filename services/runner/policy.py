@@ -183,9 +183,21 @@ def _outside(value: str, root: str | None) -> bool:
         return True
     if value.startswith("~"):
         return True
-    path = value if value.startswith("/") else posixpath.join(root, value)
+    # A Windows project (C:/Users/ada/orbit): paths compare without case, a drive
+    # letter or a bare "/" (the root of the current drive) names an absolute path.
+    windows = re.match(r"[A-Za-z]:", root) is not None
+    base = root[2:] if windows else root
+    if re.match(r"[A-Za-z]:", value):
+        if not windows or value[0].lower() != root[0].lower():
+            return True
+        value = value[2:]
+        if not value.startswith("/"):
+            return True
+    path = value if value.startswith("/") else posixpath.join(base, value)
     path = posixpath.normpath(path)
-    return path != root and not path.startswith(root.rstrip("/") + "/")
+    if windows:
+        path, base = path.lower(), base.lower()
+    return path != base and not path.startswith(base.rstrip("/") + "/")
 
 
 def _git_asks(argv: list[str], root: str | None) -> bool:

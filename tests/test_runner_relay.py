@@ -509,6 +509,47 @@ class EnrolmentTests(unittest.TestCase):
         self.assertEqual(Enrolment.model_validate(desktop).agent, "atlas-desktop")
         with self.assertRaises(ValueError):
             Enrolment.model_validate(dict(valid, agent="other"))
+        # Windows: only through the desktop application, with a drive folder.
+        windows = dict(
+            valid, os="windows", agent="atlas-desktop", work_root="C:/Users/Ada/orbit"
+        )
+        self.assertEqual(
+            Enrolment.model_validate(windows).work_root, "C:/Users/Ada/orbit"
+        )
+        for change in (
+            dict(agent="script"),
+            dict(work_root="/Users/ada/orbit"),
+            dict(work_root="C:/"),
+            dict(work_root="C:/Users/../x"),
+        ):
+            with self.subTest(windows=change), self.assertRaises(ValueError):
+                Enrolment.model_validate(dict(windows, **change))
+        with self.assertRaises(ValueError):
+            Enrolment.model_validate(dict(desktop, work_root="C:/Users/Ada/orbit"))
+
+    def test_a_windows_project_keeps_its_limits(self) -> None:
+        root = "C:/Users/Ada/orbit"
+        for command in (
+            "cp notes.txt build/notes.txt",
+            "mv src/a.py src/b.py",
+            "cp notes.txt c:/users/ada/ORBIT/copy.txt",
+        ):
+            with self.subTest(inside=command):
+                self.assertEqual(
+                    decision(command, "auto", [], [], [], [], root), "auto_mode"
+                )
+        for command in (
+            "cp notes.txt C:/Windows/System32/x",
+            "cp notes.txt D:/backup/x",
+            "cp notes.txt /Windows/x",
+            "cp notes.txt C:relative.txt",
+            "mv src ../elsewhere",
+            "cp notes.txt C:/Users/Ada/orbit-other/x",
+        ):
+            with self.subTest(outside=command):
+                self.assertEqual(
+                    decision(command, "auto", [], [], [], [], root), "awaiting_approval"
+                )
 
 
 class NativeHelperTests(unittest.TestCase):
