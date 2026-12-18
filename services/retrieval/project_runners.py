@@ -137,6 +137,24 @@ def admin_api(
     raise ProjectError(404, "not_found")
 
 
+def refused(target: Json, check: str, error: str = "") -> None:
+    """Which check refused a command, in the journal: identifiers and codes only.
+
+    The same public error (machine_not_connected, runner_unavailable) comes from
+    several checks here and in the runner; without this line a refusal could not
+    be traced to its check (staging 2026-12-18).
+    """
+    import logging
+    import re
+
+    logging.getLogger(__name__).warning(
+        "runner_command_refused target=%s check=%s error=%s",
+        str(target.get("id", ""))[:36],
+        check if re.fullmatch(r"[a-z_]{1,40}", check) else "other",
+        error if re.fullmatch(r"[a-z_]{0,40}", error) else "other",
+    )
+
+
 class RemoteWork:
     def __init__(self, scope: Scope) -> None:
         self.scope, self.registry = scope, Registry(scope)
@@ -262,14 +280,17 @@ class RemoteWork:
                 )
             current_probe = call("probe", probe_auth)
             if current_probe["status"] != "available":
+                refused(target, "probe", str(current_probe.get("error") or ""))
                 raise ProjectError(
                     409,
                     "runner_unavailable",
                     str(current_probe.get("error", "Probe failed")),
                 )
         if target.get("transport") == "relay" and not target.get("relay_user"):
+            refused(target, "no_relay_session")
             raise ProjectError(409, "machine_not_connected")
         if target["status"] != "available":
+            refused(target, "status_" + str(target.get("status")))
             raise ProjectError(409, "runner_unavailable", "Target probe is unavailable")
         # Current folder locality is checked at the storage boundary; snapshot
         # contents cannot label themselves as eligible for egress.
