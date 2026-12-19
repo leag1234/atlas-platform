@@ -1,0 +1,70 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Atlas</title>
+<style>
+:root { color-scheme: light dark; --ink:#1a1a18; --muted:#6b6a64; --line:#e3e1db; --card:#fffefa; --bg:#faf9f6; --accent:#c2410c; --error:#b42318; }
+@media (prefers-color-scheme: dark) { :root { --ink:#edece8; --muted:#a6a59d; --line:#3a3a35; --card:#242422; --bg:#1b1b19; --accent:#e05a2b; --error:#f97066; } }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { display: grid; place-items: center; background: var(--bg); color: var(--ink); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif; -webkit-user-select: none; user-select: none; }
+main { width: min(420px, 90vw); }
+.brand { display: flex; align-items: center; gap: 12px; margin-bottom: 28px; justify-content: center; }
+.brand img { width: 44px; height: 44px; }
+.brand span { font-size: 28px; font-weight: 600; letter-spacing: -0.01em; }
+.dark { display: none; } @media (prefers-color-scheme: dark) { .light { display: none; } .dark { display: block; } }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 28px; box-shadow: 0 8px 30px #0000000d; }
+h1 { font-size: 20px; margin: 0 0 6px; font-weight: 600; }
+p { margin: 0 0 20px; color: var(--muted); }
+label { display: block; font-size: 13px; font-weight: 500; margin-bottom: 6px; }
+input { width: 100%; font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 10px; padding: 11px 12px; -webkit-user-select: text; user-select: text; }
+input:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
+.hint { font-size: 13px; color: var(--muted); margin: 8px 0 0; }
+.error { color: var(--error); font-size: 13px; margin: 10px 0 0; min-height: 1em; }
+button { width: 100%; margin-top: 18px; font: inherit; font-weight: 600; color: #fff; background: var(--accent); border: 0; border-radius: 10px; padding: 11px; cursor: pointer; }
+button:disabled { opacity: .6; cursor: progress; }
+button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="brand"><img class="light" src="atlas-symbol.svg" alt=""><img class="dark" src="atlas-symbol-dark.svg" alt=""><span>Atlas</span></div>
+  <form class="card" id="form" novalidate>
+    <h1 data-t="title"></h1>
+    <p data-t="intro"></p>
+    <label for="address" data-t="label"></label>
+    <input id="address" name="address" autocomplete="url" spellcheck="false" autocapitalize="off" required>
+    <p class="hint" data-t="hint"></p>
+    <p class="error" id="error" role="alert" aria-live="polite"></p>
+    <button id="go" type="submit" data-t="go"></button>
+  </form>
+</main>
+<script>
+"use strict";
+const WORDS = {
+  fr: { title: "Bienvenue dans Atlas", intro: "Indique l'adresse de ton serveur Atlas : le service public, ou celui de ton organisation.", label: "Adresse du serveur", hint: "Par exemple atlas.eu.com ou atlas.mon-entreprise.fr", go: "Continuer", wait: "Vérification…", address: "Cette adresse n'est pas valide.", insecure: "Cette adresse n'est pas sécurisée (https). Seul un serveur de ton réseau local peut s'en passer.", unreachable: "Ce serveur ne répond pas. Vérifie l'adresse et ta connexion.", not_atlas: "Ce serveur répond, mais ce n'est pas un serveur Atlas." },
+  en: { title: "Welcome to Atlas", intro: "Enter the address of your Atlas server: the public service, or your organisation's.", label: "Server address", hint: "For example atlas.eu.com or atlas.example.com", go: "Continue", wait: "Checking…", address: "This address is not valid.", insecure: "This address is not secure (https). Only a server on your local network may do without it.", unreachable: "This server does not answer. Check the address and your connection.", not_atlas: "This server answers, but it is not an Atlas server." },
+  de: { title: "Willkommen bei Atlas", intro: "Gib die Adresse deines Atlas-Servers ein: den öffentlichen Dienst oder den deiner Organisation.", label: "Serveradresse", hint: "Zum Beispiel atlas.eu.com oder atlas.beispiel.de", go: "Weiter", wait: "Wird geprüft…", address: "Diese Adresse ist ungültig.", insecure: "Diese Adresse ist nicht gesichert (https). Nur ein Server im lokalen Netz darf darauf verzichten.", unreachable: "Dieser Server antwortet nicht. Prüfe die Adresse und deine Verbindung.", not_atlas: "Dieser Server antwortet, ist aber kein Atlas-Server." },
+  es: { title: "Bienvenido a Atlas", intro: "Indica la dirección de tu servidor Atlas: el servicio público o el de tu organización.", label: "Dirección del servidor", hint: "Por ejemplo atlas.eu.com o atlas.ejemplo.es", go: "Continuar", wait: "Comprobando…", address: "Esta dirección no es válida.", insecure: "Esta dirección no es segura (https). Solo un servidor de tu red local puede prescindir de ello.", unreachable: "Este servidor no responde. Comprueba la dirección y tu conexión.", not_atlas: "Este servidor responde, pero no es un servidor Atlas." },
+  it: { title: "Benvenuto in Atlas", intro: "Indica l'indirizzo del tuo server Atlas: il servizio pubblico o quello della tua organizzazione.", label: "Indirizzo del server", hint: "Per esempio atlas.eu.com o atlas.esempio.it", go: "Continua", wait: "Verifica…", address: "Questo indirizzo non è valido.", insecure: "Questo indirizzo non è sicuro (https). Solo un server della tua rete locale può farne a meno.", unreachable: "Questo server non risponde. Controlla l'indirizzo e la connessione.", not_atlas: "Questo server risponde, ma non è un server Atlas." }
+};
+const lang = (navigator.languages || [navigator.language]).map(l => String(l).slice(0, 2).toLowerCase()).find(l => WORDS[l]) || "en";
+const t = key => WORDS[lang][key] || WORDS.en[key];
+document.documentElement.lang = lang;
+for (const node of document.querySelectorAll("[data-t]")) node.textContent = t(node.dataset.t);
+const address = document.getElementById("address"), error = document.getElementById("error"), go = document.getElementById("go");
+const invoke = (name, args) => window.__TAURI__.core.invoke(name, args);
+invoke("current_server").then(current => { address.value = current || "atlas.eu.com"; address.select(); }).catch(() => { address.value = "atlas.eu.com"; });
+document.getElementById("form").addEventListener("submit", async event => {
+  event.preventDefault();
+  error.textContent = ""; go.disabled = true; go.textContent = t("wait");
+  try { await invoke("choose_server", { address: address.value }); }
+  catch (reason) { error.textContent = t(String(reason)) || t("unreachable"); address.focus(); }
+  finally { go.disabled = false; go.textContent = t("go"); }
+});
+address.focus();
+</script>
+</body>
+</html>
