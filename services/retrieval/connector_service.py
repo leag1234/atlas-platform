@@ -265,8 +265,11 @@ class Service:
         ).hexdigest()
         personal = connector.kind == "personal" and shared
         # Tools the member let run without asking (connector_change), else the
-        # server's read-only hint, decide whether this call waits for approval.
-        quiet = tool["name"] in self.policy(connector).get("without_approval", [])
+        # server's read-only hint, else (while the member set nothing) Atlas's
+        # own reading of the tool, decide whether this call waits for approval.
+        quiet = tool["name"] in self.policy(connector).get("without_approval", []) or (
+            connector.policy is None and tool["name"] in (connector.read_tools or [])
+        )
         needs_approval = personal or (
             tool["annotations"].get("readOnlyHint") is not True and not quiet
         )
@@ -351,6 +354,33 @@ class Service:
             computer=agent["name"],
             nonce=nonce,
         )
+
+    async def reads(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Atlas's judgment of which tools only read, kept apart from the
+        member's policy and ignored as soon as the member sets one."""
+        identifier = str(UUID(data["connector_id"]))
+        value = self.store.get(self.org, "connector", self.member, identifier)
+        if value is None:
+            raise ProjectError(404, "connector_not_found")
+        connector = Connector.model_validate(value)
+        if connector.agent_id or connector.policy is not None:
+            return dict(connector_id=identifier, read_tools=None)
+        names = data["read_tools"]
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            raise ValueError("connector_policy_invalid")
+        # Only tools whose server declared nothing: a declared write or a
+        # destructive tool never runs without asking, whatever is sent here.
+        undeclared = {
+            tool["name"]
+            for tool in await self.discover(connector)
+            if "readOnlyHint" not in tool["annotations"]
+            and tool["annotations"].get("destructiveHint") is not True
+        }
+        value["read_tools"] = sorted(set(names) & undeclared)
+        Connector.model_validate(value)
+        self.store.put(self.org, "connector", self.member, identifier, value)
+        self.scope.event("connector_reads_judged")
+        return dict(connector_id=identifier, read_tools=value["read_tools"])
 
     async def change(self, data: dict[str, Any]) -> dict[str, Any]:
         """What the member allows, said in the conversation (docs/35, 3.3)."""
@@ -438,6 +468,7 @@ class Service:
                 "redirect_uri",
             },
             "member-forget": {"connector_id"},
+            "member-reads": {"connector_id", "read_tools"},
             "member-change": {
                 "connector_id",
                 "allow",
@@ -506,6 +537,8 @@ class Service:
             return await self.agents.enrol(data)
         if operation == "agent-announce":
             return await self.agents.announce(data)
+        if operation == "member-reads":
+            return await self.reads(data)
         if operation == "member-change":
             return await self.change(data)
         if operation == "member-forget":
@@ -560,6 +593,7 @@ class Service:
         if operation in {"list", "discover"}:
             groups = []
             values = self.store.list(self.org, "connector", self.member)
+            own = {value["id"] for value in values}
             values.extend(self.store.list(self.org, "connector"))
             for value in values:
                 if data.get("local_only") is True and not value.get("agent_id"):
@@ -571,6 +605,9 @@ class Service:
                         name=connector.name,
                         kind=connector.kind,
                         auth=connector.auth,
+                        own=connector.id in own,
+                        judged=connector.read_tools is not None
+                        or connector.policy is not None,
                     )
                     if connector.agent_id:
                         group.update(

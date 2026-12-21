@@ -35,6 +35,10 @@ class Connector(Closed):
     # What the member allowed, as structured data (connector_gateway.valid_policy);
     # None keeps the earlier rule for HTTPS connectors and read-only tools for agents.
     policy: dict[str, Any] | None = None
+    # Tools Atlas judged to only read (services/orchestrator/connector_effects.py),
+    # for a connector whose tools declare nothing; None until judged. Used only
+    # while the member has set no policy: what the member says always wins.
+    read_tools: list[str] | None = None
 
     @model_validator(mode="after")
     def valid(self) -> Connector:
