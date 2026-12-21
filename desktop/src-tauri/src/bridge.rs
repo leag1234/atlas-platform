@@ -172,10 +172,17 @@ impl Bridge {
                 ok
             });
             if !usable {
-                let own = self.data.join("run");
-                let _ = std::fs::create_dir_all(&own);
-                let _ = std::fs::set_permissions(&own, std::os::unix::fs::PermissionsExt::from_mode(0o700));
-                c.env("XDG_RUNTIME_DIR", own);
+                // A socket path is limited to about 100 bytes, and the data folder can be deep:
+                // use a short private folder under /tmp, owned by this user and closed to others.
+                use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                let uid = std::fs::metadata(&self.data).map(|m| m.uid()).unwrap_or(0);
+                let own = std::env::temp_dir().join(format!("atlas-run-{uid}"));
+                let _ = std::fs::create_dir(&own);
+                let ours = std::fs::symlink_metadata(&own).is_ok_and(|m| m.is_dir() && m.uid() == uid);
+                if ours {
+                    let _ = std::fs::set_permissions(&own, PermissionsExt::from_mode(0o700));
+                    c.env("XDG_RUNTIME_DIR", own);
+                }
             }
         }
         c.stdin(Stdio::null());
