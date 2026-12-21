@@ -738,6 +738,41 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("only for a computer without the application", text)
 
 
+@patch.dict(os.environ, ENV)
+class DisconnectedTests(unittest.TestCase):
+    """A computer that is not connected: no command handed to the user, no retry."""
+
+    def test_a_disconnected_desktop_computer_asks_only_to_reconnect_it(self) -> None:
+        backend = Backend()
+        UnreachableMachineTests.computer(self, backend, "atelier")  # type: ignore[arg-type]
+        for row in backend.rows.values():
+            row.update(agent="atlas-desktop", connected=True)
+        tools = work_tools(backend, lang="fr")
+        tools.machines_unreachable = {}
+        calls: list[tuple[str, str]] = []
+        real = tools.execution.broker.member
+
+        async def member(method: str, path: str, *args: Any, **kwargs: Any) -> Any:
+            calls.append((method, path))
+            if path.endswith("/verify"):
+                return 200, dict(status="unavailable")
+            return await real(method, path, *args, **kwargs)
+
+        with patch.object(tools.execution.broker, "member", new=member):
+            result = asyncio.run(
+                machines.disconnected(
+                    tools, dict(error="machine_not_connected"), "atelier"
+                )
+            )
+        self.assertIn("Atlas Desktop", result["message"])
+        self.assertIn("never give the user commands to run", result["next_step"])
+        self.assertTrue(any(path.endswith("/verify") for _, path in calls))
+        # The rest of the turn gets the same answer, never a new attempt.
+        again = machines.ended(tools, "atelier")
+        assert again is not None
+        self.assertEqual(again["next_step"], result["next_step"])
+
+
 class SelectionTests(unittest.TestCase):
     def test_remote_group_offers_the_machine_tools_within_capacity(self) -> None:
         selection = WorkToolSelection("remote")

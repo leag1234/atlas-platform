@@ -369,6 +369,13 @@ class Machines:
                 probe = project_runners.call("probe", self.permit(target))
             except ProjectError as exc:
                 probe = dict(status="unavailable", error=str(exc.body["error"]))
+            if probe.get("error") in {
+                "machine_not_connected",
+                "credential_unavailable",
+            }:
+                # The relay has no session for it any more (the application or the
+                # script stopped without saying so): it is not connected.
+                target.update(relay_user=None, connected_at=None)
         if probe["status"] == "available":
             target.update(
                 status="available",
