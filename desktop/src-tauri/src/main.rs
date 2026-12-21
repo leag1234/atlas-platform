@@ -7,6 +7,8 @@ mod admin;
 mod bridge;
 #[cfg(windows)]
 mod runner_win;
+#[cfg(windows)]
+mod agent_win;
 #[cfg(target_os = "linux")]
 mod confine;
 mod helper;
@@ -319,9 +321,27 @@ fn main() {
         if args.get(1).map(String::as_str) == Some("--confined") {
             std::process::exit(shell::confined(&args[2..]));
         }
+        // Development builds only: serve the SSH agent alone, for a trial (`--agent-serve HOME PIPEFILE`).
+        #[cfg(all(windows, debug_assertions))]
+        if args.get(1).map(String::as_str) == Some("--agent-serve") {
+            let pipe = agent_win::start(std::path::Path::new(args.get(2).map(String::as_str).unwrap_or(""))).unwrap_or_default();
+            let _ = std::fs::write(args.get(3).map(String::as_str).unwrap_or("agent-pipe.txt"), &pipe);
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            }
+        }
         #[cfg(windows)]
         if args.get(1).map(String::as_str) == Some("--runner-sh") {
-            let code = std::process::Command::new(shell::busybox()).args(["sh", "-c", args.get(2).map(String::as_str).unwrap_or("")]).status().ok().and_then(|s| s.code()).unwrap_or(127);
+            // Under the dedicated account: the agent pipe and the person's home come as arguments.
+            let sock = args.get(3).cloned().unwrap_or_default();
+            let home = std::path::PathBuf::from(args.get(4).cloned().unwrap_or_default());
+            let prefix = if home.as_os_str().is_empty() { String::new() } else { agent_win::ssh_settings(&home) };
+            let mut sh = std::process::Command::new(shell::busybox());
+            sh.args(["sh", "-c", &(prefix + args.get(2).map(String::as_str).unwrap_or(""))]);
+            if !sock.is_empty() {
+                sh.env("SSH_AUTH_SOCK", sock);
+            }
+            let code = sh.status().ok().and_then(|s| s.code()).unwrap_or(127);
             std::process::exit(code);
         }
         // `--runner-setup HOME [elevated]` / `--runner-removal HOME`: the dedicated account (runner_win.rs).

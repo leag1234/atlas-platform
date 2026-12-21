@@ -82,6 +82,15 @@ fn grants(home: &Path, app: &Path) -> Vec<(PathBuf, &'static str)> {
         }
     }
     out.push((app.to_path_buf(), "(OI)(CI)RX"));
+    // Only the SSH settings a command needs to reach the person's machines; the keys stay closed
+    // (they are lent through agent_win.rs). Windows lets an account open a file it has rights on
+    // without rights on the folders above it.
+    for name in ["config", "known_hosts"] {
+        let file = home.join(".ssh").join(name);
+        if file.is_file() {
+            out.push((file, "(R)"));
+        }
+    }
     out
 }
 

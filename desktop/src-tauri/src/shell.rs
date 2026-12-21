@@ -29,13 +29,34 @@ pub fn prepare(data: &Path, folder: &Path, helpers: &mut Vec<Child>) -> Result<V
     linux::prepare(data, folder, helpers)
 }
 
+/// The folder whose `.ssh` holds the person's keys and settings: their profile. Development
+/// builds only may point it at a test folder, so a trial never touches a real person's keys.
+#[cfg(windows)]
+pub fn ssh_home() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(h) = std::env::var("ATLAS_DESKTOP_TRIAL_SSH_HOME") {
+        return h;
+    }
+    std::env::var("USERPROFILE").unwrap_or_default()
+}
+
+/// Windows: the person's SSH keys behind the application's own agent (agent_win.rs).
+#[cfg(windows)]
+fn with_agent(mut env: Vec<(String, String)>) -> Vec<(String, String)> {
+    let home = std::path::PathBuf::from(ssh_home());
+    if let Some(pipe) = crate::agent_win::start(&home) {
+        env.push(("SSH_AUTH_SOCK".into(), pipe));
+    }
+    env
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn prepare(_data: &Path, folder: &Path, _helpers: &mut Vec<Child>) -> Result<Vec<(String, String)>, Problem> {
     let root = vec![("ATLAS_WORK_ROOT".into(), folder.to_string_lossy().replace('\\', "/"))];
     // Commands run as the dedicated account (runner_win.rs), set up once with the person's approval.
     #[cfg(windows)]
     if crate::runner_win::ready() {
-        return Ok(root);
+        return Ok(with_agent(root));
     }
     // Development builds only may relate a test machine without protection.
     #[cfg(debug_assertions)]
@@ -48,7 +69,7 @@ pub fn prepare(_data: &Path, folder: &Path, _helpers: &mut Vec<Child>) -> Result
     {
         let app = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
         crate::runner_win::setup(folder, &app, false).map_err(Problem)?;
-        return Ok(root);
+        return Ok(with_agent(root));
     }
     #[allow(unreachable_code)]
     {
@@ -153,7 +174,11 @@ pub fn guest() -> i32 {
             "" => loop {
                 std::thread::sleep(std::time::Duration::from_secs(3600));
             },
-            command => crate::runner_win::run(&["--runner-sh", command]),
+            command => {
+                let sock = std::env::var("SSH_AUTH_SOCK").unwrap_or_default();
+                let home = ssh_home();
+                crate::runner_win::run(&["--runner-sh", command, &sock, &home])
+            }
         };
     }
     match raw.as_str() {
