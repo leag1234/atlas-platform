@@ -74,6 +74,8 @@ def view(target: Json) -> Json:
             transport="relay",
             connected=bool(target.get("relay_user")),
             enrolled=bool(target.get("relay_host_key")),
+            # How the computer is linked: the Atlas Desktop application or the script.
+            agent=target.get("agent") or "script",
             connected_at=target.get("connected_at"),
         )
         return value

@@ -257,6 +257,14 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "{name} is not connected right now. In a terminal on that computer, run: sh ~/.atlas/connect.sh (or the command I gave, if it was never run), keep the window open, then tell me.",
         "fr": "{name} n'est pas connecté pour le moment. Dans un terminal sur cet ordinateur, lancez : sh ~/.atlas/connect.sh (ou la commande que je vous ai donnée, si elle n'a jamais été lancée), gardez la fenêtre ouverte, puis dites-le-moi.",
     },
+    "desktop_reconnect": {
+        "en": "{name} is linked through the Atlas Desktop application but is not connected right now. On that computer, open Atlas Desktop (signed in to Atlas) and choose Connect this computer in its menu; nothing to type in a terminal. Then tell me.",
+        "fr": "{name} est relié par l'application Atlas Desktop, mais n'est pas connecté pour le moment. Sur cet ordinateur, ouvrez Atlas Desktop (connecté à Atlas) et choisissez Relier cet ordinateur dans son menu ; rien à taper dans un terminal. Puis dites-le-moi.",
+    },
+    "connect_ways": {
+        "en": "To connect {name}, the simplest way is the Atlas Desktop application on that computer: sign in to Atlas in it and choose Connect this computer in its menu, with no command. Without the application (a server, a computer without a screen), this one-line command does the same: open a terminal in the folder of your project and paste it; it installs nothing outside ~/.atlas and opens no port. Then tell me.",
+        "fr": "Pour connecter {name}, le plus simple est l'application Atlas Desktop sur cet ordinateur : connectez-vous à Atlas dedans et choisissez Relier cet ordinateur dans son menu, sans aucune commande. Sans l'application (un serveur, un ordinateur sans écran), cette commande d'une ligne fait la même chose : ouvrez un terminal dans le dossier de votre projet et collez-la ; elle n'installe rien en dehors de ~/.atlas et n'ouvre aucun port. Puis dites-le-moi.",
+    },
     "local_network_connect": {
         "en": "{host} is on your local network, which Atlas, running on a server, cannot reach directly. Atlas can reach it through your own computer: connect your computer once, then Atlas runs ssh {host} from it, with your own keys and settings.",
         "fr": "{host} est sur votre réseau local, qu'Atlas, qui tourne sur un serveur, ne peut pas atteindre directement. Atlas peut l'atteindre par votre propre ordinateur : connectez-le une fois, et Atlas lance ssh {host} depuis celui-ci, avec vos propres clés et réglages.",
@@ -789,6 +797,25 @@ async def connect(tools: Any, args: Connect) -> Json:
     lang = lang_of(tools)
     if not relay_enabled():
         return failure("disabled", lang, "relay_disabled")
+    # A computer already linked through Atlas Desktop is connected again from the
+    # application, never with the script (owner, 2026-12-21: no command to paste
+    # for a person who has the application).
+    known = await listing(tools)
+    desktop = [
+        m
+        for m in (known if isinstance(known, list) else [])
+        if m.get("agent") == "atlas-desktop" and m.get("transport") == "relay"
+    ]
+    if desktop:
+        linked = find(desktop, args.name) or desktop[0]
+        return dict(
+            machine=public(linked),
+            message=say("desktop_reconnect", lang, name=linked.get("name")),
+            next_step=(
+                "No command to show: relay message in the user's language, then end your "
+                "turn. Call machine_verify when the user says it is connected."
+            ),
+        )
     status, created = await tools.execution.broker.member(
         "POST",
         "machines",
@@ -825,11 +852,11 @@ async def connect(tools: Any, args: Connect) -> Json:
     return dict(
         machine=public(created),
         connect_command=command,
-        message=say("connect_ready", lang, name=name),
+        message=say("connect_ways", lang, name=name),
         next_step=(
-            "Show connect_command verbatim in a ```bash block with message in the "
-            "user's language, then end your turn. Call machine_verify only after the "
-            "user says it is connected."
+            "Relay message in the user's language: the Atlas Desktop application first, "
+            "then connect_command verbatim in a ```bash block as the way without it. Then "
+            "end your turn. Call machine_verify only after the user says it is connected."
         ),
     )
 
@@ -1064,7 +1091,7 @@ PROJECT_MODE = """
 
 
 RELAY_RULES = """
-- The user's own computer (laptop, desktop) and the machines of their local network (192.168.x.x, 10.x.x.x, .local or bare names) are reached by connecting that computer: call machine_connect once, show connect_command and end your turn; when the user says it is connected, call machine_verify, then continue the original request. Never ask for an address, an account or a password for it.
+- The user's own computer (laptop, desktop) and the machines of their local network (192.168.x.x, 10.x.x.x, .local or bare names) are reached by connecting that computer. It is connected with the Atlas Desktop application, where the user is signed in to Atlas: they choose Connect this computer in its menu, with no command; a one-line script is the way only for a computer without the application. Call machine_connect once: it knows whether the user already has Atlas Desktop, and its next_step says which way to give; then end your turn. When the user says it is connected, call machine_verify, then continue the original request. Never ask for an address, an account or a password for it.
 - The user names a machine that is not declared and gives no address: it is a machine of their local network. When one of their computers is connected, run remote_run on that computer at once: ssh <name> <command>, with the name exactly as the user wrote it; ask for anything only if that ssh fails. When none is connected, call machine_connect for their computer. Never ask for its address or account first.
 - On a connected computer, remote_run starts in the folder the user connected from, in their own environment: build, test and commit there as they would. Leave cwd out (never the folder's own name) and never start a command with cd. Reach a machine of their local network with remote_run on the connected computer: ssh <name> <command>, using the names and keys the user already has. Write files with remote_write_file (paths relative to that folder); read them with remote_run (cat, head) or remote_fetch.
 - Commands that delete, push, publish, use sudo, run inline code, act on another host or write outside that folder wait for the user's yes: when remote_run returns approval_question, show it as returned and end your turn. Never ask the user to run such a command themselves instead."""
