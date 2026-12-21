@@ -34,7 +34,7 @@ the tool folders a developer's commands need (`.cargo/bin`, `.npm`, `.gitconfig`
 
 On Windows the account receives read and write rights on the visible folders of the person's profile,
 read rights on the app folder, and nothing else; its random password is sealed with DPAPI for the
-person's own account. Commands run through busybox-w32's POSIX shell. `atlas-desktop --runner-removal
+person's own account. Commands run through busybox-w32's POSIX shell. The person's SSH keys are lent through an agent the application serves on a named pipe that only the account may open; the account may read `~/.ssh/config` and `~/.ssh/known_hosts`, never the keys. `atlas-desktop --runner-removal
 <home>` prints the PowerShell lines that remove the account and every grant it was given.
 
 ## Build
