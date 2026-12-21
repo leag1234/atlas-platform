@@ -932,6 +932,8 @@ class WorkTools(CodeTools):
                 )
             if target and str(result.get("error")) in work_machine_tools.UNREACHABLE:
                 result = work_machine_tools.unreachable(self, result, target)
+            elif target and str(result.get("error")) == "machine_not_connected":
+                result = await work_machine_tools.disconnected(self, result, target)
             await self.emit(
                 "tool",
                 tool=call.name,

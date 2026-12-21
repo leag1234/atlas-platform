@@ -387,8 +387,56 @@ def ended(tools: Any, *names: object) -> Json | None:
     found = getattr(tools, "machines_unreachable", {})
     for key in keys(*names):
         if key in found:
-            return dict(found[key], next_step=UNREACHABLE_STEP)
+            # Each outcome keeps its own guidance (out of reach, or not connected).
+            return dict(found[key])
     return None
+
+
+DISCONNECTED_STEP = (
+    RELAY + " This computer is not connected now, so no command can run on it in this "
+    "turn: do not call remote_run, remote_fetch or remote_write_file on it again, and "
+    "never give the user commands to run in its place, on it or on another device. "
+    "Relay message: it says the one thing only the user can do, connect it again. "
+    "Do in this turn whatever part of the request does not need that computer, then end "
+    "your turn. When the user says it is connected, call machine_verify and continue "
+    "the original request without asking them to repeat it."
+)
+
+
+async def disconnected(tools: Any, result: Json, target: str) -> Json:
+    """The user's computer is not connected: its state made true, the turn told once.
+
+    The connection flag stayed set when a session ended without its closing word
+    (the application killed, the computer asleep); the model then believed the
+    computer reachable and handed the user commands to run (staging 2026-12-21).
+    Asking the broker to check it clears the flag when the relay has no session.
+    """
+    lang = lang_of(tools)
+    found = await resolve(tools, target)
+    machine = found.get("machine") if isinstance(found, dict) else None
+    if isinstance(machine, dict) and machine.get("transport") == "relay":
+        try:
+            await tools.execution.broker.member(
+                "POST", f"machines/{machine['id']}/verify", {}, timeout=30
+            )
+        except Exception:  # the answer to the person does not depend on it
+            pass
+    name = str((machine or {}).get("name") or target)
+    key = (
+        "desktop_reconnect"
+        if isinstance(machine, dict) and machine.get("agent") == "atlas-desktop"
+        else "not_connected"
+    )
+    outcome = dict(
+        error="machine_not_connected",
+        message=say(key, lang, name=name),
+        next_step=DISCONNECTED_STEP,
+    )
+    remembered = getattr(tools, "machines_unreachable", None)
+    if isinstance(remembered, dict):
+        for value in keys(target, name):
+            remembered[value] = outcome
+    return outcome
 
 
 def unreachable(tools: Any, result: Json, *names: object) -> Json:
