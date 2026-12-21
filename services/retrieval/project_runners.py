@@ -298,10 +298,17 @@ class RemoteWork:
                 )
             current_probe = call("probe", probe_auth)
             if current_probe["status"] != "available":
-                refused(target, "probe", str(current_probe.get("error") or ""))
+                error = str(current_probe.get("error") or "")
+                refused(target, "probe", error)
+                # The precise reason when the probe knows it: a computer whose session
+                # ended is "not connected", which the assistant answers by asking only
+                # to connect it again; a generic "unavailable" made it retry until the
+                # loop guard stopped the turn (production 2026-12-21).
                 raise ProjectError(
                     409,
-                    "runner_unavailable",
+                    "machine_not_connected"
+                    if error == "machine_not_connected"
+                    else "runner_unavailable",
                     str(current_probe.get("error", "Probe failed")),
                 )
         if target.get("transport") == "relay" and not target.get("relay_user"):
