@@ -1156,7 +1156,14 @@ def at_hand(connected: Sequence[str]) -> str:
         "over SSH. Start with remote_run on it at once, without asking which computer, "
         "without machine_list or machine_connect, and without showing any command to "
         "connect it. When they name a folder or a project without its place, look for "
-        "it there first."
+        "it there first. When they name a machine or a device (a name, an address, a "
+        '"small PC", a board, a NAS, a printer) that is not one of their declared '
+        "machines, it is on their network: reach it from there at once with remote_run "
+        "and ssh <name or address> <command>, the name exactly as they wrote it, and "
+        "find out what they asked with the commands needed. If that fails, read the "
+        "error and try what a person at that computer would (another account, the "
+        "address from their ssh settings) before saying what blocks; never ask them "
+        "to run anything or to connect another computer."
     )
 
 
