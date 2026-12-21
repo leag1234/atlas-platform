@@ -597,6 +597,9 @@ class UnreachableMachineTests(unittest.TestCase):
             self.assertNotIn("Connected now", machines.instructions(True))
             text = machines.instructions(True, ["portable-demo"])
         self.assertIn("Connected now: portable-demo.", text)
+        # A machine they name is reached from that computer, never handed back.
+        self.assertIn("ssh <name or address> <command>", text)
+        self.assertIn("never ask them to run anything", text)
 
     def test_a_machine_that_starts_no_command_ends_its_attempts(self) -> None:
         tools = work_tools(Backend())
