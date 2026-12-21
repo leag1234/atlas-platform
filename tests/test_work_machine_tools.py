@@ -679,6 +679,65 @@ class UnreachableMachineTests(unittest.TestCase):
             self.assertTrue(machine["status"].startswith("not reachable now"))
 
 
+@patch.dict(os.environ, ENV)
+class DesktopTests(unittest.TestCase):
+    """A person with Atlas Desktop is never given a command to paste (owner, 2026-12-21)."""
+
+    def setUp(self) -> None:
+        relay = patch.dict(
+            os.environ, {"ATLAS_RELAY_PUBLIC_URL": "wss://atlas.example.org/relay/"}
+        )
+        relay.start()
+        self.addCleanup(relay.stop)
+
+    def test_a_computer_linked_by_the_application_is_reconnected_from_it(self) -> None:
+        backend = Backend()
+        UnreachableMachineTests.computer(self, backend, "atelier")  # type: ignore[arg-type]
+        for row in backend.rows.values():
+            row["agent"] = "atlas-desktop"
+        result = call(work_tools(backend, lang="fr"), "machine_connect", name="atelier")
+        self.assertNotIn("connect_command", result)
+        self.assertIn("Atlas Desktop", result["message"])
+        self.assertIn("No command", result["next_step"])
+        self.assertEqual(len(backend.rows), 1)
+
+    def test_without_the_application_both_ways_are_given_the_application_first(
+        self,
+    ) -> None:
+        tools = work_tools(Backend())
+        tools.execution.broker.subject = "member-a"
+        tools.execution.broker.org = "org-a"
+
+        async def member(method: str, path: str, *args: Any, **kwargs: Any) -> Any:
+            if method == "GET":
+                return 200, dict(items=[], next_cursor=None)
+            return 201, dict(
+                id=str(uuid4()), name="studio", transport="relay", enrol_nonce="n" * 43
+            )
+
+        with (
+            patch.object(tools.execution.broker, "member", new=member),
+            patch(
+                "services.orchestrator.machine_connect.enrolment_token",
+                return_value="token",
+            ),
+            patch(
+                "services.orchestrator.machine_connect.connect_command",
+                return_value="sh connect.sh",
+            ),
+        ):
+            result = call(tools, "machine_connect", name="studio")
+        self.assertEqual(result["connect_command"], "sh connect.sh")
+        message = result["message"]
+        self.assertLess(message.index("Atlas Desktop"), message.index("command"))
+        self.assertIn("Atlas Desktop application first", result["next_step"])
+
+    def test_the_rules_name_the_application_as_the_way_to_connect(self) -> None:
+        text = machines.instructions(True)
+        self.assertIn("Atlas Desktop application", text)
+        self.assertIn("only for a computer without the application", text)
+
+
 class SelectionTests(unittest.TestCase):
     def test_remote_group_offers_the_machine_tools_within_capacity(self) -> None:
         selection = WorkToolSelection("remote")
