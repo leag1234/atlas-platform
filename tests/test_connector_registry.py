@@ -333,6 +333,77 @@ class RegistryTests(unittest.TestCase):
             404,
         )
 
+    def test_judged_reading_tool_runs_without_asking_until_the_member_decides(
+        self,
+    ) -> None:
+        from services.retrieval.connector_service import Service
+
+        identifier = str(uuid4())
+        self.assertEqual(
+            self.call(
+                "member-register",
+                dict(
+                    id=identifier,
+                    name="My Handbook",
+                    auth="none",
+                    url=self.server.url + "/public",
+                ),
+            ).status_code,
+            200,
+        )
+        real = Service.discover
+
+        async def silent(service: Any, connector: Any) -> list[dict[str, Any]]:
+            # A server that declares nothing about its tools.
+            return [
+                dict(tool, annotations={}) for tool in await real(service, connector)
+            ]
+
+        with patch.object(Service, "discover", silent):
+            listed = self.call("discover", {}).json()["connectors"]
+            mine = next(group for group in listed if group["id"] == identifier)
+            self.assertEqual((mine["own"], mine["judged"]), (True, False))
+            judged = self.call(
+                "member-reads",
+                dict(connector_id=identifier, read_tools=["publish", "unknown"]),
+            )
+            self.assertEqual(judged.json()["read_tools"], ["publish"])
+            listed = self.call("discover", {}).json()["connectors"]
+            mine = next(group for group in listed if group["id"] == identifier)
+            self.assertTrue(mine["judged"])
+            # Judged to read: no approval card.
+            ran = self.call("call", self.action(identifier, "publish"))
+            self.assertEqual(ran.status_code, 200, ran.text)
+            self.assertNotEqual(ran.json().get("state"), "approval_required")
+            # Once the member sets a policy, Atlas's judgment is ignored.
+            self.assertEqual(
+                self.call(
+                    "member-change",
+                    dict(connector_id=identifier, allow=["search", "publish"]),
+                ).status_code,
+                200,
+            )
+            asked = self.call("call", self.action(identifier, "publish")).json()
+            self.assertEqual(asked["state"], "approval_required")
+
+    def test_declared_write_is_never_judged_to_read(self) -> None:
+        identifier = str(uuid4())
+        self.call(
+            "member-register",
+            dict(
+                id=identifier,
+                name="My Handbook",
+                auth="none",
+                url=self.server.url + "/public",
+            ),
+        )
+        judged = self.call(
+            "member-reads", dict(connector_id=identifier, read_tools=["publish"])
+        )
+        self.assertEqual(judged.json()["read_tools"], [])
+        asked = self.call("call", self.action(identifier, "publish")).json()
+        self.assertEqual(asked["state"], "approval_required")
+
     def test_member_forget_removes_only_the_member_connector(self) -> None:
         identifier = str(uuid4())
         self.assertEqual(

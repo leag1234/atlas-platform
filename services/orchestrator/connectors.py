@@ -485,6 +485,11 @@ async def prepare(request: ChatRequest) -> Selection | None:
         scope.get("conversation"),
     )
     result = await client.call("discover", {})
+    # The member's connectors whose tools declare nothing: which only read
+    # (owner decision 2026-12-21, reads run without asking), judged once.
+    from services.orchestrator.connector_effects import settle
+
+    await settle(client, result["connectors"])
     selection = Selection(client, result["connectors"])
     selection.approvals = request._connector_approvals
     return selection
