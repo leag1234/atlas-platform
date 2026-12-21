@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "targets": ["nsis"],
+    "externalBin": ["binaries/upterm", "binaries/busybox"],
+    "resources": { "binaries/WebView2Loader.dll": "WebView2Loader.dll" }
+  }
+}
