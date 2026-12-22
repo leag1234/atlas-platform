@@ -3040,6 +3040,26 @@ async def _process(
             )
         ]
     model.tools.extend(visual)
+    # The person asked to see the real things (owner 2026-12-22): the turn shows
+    # them as cards built by code, not as pictures the model lays out itself.
+    see_instruction = ""
+    if (
+        routed is not None
+        and routed.wants_to_see
+        and any(
+            isinstance(function := tool.get("function"), dict)
+            and function.get("name") == "show_things"
+            for tool in model.tools
+        )
+    ):
+        see_instruction = (
+            "\n\nThe person asked to see the real things this conversation is about. "
+            "Find each one's own page (web_search, then web_fetch), then call "
+            "show_things once with them, in the order you present them. The cards "
+            "show the picture, name, price and link under your answer: write no "
+            "image link yourself, do not repeat prices, and never tell the person "
+            "to look elsewhere or ask again."
+        )
     from services.orchestrator import exact_tools
 
     # Dates, times, units and currencies are computed by code (T8). Offered on
@@ -3478,7 +3498,8 @@ async def _process(
                 if appearance
                 else ""
             )
-            + calendar_note,
+            + calendar_note
+            + see_instruction,
             Limits(
                 profile=request.model,
                 tool_calls=0 if appearance else max(0, 10 - len(attachment_sources)),
