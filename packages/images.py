@@ -161,7 +161,9 @@ class VisionInput(BaseModel):
 
     @model_validator(mode="after")
     def valid_history(self) -> Self:
-        if self.messages[-1].role != "user" or not self.messages[-1].text.strip():
+        last = self.messages[-1]
+        # A picture alone is a message: the person shows it (production 2026-12-22).
+        if last.role != "user" or not (last.text.strip() or last.images):
             raise ValueError("last_message_must_have_user_text")
         images = [im for m in self.messages for im in m.images]
         if len(images) > 4:

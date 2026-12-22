@@ -70,11 +70,19 @@ class VisionSchemaTests(unittest.TestCase):
         messages = value["messages"]
         assert isinstance(messages, list)
         content = messages[0]["content"]
-        for parts in ([content[1]], [content[0], *([content[1]] * 5)]):
-            with self.assertRaises(ValidationError):
-                VisionInput.model_validate(
-                    {"messages": [{"role": "user", "content": parts}]}
-                )
+        with self.assertRaises(ValidationError):
+            VisionInput.model_validate(
+                {
+                    "messages": [
+                        {"role": "user", "content": [content[0], *([content[1]] * 5)]}
+                    ]
+                }
+            )
+        # A picture alone is a message: the person shows it (production 2026-12-22).
+        alone = VisionInput.model_validate(
+            {"messages": [{"role": "user", "content": [content[1]]}]}
+        )
+        self.assertEqual(len(alone.messages[0].images), 1)
 
     def test_existing_text_remains_accepted(self) -> None:
         value = {"messages": [{"role": "user", "content": "Bonjour, résume 2 + 2."}]}
