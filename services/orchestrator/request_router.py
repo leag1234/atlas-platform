@@ -285,7 +285,7 @@ Reply with one JSON object only, exactly these keys:
 kind is one of:
 - "answer": a reply written in the chat: explanation, advice, opinion, comparison, a text to write (message, email, letter, note, post, reply to a review, poem, story, speech, list), translation, summary, code shown as text, small talk.
 - "research": the reply needs current or external facts from the web: news, prices, weather, schedules, opening hours, recent events, a specific product, company, place or web page.
-- "drawing": something visual to LOOK at: drawing, illustration, picture, image, photo, logo, icon, poster, cartoon, diagram, schema, flowchart.
+- "drawing": something visual to MAKE: drawing, illustration, picture, image, logo, icon, poster, cartoon, diagram, schema, flowchart, a photo-like image of something imagined. To SEE real things that exist (products to buy, places, buildings, works, public photos of them) is not a drawing: it is "research", answered with pictures found on the web.
 - "app": something interactive to USE in the browser: game, quiz, flashcards, tool, calculator, converter, timer, simulator, music or drum toy, interactive chart, small web page.
 - "file": a real document, data, slides, code or archive to download: Word, Excel, PowerPoint, PDF, CSV or Markdown file, spreadsheet, slide deck, a CV, a text asked as a document or a file.
 - "run": code or tests to execute, data to compute by running a program, or a program to build that is not a single web page (Python script, bot, server, API, scraper). A script or function only to write and show is "answer". A request to run code that appears earlier in the conversation (the user's or yours), as it is or with a value changed, is "run" with follow_up true.
@@ -310,6 +310,7 @@ Rules:
 - The ORDER decides. Proposals, plans, options or variants asked for BEFORE anything is made are "answer"; a deliverable asked for NOW keeps its kind when the message also asks for proposals, options, variants or questions AFTER it ("build it, then suggest two variants", "make the deck, and afterwards tell me what you would improve").
 - A complaint that a delivered app or file does not work, shows nothing, does nothing or crashes is a request to fix it: kind app/file, follow_up true, changes_delivered true. Examples: "it shows nothing", "the button does nothing", "ça ne marche pas", "no funciona", "non funziona", "sie funktioniert nicht".
 - A request for a picture is "drawing" whatever the wording or politeness ("tu peux me dessiner", "j'aimerais une illustration", "draw me", "sketch", "un logo pour").
+- To see what real products, places or works look like ("montre-les-moi", "show me what they look like", "wie sieht ... aus") is "research" with needs_research true: their photos exist on the web, a drawing would invent them.
 - A chart or diagram made from data keeps its own kind and rules; do not turn it into a picture because it is asked as a file.
 - Something to play with or use is "app"; a file, a format or a document to download or print is "file"; a text to read, copy or send yourself (message, email, letter, post, reply) is "answer", whatever its length, unless a file or a format is named.
 - A question about how to do something, why, or what something is, is "answer" (or "research" when it needs current facts), even when it mentions files, code, drawings or servers.

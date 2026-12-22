@@ -1,6 +1,7 @@
 """Pipeline-owned image policy facts and checks against unsupported refusals."""
 
 import re
+from collections.abc import Mapping, Sequence
 from packages import image_limits
 from packages.imagegen import ImagePrompt
 
@@ -173,6 +174,15 @@ def _target(value: str) -> str:
     return value.split()[0] if value else ""
 
 
+def image_copies(images: Sequence[Mapping[str, object]]) -> dict[str, str]:
+    """The web address each stored picture was fetched from, to its stored copy."""
+    return {
+        str(image["fetched_url"]): str(image["reference"])
+        for image in images
+        if isinstance(image.get("fetched_url"), str) and "reference" in image
+    }
+
+
 class ImageVerifier:
     """Buffer incomplete Markdown tokens across chunks; never discard literal text."""
 
@@ -184,7 +194,14 @@ class ImageVerifier:
         # every character (quadratic on a long line).
         self.line_prefix = ""
 
-    def feed(self, text: str, references: set[str], *, final: bool = False) -> str:
+    def feed(
+        self,
+        text: str,
+        references: set[str],
+        *,
+        final: bool = False,
+        copies: dict[str, str] | None = None,
+    ) -> str:
         self.source += text
         self.pending += text
         text = self.pending
@@ -193,6 +210,7 @@ class ImageVerifier:
         pos = 0
         while pos < len(text):
             start, end, keep = pos, pos + 1, True
+            replaced: str | None = None
             if text[pos] == "\\":
                 if pos + 1 == len(text) and not final:
                     break
@@ -253,7 +271,17 @@ class ImageVerifier:
                                 break
                         else:
                             end = image_end
-                            keep = _target(text[alt_end + 1 : end - 1]) in references
+                            target = _target(text[alt_end + 1 : end - 1])
+                            keep = target in references
+                            # A picture written with the address it was fetched
+                            # from shows its stored copy: the person's browser
+                            # never loads it from that site (staging 2026-12-22,
+                            # a product photo left only "!").
+                            if not keep and copies and target in copies:
+                                replaced = (
+                                    text[start:alt_end] + "(" + copies[target] + ")"
+                                )
+                                keep = True
                     else:
                         # Definitions may follow the image, so resolve at EOF.
                         if not final:
@@ -273,7 +301,7 @@ class ImageVerifier:
                             end, keep = ref_end, _target(definition[1]) in references
             part = text[start:end]
             if keep:
-                output.append(part)
+                output.append(part if replaced is None else replaced)
             newline = part.rfind("\n")
             if newline >= 0:
                 self.line_prefix = part[newline + 1 : newline + 5]
@@ -284,6 +312,8 @@ class ImageVerifier:
         return "".join(output)
 
 
-def verified_images(text: str, references: set[str]) -> str:
+def verified_images(
+    text: str, references: set[str], copies: dict[str, str] | None = None
+) -> str:
     """Remove only complete Markdown images without a tool-produced reference."""
-    return ImageVerifier().feed(text, references, final=True)
+    return ImageVerifier().feed(text, references, final=True, copies=copies)

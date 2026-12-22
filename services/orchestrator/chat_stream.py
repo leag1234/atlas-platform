@@ -163,7 +163,7 @@ def response(
     async def generate() -> AsyncIterator[str]:
         from packages import addressing
         from services.orchestrator.narration import NarrationFilter, ProtocolFilter
-        from services.orchestrator.image_truth import ImageVerifier
+        from services.orchestrator.image_truth import ImageVerifier, image_copies
 
         # The person's words for the register of service text (C13): the plan
         # card, notes and error sentences of this stream. Set in the stream's
@@ -409,6 +409,7 @@ def response(
                     if "reference" in image
                 },
                 final=final,
+                copies=image_copies(item.images),
             )
             if not text:
                 return
