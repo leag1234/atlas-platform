@@ -946,8 +946,6 @@ class Runtime:
         }
         if "provider" in cached:
             output["provider"] = cached["provider"]
-        if isinstance(cached.get("thing"), dict):
-            output["thing"] = cached["thing"]
         if estimated_tokens(text) > 4000:
             summary, passages, sections = hierarchical_summary(
                 text, request.query or self.question

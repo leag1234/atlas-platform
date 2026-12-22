@@ -3021,7 +3021,11 @@ async def _process(
     # cannot show real product photos"). Without the router, the earlier filter
     # stays. A follow-up turn that only reshapes the previous answer keeps none.
     pictures_offered = routed is not None or visual_relevant(request.user_text)
-    visual = visual_declarations() if pictures_offered and not followup else []
+    visual = (
+        visual_declarations(things=routed is not None)
+        if pictures_offered and not followup
+        else []
+    )
     if not privacy.tool_allowed("web_search"):
         visual = [
             tool

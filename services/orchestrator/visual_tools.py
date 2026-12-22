@@ -57,23 +57,35 @@ VISUAL_SCHEMAS: dict[str, type[BaseModel]] = {
     "show_things": ShowThings,
 }
 DESCRIPTIONS = {
-    "web_images": "Find images from the web and download them safely into our image store. Returns inline Markdown and fetched source credits. Use it for pictures of a subject in general (a landscape, an animal, a style, a period); query names the subject; count 1 to 6. For the specific things your answer names (products, places, works), use show_things instead: it shows each one with its own picture, name, price and link. Quotas apply.",
+    "web_images": "Find images from the web and download them safely into our image store. Returns inline Markdown and fetched source credits. Use it to show what the person is looking for whenever seeing it helps: photos, posters, products, places, works, other web images; query names the thing (a product: its brand and model); count 1 to 6. Quotas apply.",
     "show_things": THINGS_DESCRIPTION,
     "make_qr": "Create a scannable QR code locally, without a model or GPU. Returns a stored PNG and inline Markdown. Supply its payload, colors, error correction, pixel size and optional square or rounded style. Available to guests.",
 }
 
 
-def declarations() -> list[Message]:
+# With show_things offered, web_images keeps pictures of a subject in general and
+# the specific things an answer names go to the cards (owner 2026-12-22).
+WEB_IMAGES_WITH_THINGS = (
+    "Find images from the web and download them safely into our image store. Returns "
+    "inline Markdown and fetched source credits. Use it for pictures of a subject in general (a landscape, an animal, a style, a period); query names the subject; count 1 to 6. For the specific things your answer names (products, places, works), use show_things instead: it shows each one with its own picture, name, price and link. Quotas apply."
+)
+
+
+def declarations(things: bool = False) -> list[Message]:
+    """The visual tools; show_things only when asked (the model router decides)."""
     return [
         {
             "type": "function",
             "function": {
                 "name": name,
-                "description": DESCRIPTIONS[name],
+                "description": WEB_IMAGES_WITH_THINGS
+                if things and name == "web_images"
+                else DESCRIPTIONS[name],
                 "parameters": schema.model_json_schema(),
             },
         }
         for name, schema in VISUAL_SCHEMAS.items()
+        if things or name != "show_things"
     ]
 
 
