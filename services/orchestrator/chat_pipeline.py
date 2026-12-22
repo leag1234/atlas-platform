@@ -622,6 +622,10 @@ class ChatTools(Runtime):
                                 self.item.images[-1]["payload"] = image["payload"]
                             if isinstance(image.get("credit_url"), str):
                                 self.item.retrieved_urls.append(image["credit_url"])
+                            if isinstance(image.get("fetched_url"), str):
+                                self.item.images[-1]["fetched_url"] = image[
+                                    "fetched_url"
+                                ]
             if call.name == "currency_convert" and isinstance(data, dict):
                 source = data.get("source_url")
                 if isinstance(source, str):
@@ -1147,7 +1151,7 @@ def _routed_research(request: ChatRequest) -> bool:
 
 
 async def process(request: ChatRequest, item: Interaction) -> None:
-    from services.orchestrator.image_truth import verified_images
+    from services.orchestrator.image_truth import image_copies, verified_images
 
     from packages import context_usage
 
@@ -1475,6 +1479,7 @@ async def process(request: ChatRequest, item: Interaction) -> None:
     item.reponse = verified_images(
         item.reponse,
         {str(image["reference"]) for image in item.images if "reference" in image},
+        image_copies(item.images),
     )
     if (
         quotes is not None
@@ -2306,11 +2311,12 @@ async def _process_request(request: ChatRequest, item: Interaction) -> None:
             visible_sources,
         )
 
-        from services.orchestrator.image_truth import verified_images
+        from services.orchestrator.image_truth import image_copies, verified_images
 
         item.reponse = verified_images(
             item.reponse,
             {str(image["reference"]) for image in item.images if "reference" in image},
+            image_copies(item.images),
         )
         result_before_guard = item.reponse
         item.reponse = without_unretrieved(
