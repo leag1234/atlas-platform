@@ -604,6 +604,19 @@ async def run(
             if skill_messages is not None:
                 messages.extend(dict(m) for m in skill_messages[skills_inserted:])
                 skills_inserted = len(skill_messages)
+            # What the person sent while this answer was being written, before the
+            # next step (owner 2026-12-22): taken into account now, the work goes on.
+            from services.orchestrator.cancellation import take_notes
+
+            for added in take_notes():
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": "Message sent by the user while you were working "
+                        "(take it into account from now on; continue the work, "
+                        "do not restart it):\n\n" + added,
+                    }
+                )
             planned = bool(initial_calls)
             if initial_calls:
                 turn = Turn("", initial_calls, Reservation(0, Decimal(0)))
