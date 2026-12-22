@@ -100,6 +100,23 @@ class VisionMessage(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def strip_legacy_images(cls, value: object) -> object:
+        # A picture sent without words arrives with an empty text part beside it
+        # (production 2026-12-22: "400 ... text min_length 1"). The empty part
+        # says nothing: it is dropped when another part remains.
+        if isinstance(value, dict) and isinstance(value.get("content"), list):
+            parts = value["content"]
+            kept = [
+                part
+                for part in parts
+                if not (
+                    isinstance(part, dict)
+                    and part.get("type") == "text"
+                    and isinstance(part.get("text"), str)
+                    and not part["text"].strip()
+                )
+            ]
+            if kept and len(kept) != len(parts):
+                value = {**value, "content": kept}
         if isinstance(value, dict) and value.get("role") == "assistant":
             content = value.get("content")
             if isinstance(content, str):
