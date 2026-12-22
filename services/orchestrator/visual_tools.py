@@ -21,6 +21,8 @@ from services.orchestrator.image_store import store
 from services.orchestrator.loop import Message
 from services.orchestrator.web import Web, http_timeout, validate_url
 from services.orchestrator.visual_copy import copy
+from services.orchestrator.things import DESCRIPTION as THINGS_DESCRIPTION
+from services.orchestrator.things import ShowThings
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
@@ -52,9 +54,11 @@ class MakeQR(BaseModel):
 VISUAL_SCHEMAS: dict[str, type[BaseModel]] = {
     "web_images": WebImages,
     "make_qr": MakeQR,
+    "show_things": ShowThings,
 }
 DESCRIPTIONS = {
-    "web_images": "Find images from the web and download them safely into our image store. Returns inline Markdown and fetched source credits. Use it to show what the person is looking for whenever seeing it helps: photos, posters, products, places, works, other web images; query names the thing (a product: its brand and model); count 1 to 6. Quotas apply.",
+    "web_images": "Find images from the web and download them safely into our image store. Returns inline Markdown and fetched source credits. Use it for pictures of a subject in general (a landscape, an animal, a style, a period); query names the subject; count 1 to 6. For the specific things your answer names (products, places, works), use show_things instead: it shows each one with its own picture, name, price and link. Quotas apply.",
+    "show_things": THINGS_DESCRIPTION,
     "make_qr": "Create a scannable QR code locally, without a model or GPU. Returns a stored PNG and inline Markdown. Supply its payload, colors, error correction, pixel size and optional square or rounded style. Available to guests.",
 }
 
