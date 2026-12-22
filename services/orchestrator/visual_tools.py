@@ -53,7 +53,7 @@ VISUAL_SCHEMAS: dict[str, type[BaseModel]] = {
     "make_qr": MakeQR,
 }
 DESCRIPTIONS = {
-    "web_images": "Find images from the web and download them safely into our image store. Returns inline Markdown and fetched source credits. Use for requests to find and show photos, posters or other web images; count 1 to 6. Quotas apply.",
+    "web_images": "Find images from the web and download them safely into our image store. Returns inline Markdown and fetched source credits. Use it to show what the person is looking for whenever seeing it helps: photos, posters, products, places, works, other web images; query names the thing (a product: its brand and model); count 1 to 6. Quotas apply.",
     "make_qr": "Create a scannable QR code locally, without a model or GPU. Returns a stored PNG and inline Markdown. Supply its payload, colors, error correction, pixel size and optional square or rounded style. Available to guests.",
 }
 
