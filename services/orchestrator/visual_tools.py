@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import logging
 import importlib
 import io
 import json
@@ -377,7 +378,19 @@ async def web_images(
         f"![{copy(language, 'image')} {i}]({row['reference']})\n\n{copy(language, 'source')}: [{urlsplit(str(row['credit_url'])).hostname}]({quote(str(row['credit_url']), safe=':/?#@&=;%')})"
         for i, row in enumerate(images, 1)
     )
-    return {
+    logging.getLogger(__name__).info(
+        json.dumps(
+            {
+                "event": "web_images",
+                "requested": request.count,
+                "found": len(images),
+                "candidates": len(candidates),
+                "fetches": fetches,
+                "failures": failures,
+            }
+        )
+    )
+    result: Message = {
         "images": images,
         "markdown": markdown,
         "requested": request.count,
@@ -385,3 +398,15 @@ async def web_images(
         "failures": failures,
         "provider": provider,
     }
+    if len(images) < request.count:
+        # Pages often refuse a download; another wording finds other pages. The
+        # person asked to see the thing: they are not asked to ask again
+        # (owner 2026-12-22, golden rule).
+        result["next"] = (
+            "Fewer pictures than requested: call web_images again with another "
+            "wording of the same thing (its official name, its brand and model, "
+            "or the maker's site) before answering. Only after that, if pictures "
+            "are still missing, say which ones in one sentence, without asking "
+            "the person to request them again."
+        )
+    return result

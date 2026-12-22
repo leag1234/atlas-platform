@@ -11,6 +11,7 @@ request). Anything else is left as it was.
 
 from __future__ import annotations
 
+import hashlib
 import xml.etree.ElementTree as ET
 from typing import Any
 
@@ -57,11 +58,19 @@ def as_pictures(text: str, images: list[Any], lang: str = "en") -> str:
         svg = safe_svg(content)
         if svg is None:
             return None
-        try:
-            reference = store_svg(svg)
-        except (OSError, ValueError):
-            return None
-        images.append({"reference": reference, "kind": "answer_svg"})
+        # The streamed answer and the recorded one carry the same block: one file.
+        digest = hashlib.sha256(svg.encode()).hexdigest()
+        known = [image for image in images if image.get("svg_digest") == digest]
+        if known:
+            reference = str(known[0]["reference"])
+        else:
+            try:
+                reference = store_svg(svg)
+            except (OSError, ValueError):
+                return None
+            images.append(
+                {"reference": reference, "kind": "drawing_svg", "svg_digest": digest}
+            )
         download = wording(language_code(lang), "download", filename="diagram.svg")
         return f"![{_title(svg)}]({reference})\n\n[{download}]({reference}?download=1)"
 
