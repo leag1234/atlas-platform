@@ -5,7 +5,8 @@
     "atlas-deepseek"
   ],
   "hidden_models": [
-    "atlas-mistral"
+    "atlas-mistral",
+    "atlas-mini"
   ],
   "max_output_tokens": 6000,
   "max_seconds": 120,
