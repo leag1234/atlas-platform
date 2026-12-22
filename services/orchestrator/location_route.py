@@ -350,6 +350,11 @@ async def location_turn(request: ChatRequest, item: Interaction) -> bool:
 
     if not needs_position(request):
         return False
+    # The interface's own tasks (title, tags, suggestions, completion) quote the
+    # conversation; they are never the person's turn. Asked for a position, one
+    # came back as the conversation's title (staging 2026-12-22).
+    if request.user_text.lstrip().startswith("### Task:"):
+        return False
     routed = request_router.decision(request)
     text = request.user_text
     previous = previous_user_text(request)
