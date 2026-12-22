@@ -47,7 +47,7 @@ from services.orchestrator.daily_budget import (
     maintenance_message,
     user_from_headers,
 )
-from services.orchestrator.cancellation import cancel
+from services.orchestrator.cancellation import NOTE_MAX, cancel, note
 
 from services.orchestrator.project_ui import (
     ProjectGate,
@@ -165,6 +165,25 @@ async def cancel_chat(token: UUID, request: Request) -> Response:
     if request.headers.get("origin") not in (None, str(request.base_url).rstrip("/")):
         return JSONResponse({"error": "origin_rejected"}, status_code=403)
     return Response(status_code=202 if cancel(str(token)) else 404)
+
+
+@app.post("/atlas/note/{token}")
+async def note_chat(token: UUID, request: Request) -> Response:
+    """A message the person sends while an answer is being written ("send now").
+
+    The answer reads it before its next step. 404 once that answer has ended: the
+    interface then sends the text as the next ordinary message.
+    """
+    if request.headers.get("origin") not in (None, str(request.base_url).rstrip("/")):
+        return JSONResponse({"error": "origin_rejected"}, status_code=403)
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "invalid_request"}, status_code=400)
+    text = body.get("text") if isinstance(body, dict) else None
+    if not isinstance(text, str) or not text.strip() or len(text) > NOTE_MAX:
+        return JSONResponse({"error": "invalid_request"}, status_code=400)
+    return Response(status_code=202 if note(str(token), text) else 404)
 
 
 @app.post("/v1/audio/{operation}")
