@@ -858,7 +858,7 @@ async def run(
                         )
                         result.cost += review_cost
                         if task is not None:
-                            reviewed_answer = cleaned
+                            reviewed_answer = complete_text
                             messages.append(
                                 {"role": "assistant", "content": complete_text}
                             )

@@ -307,8 +307,10 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(
             data["delivered_before"], "an interactive app or drawing in the side panel"
         )
+        # The opening request, older than the window, comes with it.
         self.assertEqual(
-            list(data), ["earlier_turns", "delivered_before", "last_message"]
+            list(data),
+            ["earlier_turns", "delivered_before", "first_request", "last_message"],
         )
         self.assertIn("delivered_before", request_router.SYSTEM)
         # Inside the window the turn itself is marked, and nothing is added.
