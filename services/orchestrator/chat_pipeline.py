@@ -369,6 +369,9 @@ class ChatTools(Runtime):
         self.fetched_pages: dict[str, str] = {}
         self.search_snippets: dict[str, str] = {}
         self.shopping_searches: dict[str, list[Message]] = {}
+        # Cards of the real things shown this turn (show_things), added by code
+        # under the answer.
+        self.things_cards: list[str] = []
         self.model: GatewayModel | None = None
         # The journey planner was called in this turn, or the model was told
         # to call it before the web (planner_first).
@@ -603,6 +606,27 @@ class ChatTools(Runtime):
                     # (staging -129: the model kept the night chain to Geneva).
                     data = await self.direct_services(data, timeout)
                     output = {**output, "data": data}
+            if call.name == "show_things" and isinstance(data, dict):
+                if isinstance(data.get("cards"), str) and data["cards"]:
+                    self.things_cards.append(data["cards"])
+                if isinstance(data.get("images"), list):
+                    for image in data["images"]:
+                        if isinstance(image, dict) and isinstance(
+                            image.get("reference"), str
+                        ):
+                            self.item.images.append(
+                                {
+                                    "reference": image["reference"],
+                                    "kind": "web_image",
+                                    **(
+                                        {"fetched_url": image["fetched_url"]}
+                                        if isinstance(image.get("fetched_url"), str)
+                                        else {}
+                                    ),
+                                }
+                            )
+                            if isinstance(image.get("credit_url"), str):
+                                self.item.retrieved_urls.append(image["credit_url"])
             if call.name in {"web_images", "make_qr"} and isinstance(data, dict):
                 images = data.get("images", [data] if call.name == "make_qr" else [])
                 if isinstance(images, list):
@@ -2997,14 +3021,18 @@ async def _process(
     # cannot show real product photos"). Without the router, the earlier filter
     # stays. A follow-up turn that only reshapes the previous answer keeps none.
     pictures_offered = routed is not None or visual_relevant(request.user_text)
-    visual = visual_declarations() if pictures_offered and not followup else []
+    visual = (
+        visual_declarations(things=routed is not None)
+        if pictures_offered and not followup
+        else []
+    )
     if not privacy.tool_allowed("web_search"):
         visual = [
             tool
             for tool in visual
             if not (
                 isinstance(function := tool.get("function"), dict)
-                and function.get("name") == "web_images"
+                and function.get("name") in {"web_images", "show_things"}
             )
         ]
     model.tools.extend(visual)
@@ -3843,6 +3871,13 @@ async def _process(
             result.text = verified_prices(
                 result.text, tools.fetched_pages, request.lang, tools.search_snippets
             )
+        # The cards of the things shown, written by code under the answer, in the
+        # order the model gave (owner 2026-12-22).
+        cards = "\n\n".join(tools.things_cards) if result.state == "done" else ""
+        if cards:
+            result.text = result.text.rstrip() + "\n\n" + cards
+            if model.sink:
+                await model.sink({"delta": {"content": "\n\n" + cards}})
         item.reponse, item.state, item.cout_eur = (
             result.text + ("\n\n" + notice if notice else ""),
             result.state,
