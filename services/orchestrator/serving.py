@@ -411,6 +411,14 @@ def webui(name: str, persistent: bool) -> None:
         f"OPENAI_API_BASE_URL=http://{gateway}:{ports.port('adapter')}/v1",
         "-e",
         "ENABLE_TITLE_GENERATION=True",
+        # The interface's typing suggestions and the model of its side tasks, when the
+        # instance sets them (a staging trial first, owner 2026-12-22).
+        *[
+            value
+            for key in ("ENABLE_AUTOCOMPLETE_GENERATION", "TASK_MODEL_EXTERNAL")
+            if os.environ.get(key)
+            for value in ("-e", f"{key}={os.environ[key]}")
+        ],
         "-e",
         f"ATLAS_ADAPTER_URL=http://{gateway}:{ports.port('adapter')}",
     ]
