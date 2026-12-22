@@ -163,7 +163,8 @@ def page_thing(body: bytes, url: str) -> dict[str, str] | None:
         "og:price:amount"
     )
     if price:
-        thing["product"] = "yes"
+        # A price alone does not make a product page: category pages show one too
+        # (staging 349: "Backpacks 21 to 40 litres · 199 MAD").
         thing["price"] = price
         thing["currency"] = (
             parser.meta.get("product:price:currency")
