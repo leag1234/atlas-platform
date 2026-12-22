@@ -412,6 +412,12 @@ def response(
             )
             if not text:
                 return
+            # A drawing written as SVG code is shown as the drawing. The verifier
+            # above releases a fenced block only once it is closed, so each block
+            # reaches this point whole (production 2026-12-22).
+            from services.orchestrator.svg_blocks import as_pictures
+
+            text = as_pictures(text, item.images, payload.answer_language)
             temporary.reponse = canonical_links(text, item.files)
             if item.task_type not in {"imagegen", "vision", "visual_tools"}:
                 temporary.reponse = without_unretrieved(

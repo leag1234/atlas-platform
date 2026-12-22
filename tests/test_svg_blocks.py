@@ -32,7 +32,7 @@ class SvgBlocks(unittest.TestCase):
         self.assertIn("![Lantern circuit](https://example.org/images/svg/", out)
         self.assertIn("Télécharger diagram.svg", out)
         self.assertIn("?download=1", out)
-        self.assertEqual(images[0]["kind"], "answer_svg")
+        self.assertEqual(images[0]["kind"], "drawing_svg")
         self.assertIn("Le courant passe.", out)
 
     def test_any_fence_holding_an_svg_document_is_converted(self) -> None:
@@ -52,6 +52,34 @@ class SvgBlocks(unittest.TestCase):
             with self.subTest(block=block):
                 self.assertEqual(svg_blocks.as_pictures(block, [], "en"), block)
         self.store.assert_not_called()
+
+
+class Streamed(unittest.TestCase):
+    def test_a_block_streamed_in_pieces_becomes_one_picture(self) -> None:
+        from services.orchestrator.image_truth import ImageVerifier
+
+        answer = "Le schéma :\n\n```svg\n" + DRAWING + "\n```\n\nVoilà."
+        images: list[dict[str, str]] = []
+        verifier = ImageVerifier()
+        shown = ""
+        with patch(
+            "services.orchestrator.image_store.store_svg",
+            return_value="https://example.org/images/svg/" + "c" * 32,
+        ) as store:
+            for start in range(0, len(answer), 7):
+                chunk = verifier.feed(answer[start : start + 7], set())
+                shown += svg_blocks.as_pictures(chunk, images, "fr")
+            shown += svg_blocks.as_pictures(
+                verifier.feed("", set(), final=True), images, "fr"
+            )
+            # The recorded answer converts the same block to the same file.
+            recorded = svg_blocks.as_pictures(answer, images, "fr")
+        self.assertNotIn("<svg", shown)
+        self.assertIn("![Lantern circuit](https://example.org/images/svg/", shown)
+        self.assertIn("Voilà.", shown)
+        self.assertEqual(store.call_count, 1)
+        self.assertEqual(len(images), 1)
+        self.assertIn(images[0]["reference"], recorded)
 
 
 class ServedInert(unittest.TestCase):
