@@ -238,5 +238,28 @@ class ProductPages(unittest.TestCase):
             )
 
 
+class CategoryPage(unittest.TestCase):
+    def test_a_category_page_with_a_price_is_not_a_product(self) -> None:
+        meta = (
+            '<meta property="og:type" content="website">'
+            '<meta property="og:title" content="Backpacks 21 to 40 litres">'
+            '<meta property="og:image" content="/img/range.jpg">'
+            '<meta property="product:price:amount" content="199">'
+        )
+        thing = page_thing(page(meta=meta), "https://outdoor.example/backpacks")
+        assert thing is not None
+        self.assertEqual(thing["product"], "")
+
+    def test_a_declared_product_page_is_one(self) -> None:
+        meta = (
+            '<meta property="og:type" content="product">'
+            '<meta property="og:title" content="Trail Pack 30">'
+            '<meta property="og:image" content="/img/tp30.jpg">'
+        )
+        thing = page_thing(page(meta=meta), "https://outdoor.example/tp30")
+        assert thing is not None
+        self.assertEqual(thing["product"], "yes")
+
+
 if __name__ == "__main__":
     unittest.main()
