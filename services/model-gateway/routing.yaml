@@ -106,8 +106,20 @@ hidden_roles:
       mistral-5-flash: {context: 1048576, tools: true, vision: false, reasoning_effort: low}
       mistral-5-nano: {context: 1048576, tools: true, vision: false, reasoning_effort: low}
 
+  # Short interface tasks (typing suggestions, titles) where speed counts more than depth:
+  # p50 0.48 s, p99 1.59 s on short JSON calls (router_alt measurement, 2026-11-23). Open
+  # weights (Apache 2.0). https://docs.mistral.ai/models/ministral-3-8b-25-12, read 2026-11-23.
+  mini:
+    provider: mistral
+    env: MINI_PROFILE_MODEL
+    model: ministral-8b-2512
+    fallback: fast
+    capabilities:
+      ministral-8b-2512: {context: 262144, tools: false, vision: false, reasoning: false}
+
 hidden_profiles:
   atlas-mistral: mistral
+  atlas-mini: mini
 
 # Pictures by code (services/orchestrator/pictures): the profile each step runs on, read by
 # the orchestrator so that no model name appears there. The painter writes four SVG drafts in

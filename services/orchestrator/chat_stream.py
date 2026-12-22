@@ -1298,8 +1298,15 @@ def response(
                 sink_context.reset(token)
             await queue.put(None)
 
-        task = asyncio.create_task(produce())
         cancel_id = str(payload.cancel_id) if payload.cancel_id is not None else None
+        # The answer's task knows its identifier: messages left for it are read there.
+        from services.orchestrator import cancellation
+
+        marking = cancellation.current.set(cancel_id)
+        try:
+            task = asyncio.create_task(produce())
+        finally:
+            cancellation.current.reset(marking)
         if cancel_id is not None:
             register_cancellation(cancel_id, task)
         last_sent = time.monotonic()

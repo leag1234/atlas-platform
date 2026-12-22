@@ -20,7 +20,9 @@ import aiohttp
 
 # Every Atlas profile, public or hidden (contracts/m21-profiles.json): this file runs
 # inside the chat UI image, where the contract is not read at request time.
-ATLAS_PROFILES = frozenset({"atlas-qwen", "atlas-glm", "atlas-deepseek", "atlas-mistral"})
+ATLAS_PROFILES = frozenset(
+    {"atlas-qwen", "atlas-glm", "atlas-deepseek", "atlas-mistral", "atlas-mini"}
+)
 
 
 def status_language(messages: list[SimpleNamespace], locale: object) -> str:
@@ -57,9 +59,7 @@ def fallback_documents(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not messages:
         return []
     current = [
-        file
-        for file in messages[-1].get("files") or []
-        if _is_document_upload(file)
+        file for file in messages[-1].get("files") or [] if _is_document_upload(file)
     ]
     if current:
         return [dict(file, reused=False) for file in current]
@@ -106,21 +106,27 @@ def fallback_documents(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     while index >= 0 and messages[index].get("role") == "assistant":
         replies.append(messages[index])
         index -= 1
-    if index >= 0 and messages[index].get("role") == "user" and all(
-        reply.get("error")
-        or not re.sub(
-            r"\[[^\]\n]{0,300}\]\(/api/v1/files/[0-9A-Za-z-]{1,64}/content#[^)\s]{0,2000}\)",
-            "",
-            str(reply.get("content") or ""),
-        ).strip()
-        for reply in replies
+    if (
+        index >= 0
+        and messages[index].get("role") == "user"
+        and all(
+            reply.get("error")
+            or not re.sub(
+                r"\[[^\]\n]{0,300}\]\(/api/v1/files/[0-9A-Za-z-]{1,64}/content#[^)\s]{0,2000}\)",
+                "",
+                str(reply.get("content") or ""),
+            ).strip()
+            for reply in replies
+        )
     ):
         names |= {
             str(file.get("filename") or file.get("name") or file.get("id"))
             for file in messages[index].get("files") or []
             if _is_document_upload(file)
         }
-    return [dict(file, reused=True) for name, file in available.items() if name in names]
+    return [
+        dict(file, reused=True) for name, file in available.items() if name in names
+    ]
 
 
 def _is_document_upload(entry: object) -> bool:
@@ -133,7 +139,17 @@ def _is_document_upload(entry: object) -> bool:
         return False
     name = str(entry.get("filename") or entry.get("name") or "")
     return Path(name).suffix.casefold() not in {
-        ".avif", ".bmp", ".gif", ".heic", ".jpeg", ".jpg", ".png", ".svg", ".tif", ".tiff", ".webp"
+        ".avif",
+        ".bmp",
+        ".gif",
+        ".heic",
+        ".jpeg",
+        ".jpg",
+        ".png",
+        ".svg",
+        ".tif",
+        ".tiff",
+        ".webp",
     }
 
 
@@ -271,9 +287,7 @@ class Filter:
                     {
                         **message,
                         "files": [
-                            f
-                            for f in message.get("files", [])
-                        if isinstance(f, dict)
+                            f for f in message.get("files", []) if isinstance(f, dict)
                         ],
                     }
                 )
@@ -284,9 +298,7 @@ class Filter:
             documents = select_documents(chain)
             original = mapping[metadata["user_message_id"]]
             current_images = [
-                f
-                for f in original.get("files", [])
-                if _is_image_upload(f)
+                f for f in original.get("files", []) if _is_image_upload(f)
             ]
         else:
             current_images = [file for file in files if _is_image_upload(file)]
