@@ -2981,14 +2981,17 @@ async def _process(
             if isinstance(function := tool.get("function"), dict)
             and function.get("name") != "rag_search"
         ]
+    from services.orchestrator.capability_strategy import relevant as visual_relevant
     from services.orchestrator.visual_tools import declarations as visual_declarations
 
-    # Web pictures are offered whenever the web is: a request to find things (a
-    # product, a place, a work) may well be best answered by showing them, and a
-    # filter on the words of the request hid the tool from "find me ... and show
-    # them" (production 2026-12-22: "I cannot show real product photos").
-    # A follow-up turn that only reshapes the previous answer keeps no tool.
-    visual = [] if followup else visual_declarations()
+    # With the model router, web pictures are offered whenever the web is: a
+    # request to find things (a product, a place, a work) may well be best
+    # answered by showing them, and the filter on the words of the request hid
+    # the tool from "find me ... and show them" (production 2026-12-22: "I
+    # cannot show real product photos"). Without the router, the earlier filter
+    # stays. A follow-up turn that only reshapes the previous answer keeps none.
+    offered = routed is not None or visual_relevant(request.user_text)
+    visual = visual_declarations() if offered and not followup else []
     if not privacy.tool_allowed("web_search"):
         visual = [
             tool
