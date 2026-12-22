@@ -31,7 +31,10 @@ class PictureWithoutWords(unittest.TestCase):
                     }
                 )
                 self.assertIsInstance(message.content, list)
-                self.assertEqual([part.type for part in message.content], ["image_url"])
+                self.assertEqual(
+                    [getattr(part, "type", None) for part in message.content],
+                    ["image_url"],
+                )
 
     def test_a_message_with_only_an_empty_text_is_still_refused(self) -> None:
         with self.assertRaises(ValueError):
