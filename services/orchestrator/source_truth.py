@@ -2,6 +2,7 @@
 
 from contextvars import ContextVar
 import re
+import ipaddress
 from urllib.parse import urlparse
 
 from packages import linear_scan
@@ -222,6 +223,7 @@ def without_unretrieved(text: str, retrieved: set[str]) -> str:
     text = tool_citations(text, retrieved)
     diagram_ranges: list[tuple[int, int]] = []
     code_ranges: list[tuple[int, int]] = []
+    inline_ranges: list[tuple[int, int]] = []
 
     def replace(match: re.Match[str]) -> str:
         value = match[0].rstrip(".,;:)]}>'\"")
@@ -239,6 +241,13 @@ def without_unretrieved(text: str, retrieved: set[str]) -> str:
         if any(start <= match.start() < end for start, end in code_ranges):
             return match[0]
         if _NAMESPACE.search(match.string, max(0, match.start() - 40), match.start()):
+            return match[0]
+        # An address written in inline code for the person to open (a device on
+        # their network, a site's home page) is an instruction, not a cited
+        # source: removing it left "open ` or `" (production 2026-12-22).
+        if address_to_open(value) and any(
+            start <= match.start() < end for start, end in inline_ranges
+        ):
             return match[0]
         if invisible_review():
             return ""
@@ -271,12 +280,36 @@ def without_unretrieved(text: str, retrieved: set[str]) -> str:
         if text.startswith("```", span[0])
         and not any(start < span[1] and span[0] < end for start, end in diagram_ranges)
     ]
+    inline_ranges = [
+        span for span in code_spans(text) if not text.startswith("```", span[0])
+    ]
     if invisible_review():
         text = URL.sub(replace, text)
         record_invisible("source_truth", unretrieved, "removed")
         return finish_without_unretrieved(original, text, retrieved)
     text = URL.sub(replace, text)
     return finish_without_unretrieved(original, text, retrieved)
+
+
+def address_to_open(url: str) -> bool:
+    """A local address or a bare home page: something to open, never a source."""
+    url = url.rstrip("`")
+    try:
+        parts = urlparse(url if "//" in url else "//" + url)
+    except ValueError:
+        return False
+    host = (parts.hostname or "").strip("[]")
+    if not host:
+        return False
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if address is not None and (
+        address.is_private or address.is_loopback or address.is_link_local
+    ):
+        return True
+    return parts.path in ("", "/") and not parts.query and not parts.fragment
 
 
 def finish_without_unretrieved(original: str, text: str, retrieved: set[str]) -> str:
