@@ -1,4 +1,4 @@
-"""An answer that hands the person work the assistant could do goes back once.
+"""An answer that hands back work or leaves out what the tools could give goes back once.
 
 Owner rule (2026-12-21, golden rule): carry the request through; an answer that
 makes the person do the job is a failure. Production 2026-12-22: after seven
@@ -6,6 +6,8 @@ commands on the person's computer, the answer listed steps for them to run
 themselves. When a turn has used tools, one short model call reads the final
 answer and says whether it asks the person to do something the assistant could
 do with the tools it had. If so, the model gets one more round with that task.
+The same review catches a requested part the tools could give and the answer left
+out (staging 2026-12-22: products the person asked to see, shown without pictures).
 Physical actions and what only the person has (a password, a choice) are theirs.
 """
 
@@ -13,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 from collections.abc import Sequence
 from decimal import Decimal, InvalidOperation
@@ -25,12 +28,15 @@ MIN_REMAINING_SECONDS = 25.0
 QUESTION = (
     "You review the final answer of an assistant that can act with tools. Tools it "
     "had this turn: {tools}.\n\nThe person's request:\n{request}\n\nThe answer:\n"
-    "{answer}\n\nDoes the answer ask the person to do something the assistant could "
-    "have done itself with those tools (run or retry a command, check or read "
-    "something on a connected machine or on the web, try another way it did not "
-    "try)? A physical action (plugging a cable, pressing a button), a secret only "
-    "the person has (a password, a code on a label) and a choice that is theirs do "
-    "not count. Reply with JSON only: "
+    "{answer}\n\nIs the request not carried through, in one of two ways? (1) The "
+    "answer asks the person to do something the assistant could have done itself "
+    "with those tools (run or retry a command, check or read something on a "
+    "connected machine or on the web, look something up, try another way it did not "
+    "try). (2) The answer leaves out something the person asked for that those tools "
+    "can provide (for example pictures they asked to see, a file they asked for, a "
+    "check they asked to be run). A physical action (plugging a cable, pressing a "
+    "button), a secret only the person has (a password, a code on a label) and a "
+    "choice that is theirs do not count. Reply with JSON only: "
     '{{"handed_back": true or false, "task": "what the assistant must do itself, '
     'one sentence, empty when false"}}'
 )
@@ -45,7 +51,7 @@ def enabled() -> bool:
 
 def instruction(task: str) -> str:
     return (
-        "Your answer asks the person to do work you can do yourself: "
+        "Your answer does not carry the request through; do this yourself: "
         + task
         + "\nDo it now with your tools, then give the complete answer. Ask the "
         "person only for what only they can give (a physical action, a password, "
@@ -85,7 +91,13 @@ async def handed_back(
         value = json.loads(str(result.get("text") or ""))
     except Exception:  # noqa: BLE001 - a failed review keeps the answer
         return None, cost
-    if not isinstance(value, dict) or value.get("handed_back") is not True:
+    sent_back = isinstance(value, dict) and value.get("handed_back") is True
+    logging.getLogger(__name__).warning(
+        json.dumps(
+            {"event": "handoff_review", "sent_back": sent_back, "cost_eur": str(cost)}
+        )
+    )
+    if not sent_back:
         return None, cost
     task = str(value.get("task") or "").strip()
     return (task[:600] or None), cost

@@ -378,7 +378,7 @@ async def web_images(
         f"![{copy(language, 'image')} {i}]({row['reference']})\n\n{copy(language, 'source')}: [{urlsplit(str(row['credit_url'])).hostname}]({quote(str(row['credit_url']), safe=':/?#@&=;%')})"
         for i, row in enumerate(images, 1)
     )
-    logging.getLogger(__name__).info(
+    logging.getLogger(__name__).warning(
         json.dumps(
             {
                 "event": "web_images",

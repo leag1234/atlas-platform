@@ -413,6 +413,8 @@ async def run(
     protocol_recovered = False
     links_recovered = False
     handoff_checked = False
+    # The answer sent back by the review: kept if the extra round cannot finish.
+    reviewed_answer: str | None = None
     retrieved: set[str] = set()
     tool_urls: set[str] = set()
     answer_parts: list[str] = []
@@ -856,6 +858,7 @@ async def run(
                         )
                         result.cost += review_cost
                         if task is not None:
+                            reviewed_answer = cleaned
                             messages.append(
                                 {"role": "assistant", "content": complete_text}
                             )
@@ -1528,6 +1531,12 @@ async def run(
                     closing_given = True
                     messages.append({"role": "user", "content": step})
     except Stop as exc:
+        if reviewed_answer is not None:
+            # The round the review asked for ran out of budget or time: the
+            # answer it reviewed is still a complete answer (staging 341: a
+            # cost stop reached the person as an internal error).
+            result.state, result.reason, result.text = "done", "", reviewed_answer
+            return result
         result.reason = str(exc)
         if (
             closes_on_limit
@@ -1552,6 +1561,9 @@ async def run(
     except PublicFailure:
         raise
     except (ValueError, RuntimeError, OSError):
+        if reviewed_answer is not None:
+            result.state, result.reason, result.text = "done", "", reviewed_answer
+            return result
         result.reason = "provider_error"
     result.state = "stopped"
     result.text = (
