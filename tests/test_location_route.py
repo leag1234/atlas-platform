@@ -151,6 +151,20 @@ class LocationTurnTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(item.state, "done")
                     self.assertIn("location_required", item.erreurs)
 
+    async def test_an_interface_task_never_gets_the_position_question(self) -> None:
+        for text in POSITION_DEPENDENT:
+            with self.subTest(text=text):
+                item = Interaction()
+                task = (
+                    "### Task:\nGenerate a concise title.\n<chat_history>\nUSER: "
+                    + text
+                )
+                req = routed(
+                    request(task, lang="fr"), kind="research", needs_location=True
+                )
+                self.assertFalse(await location_turn(req, item))
+                self.assertEqual(item.reponse, "")
+
     async def test_question_never_names_a_city(self) -> None:
         for lang in ("fr", "en", "de", "es", "it"):
             self.assertNotRegex(origin_question(lang), r"Paris|Lyon|Clermont|Lorvenne")
