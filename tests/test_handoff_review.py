@@ -42,6 +42,7 @@ class HandoffReview(unittest.TestCase):
         prompt = SEEN["payload"]["messages"][0]["content"]
         self.assertIn("remote_run", prompt)
         self.assertIn("password", prompt)
+        self.assertIn("leaves out something the person asked for", prompt)
 
     def test_a_complete_answer_or_a_failed_review_keeps_the_answer(self) -> None:
         for value in (
