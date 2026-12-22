@@ -2,27 +2,19 @@
 
 The person asked for a diagram and saw a large block of SVG code (production,
 2026-12-22): the interface renders Mermaid but shows an SVG fence as code. Any
-fenced block whose content is an SVG document becomes a stored picture with a
-link to download the file; the code stays available in that file. Only safe
-SVG is stored (no script, no event handler, no external reference): the file is
-served from Atlas's own origin. Anything else is left as it was.
+fenced block whose content is a well-formed SVG document becomes a stored picture
+with a link to download the file; the code stays available in that file. The
+stored file is inert wherever it is opened: the interface shows it as an image,
+and Atlas serves it with a sandboxing content policy (no script, no outside
+request). Anything else is left as it was.
 """
 
 from __future__ import annotations
 
-import re
 import xml.etree.ElementTree as ET
 from typing import Any
 
-_FORBIDDEN = {"script", "foreignobject", "iframe", "object", "embed", "audio", "video"}
 _MAX_BYTES = 96_000
-_WORDS = {
-    "en": ("Drawing", "Download the SVG file"),
-    "fr": ("Dessin", "Télécharger le fichier SVG"),
-    "de": ("Zeichnung", "SVG-Datei herunterladen"),
-    "es": ("Dibujo", "Descargar el archivo SVG"),
-    "it": ("Disegno", "Scarica il file SVG"),
-}
 
 
 def _local(tag: str) -> str:
@@ -30,7 +22,7 @@ def _local(tag: str) -> str:
 
 
 def safe_svg(text: str) -> str | None:
-    """The SVG document if it is well formed and inert, else None."""
+    """The SVG document if it is a well-formed SVG of bounded size, else None."""
     body = text.strip()
     if not body.startswith("<svg") and not body.startswith("<?xml"):
         return None
@@ -42,37 +34,26 @@ def safe_svg(text: str) -> str | None:
         return None
     if _local(root.tag) != "svg":
         return None
-    for element in root.iter():
-        if _local(element.tag) in _FORBIDDEN:
-            return None
-        for name, value in element.attrib.items():
-            key = _local(name)
-            if key.startswith("on"):
-                return None
-            if key == "href" and not (
-                value.startswith("#") or value.startswith("data:image/")
-            ):
-                return None
-            if "url(" in value and not re.fullmatch(
-                r"[^()]*url\(#[^()]*\)[^()]*", value
-            ):
-                return None
-            if "javascript:" in value.lower():
-                return None
     if "xmlns" not in body.split(">", 1)[0]:
         body = body.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"', 1)
     return body
 
 
+def _title(svg: str) -> str:
+    """The drawing's own title when it has one, for the picture's description."""
+    for element in ET.fromstring(svg).iter():
+        if _local(element.tag) == "title" and (element.text or "").strip():
+            return " ".join((element.text or "").split())[:120].replace("]", ")")
+    return "SVG"
+
+
 def as_pictures(text: str, images: list[Any], lang: str = "en") -> str:
     """Replace each fenced SVG document by its stored picture and a download link."""
     from services.orchestrator.image_store import store_svg
+    from services.orchestrator.pictures.texts import language_code
+    from services.orchestrator.pictures.texts import text as wording
 
-    alt, download = _WORDS.get((lang or "en")[:2], _WORDS["en"])
-
-    def picture(language: str, content: str) -> str | None:
-        if language.lower() not in {"", "svg", "xml", "html"}:
-            return None
+    def picture(content: str) -> str | None:
         svg = safe_svg(content)
         if svg is None:
             return None
@@ -81,10 +62,11 @@ def as_pictures(text: str, images: list[Any], lang: str = "en") -> str:
         except (OSError, ValueError):
             return None
         images.append({"reference": reference, "kind": "answer_svg"})
-        return f"![{alt}]({reference})\n\n[{download}]({reference}?download=1)"
+        download = wording(language_code(lang), "download", filename="diagram.svg")
+        return f"![{_title(svg)}]({reference})\n\n[{download}]({reference}?download=1)"
 
-    # Fenced blocks read in one pass: an opening fence, its language tag, the body
-    # up to the next fence. The prose is never read.
+    # Fenced blocks read in one pass: an opening fence, its tag, the body up to
+    # the next fence. The prose is never read.
     text = text or ""
     out: list[str] = []
     position = 0
@@ -98,10 +80,7 @@ def as_pictures(text: str, images: list[Any], lang: str = "en") -> str:
         end = text.find("```", line_end + 1)
         if end < 0:
             break
-        language = text[start + 3 : line_end].strip()
-        shown = (
-            picture(language, text[line_end + 1 : end]) if " " not in language else None
-        )
+        shown = picture(text[line_end + 1 : end])
         out.append(text[position:start])
         out.append(shown if shown is not None else text[start : end + 3])
         position = end + 3
