@@ -2838,11 +2838,15 @@ async def _process(
         and not request.continuation
     )
     followup = not links and not request.continuation and is_followup(request.messages)
+    # The word filter on "what it looks like" drew real products and bikes on
+    # request to see them (production 2026-12-22). With the model router, its
+    # decision rules: only a drawing turn draws; seeing real things is research.
     appearance = (
         not links
         and not request.continuation
         and not technical_diagram
         and not request.has_attachments
+        and (routed is None or routed.kind == "drawing")
         and is_appearance_request(request.user_text, history=request.messages[:-1])
     )
     if followup:
