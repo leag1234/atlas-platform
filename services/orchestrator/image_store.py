@@ -164,6 +164,9 @@ def generated_svg(key: str, download: bool = False) -> Response:
         media_type="image/svg+xml",
         headers={
             "X-Content-Type-Options": "nosniff",
+            # Inert even when opened on its own: no script, no outside request.
+            "Content-Security-Policy": "sandbox; default-src 'none'; "
+            "style-src 'unsafe-inline'; img-src data:; font-src data:",
             "Content-Disposition": "attachment; filename=diagram.svg"
             if download
             else "inline",

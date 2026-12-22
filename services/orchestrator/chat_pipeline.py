@@ -1468,6 +1468,10 @@ async def process(request: ChatRequest, item: Interaction) -> None:
         [travel.plan] if travel.active and travel.plan else [],
     )
     item.reponse = clean_citation_residue(item.reponse)
+    from services.orchestrator.svg_blocks import as_pictures
+
+    # A drawing written as SVG code is shown as the drawing (production 2026-12-22).
+    item.reponse = as_pictures(item.reponse, item.images, request.lang)
     item.reponse = verified_images(
         item.reponse,
         {str(image["reference"]) for image in item.images if "reference" in image},
@@ -2980,8 +2984,24 @@ async def _process(
     from services.orchestrator.capability_strategy import relevant as visual_relevant
     from services.orchestrator.visual_tools import declarations as visual_declarations
 
-    if visual_relevant(request.user_text):
-        model.tools.extend(visual_declarations())
+    # With the model router, web pictures are offered whenever the web is: a
+    # request to find things (a product, a place, a work) may well be best
+    # answered by showing them, and the filter on the words of the request hid
+    # the tool from "find me ... and show them" (production 2026-12-22: "I
+    # cannot show real product photos"). Without the router, the earlier filter
+    # stays. A follow-up turn that only reshapes the previous answer keeps none.
+    pictures_offered = routed is not None or visual_relevant(request.user_text)
+    visual = visual_declarations() if pictures_offered and not followup else []
+    if not privacy.tool_allowed("web_search"):
+        visual = [
+            tool
+            for tool in visual
+            if not (
+                isinstance(function := tool.get("function"), dict)
+                and function.get("name") == "web_images"
+            )
+        ]
+    model.tools.extend(visual)
     from services.orchestrator import exact_tools
 
     # Dates, times, units and currencies are computed by code (T8). Offered on
