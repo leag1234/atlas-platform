@@ -3059,6 +3059,16 @@ async def _process(
             "product page under your answer (picture, name, price, link): write no "
             "image link, do not repeat prices, and do not mention the cards."
         )
+        # The cards show the pictures: a general picture search beside them piled
+        # unrelated images above the cards (staging 348, 2026-12-22).
+        model.tools = [
+            tool
+            for tool in model.tools
+            if not (
+                isinstance(function := tool.get("function"), dict)
+                and function.get("name") == "web_images"
+            )
+        ]
     from services.orchestrator import exact_tools
 
     # Dates, times, units and currencies are computed by code (T8). Offered on
