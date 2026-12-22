@@ -39,6 +39,7 @@ class PageThing(unittest.TestCase):
         self.assertEqual(thing["image"], "https://shop.example/media/vesta-front.jpg")
         self.assertEqual((thing["price"], thing["currency"]), ("89.00", "EUR"))
         self.assertEqual(thing["availability"], "InStock")
+        self.assertEqual(thing["product"], "yes")
 
     def test_product_inside_a_graph_with_an_aggregate_offer(self) -> None:
         body = page(
@@ -74,7 +75,11 @@ class PageThing(unittest.TestCase):
         thing = page_thing(page(meta=meta), "https://bags.example/harbour")
         self.assertEqual(
             thing,
-            {"name": "Harbour Tote", "image": "https://bags.example/img/harbour.jpg"},
+            {
+                "product": "",
+                "name": "Harbour Tote",
+                "image": "https://bags.example/img/harbour.jpg",
+            },
         )
 
     def test_a_page_with_nothing_declared_gives_nothing(self) -> None:
@@ -170,24 +175,30 @@ class ShowCards(unittest.TestCase):
 
 
 class Chosen(unittest.TestCase):
-    def test_only_pages_that_state_a_product_in_the_order_given(self) -> None:
-        wanted = chosen(
-            [
-                (
-                    "https://news.example/review",
-                    {"name": "", "image": "https://n.example/a.jpg"},
-                ),
-                (
-                    "https://shop.example/vesta",
-                    {"name": "Vesta Wool Vest", "image": "https://c.example/v.jpg"},
-                ),
-                ("https://blog.example/post", {"name": "A post"}),
-                (
-                    "https://lamps.example/ridgeline",
-                    {"name": "Ridgeline Lamp", "price": "54"},
-                ),
-            ]
-        )
+    def test_only_product_pages_once_each_in_the_order_given(self) -> None:
+        pages = [
+            # An article and a category page have a title and a picture, not a product.
+            ("https://news.example/best-vests", {"product": "", "name": "Best vests"}),
+            (
+                "https://shop.example/vesta",
+                {
+                    "product": "yes",
+                    "name": "Vesta Wool Vest",
+                    "image": "https://c.example/v.jpg",
+                },
+            ),
+            ("https://blog.example/post", {"name": "A post"}),
+            (
+                "https://lamps.example/ridgeline",
+                {"product": "yes", "name": "Ridgeline Lamp", "price": "54"},
+            ),
+            # The same product on another shop: one card only.
+            (
+                "https://other.example/vesta",
+                {"product": "yes", "name": "vesta wool  vest"},
+            ),
+        ]
+        wanted = chosen(pages)
         assert wanted is not None
         self.assertEqual(
             [thing.page_url for thing in wanted.things],

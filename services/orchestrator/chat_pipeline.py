@@ -3050,9 +3050,10 @@ async def _process(
     if wants_to_see:
         see_instruction = (
             "\n\nThe person asked to see the real things this conversation is about. "
-            "Read each one's own page (web_search, then web_fetch). Cards with each "
-            "thing's picture, name, price and page are added under your answer by "
-            "the code: write no image link yourself and do not repeat prices."
+            "Read each one's own product page (web_search, then web_fetch) and cite "
+            "that page next to the thing. The code adds a card for each cited "
+            "product page under your answer (picture, name, price, link): write no "
+            "image link, do not repeat prices, and do not mention the cards."
         )
     from services.orchestrator import exact_tools
 
@@ -3893,21 +3894,22 @@ async def _process(
         # The cards of the things shown, written by code under the answer, in the
         # order the model gave (owner 2026-12-22).
         if wants_to_see and result.state == "done" and not tools.things_cards:
-            # The pages this conversation read, in the order the answer cites
-            # them, then the others: the ones that state a product get a card.
+            # The things the answer presents: the pages it cites, or, for a turn
+            # that only asks to see them, the pages the previous answer cited.
+            # Product pages among them get a card.
             from services.orchestrator.source_truth import urls as cited_urls
             from services.orchestrator.things import chosen
 
-            earlier = [
-                url
-                for message in request.messages[:-1]
-                if message.role == "assistant"
-                for url in cited_urls(message.text)
-            ]
+            previous = next(
+                (
+                    message.text
+                    for message in reversed(request.messages[:-1])
+                    if message.role == "assistant"
+                ),
+                "",
+            )
             order = list(
-                dict.fromkeys(
-                    [*cited_urls(result.text), *tools.fetched_pages, *earlier]
-                )
+                dict.fromkeys(cited_urls(result.text) or cited_urls(previous))
             )[:12]
             stated: list[tuple[str, dict[str, str]]] = []
             for url in order:
