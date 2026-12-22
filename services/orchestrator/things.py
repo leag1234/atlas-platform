@@ -142,6 +142,7 @@ def page_thing(body: bytes, url: str) -> dict[str, str] | None:
             if _is_product(node):
                 image = _image(node.get("image"))
                 thing = {
+                    "product": "yes",
                     "name": str(node.get("name") or ""),
                     "image": urljoin(url, image) if image else "",
                     **_offer(node.get("offers")),
@@ -152,6 +153,9 @@ def page_thing(body: bytes, url: str) -> dict[str, str] | None:
     if not image:
         return None
     thing = {
+        "product": "yes"
+        if parser.meta.get("og:type", "").lower().startswith("product")
+        else "",
         "name": parser.meta.get("og:title", ""),
         "image": urljoin(url, image),
     }
@@ -159,6 +163,7 @@ def page_thing(body: bytes, url: str) -> dict[str, str] | None:
         "og:price:amount"
     )
     if price:
+        thing["product"] = "yes"
         thing["price"] = price
         thing["currency"] = (
             parser.meta.get("product:price:currency")
@@ -186,13 +191,18 @@ Verify = Callable[[str, bytes], Awaitable[bool]]
 def chosen(
     pages: list[tuple[str, dict[str, str]]], limit: int = 6
 ) -> ShowThings | None:
-    """The things to show: pages that state a product (a name and a picture or a
-    price), in the order given, one per page."""
-    things = [
-        Thing(name=(data.get("name") or url)[:200], page_url=url)
-        for url, data in pages
-        if data.get("name") and (data.get("image") or data.get("price"))
-    ][:limit]
+    """The things to show: product pages (schema.org Product, a price or og:type
+    product) with a name, in the order given; one card per page and per name, so an
+    article, a category page or the same product sold twice never gets its own."""
+    things: list[Thing] = []
+    names: set[str] = set()
+    for url, data in pages:
+        name = " ".join((data.get("name") or "").split())
+        if data.get("product") != "yes" or not name or name.casefold() in names:
+            continue
+        names.add(name.casefold())
+        things.append(Thing(name=name[:200], page_url=url))
+    things = things[:limit]
     return ShowThings(things=things) if things else None
 
 
