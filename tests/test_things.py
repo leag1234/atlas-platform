@@ -6,7 +6,7 @@ import asyncio
 import json
 import unittest
 
-from services.orchestrator.things import ShowThings, page_thing, show_things
+from services.orchestrator.things import ShowThings, chosen, page_thing, show_things
 
 
 def page(*blocks: object, meta: str = "") -> bytes:
@@ -151,7 +151,7 @@ class ShowCards(unittest.TestCase):
         cards = str(result["cards"])
         self.assertLess(cards.index("Vesta Wool Vest"), cards.index("Ridgeline Lamp"))
         self.assertIn(
-            "**1. [Vesta Wool Vest](https://shop.example/vesta)** · 89.00 EUR", cards
+            "**1. Vesta Wool Vest** · 89.00 EUR · https://shop.example/vesta", cards
         )
         self.assertIn("![Vesta Wool Vest](https://atlas.example/images/", cards)
         # The same picture is shown once; the same page once.
@@ -163,10 +163,37 @@ class ShowCards(unittest.TestCase):
     def test_a_thing_whose_page_declares_no_picture_keeps_its_card(self) -> None:
         result = self.run_cards({}, {})
         self.assertIn(
-            "**2. [Ridgeline Lamp](https://lamps.example/ridgeline)**",
+            "**2. Ridgeline Lamp** · https://lamps.example/ridgeline",
             str(result["cards"]),
         )
         self.assertEqual(result["shown"], 0)
+
+
+class Chosen(unittest.TestCase):
+    def test_only_pages_that_state_a_product_in_the_order_given(self) -> None:
+        wanted = chosen(
+            [
+                (
+                    "https://news.example/review",
+                    {"name": "", "image": "https://n.example/a.jpg"},
+                ),
+                (
+                    "https://shop.example/vesta",
+                    {"name": "Vesta Wool Vest", "image": "https://c.example/v.jpg"},
+                ),
+                ("https://blog.example/post", {"name": "A post"}),
+                (
+                    "https://lamps.example/ridgeline",
+                    {"name": "Ridgeline Lamp", "price": "54"},
+                ),
+            ]
+        )
+        assert wanted is not None
+        self.assertEqual(
+            [thing.page_url for thing in wanted.things],
+            ["https://shop.example/vesta", "https://lamps.example/ridgeline"],
+        )
+        self.assertIsNone(chosen([("https://blog.example/post", {"name": "A post"})]))
 
 
 if __name__ == "__main__":
