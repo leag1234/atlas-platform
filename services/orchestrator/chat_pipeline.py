@@ -372,6 +372,8 @@ class ChatTools(Runtime):
         # Cards of the real things shown this turn (show_things), added by code
         # under the answer.
         self.things_cards: list[str] = []
+        # Titles of the search results of this turn, by page address.
+        self.search_titles: dict[str, str] = {}
         self.model: GatewayModel | None = None
         # The journey planner was called in this turn, or the model was told
         # to call it before the web (planner_first).
@@ -754,6 +756,8 @@ class ChatTools(Runtime):
                             self.search_snippets[row["link"]] = str(
                                 row.get("snippet", "")
                             )
+                            if isinstance(row.get("title"), str):
+                                self.search_titles[row["link"]] = row["title"]
                             record_page(
                                 row["link"],
                                 f"{row.get('title', '')} {row.get('snippet', '')}",
@@ -3912,13 +3916,29 @@ async def _process(
                 dict.fromkeys(cited_urls(result.text) or cited_urls(previous))
             )[:12]
             stated: list[tuple[str, dict[str, str]]] = []
+            unread: dict[str, str] = {}
             for url in order:
                 try:
                     data = await tools.thing_page(url, 10.0)
                 except ValueError:
-                    continue
-                if data:
+                    data = None
+                if data and data.get("product") == "yes":
                     stated.append((url, data))
+                elif url in tools.search_titles:
+                    unread[url] = tools.search_titles[url]
+            if unread:
+                # Pages the shop would not let Atlas read: the router models
+                # tell the product pages among them by their titles.
+                from services.orchestrator.things import product_pages
+
+                found = await product_pages(unread)
+                stated.extend(
+                    (url, {"product": "yes", "name": title})
+                    for url, title in unread.items()
+                    if url in found
+                )
+                place = {url: n for n, url in enumerate(order)}
+                stated.sort(key=lambda pair: place.get(pair[0], len(order)))
             if (wanted := chosen(stated)) is not None:
                 shown = await tools.thing_cards(wanted, 30.0)
                 await tools.record_things(shown)

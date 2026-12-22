@@ -207,5 +207,36 @@ class Chosen(unittest.TestCase):
         self.assertIsNone(chosen([("https://blog.example/post", {"name": "A post"})]))
 
 
+class ProductPages(unittest.TestCase):
+    def test_the_router_models_name_the_product_pages_by_their_titles(self) -> None:
+        from unittest.mock import AsyncMock, patch
+
+        from services.orchestrator.things import product_pages
+
+        titles = {
+            "https://shop.example/vesta": "Vesta Wool Vest | Shop",
+            "https://news.example/best": "The 10 best vests of the year",
+        }
+        reply = AsyncMock(return_value={"text": '{"products": [1, 7, "2"]}'})
+        with patch("services.orchestrator.request_router._gateway", reply):
+            found = asyncio.run(product_pages(titles))
+        self.assertEqual(found, {"https://shop.example/vesta"})
+        prompt = reply.call_args.args[0]["messages"][0]["content"]
+        self.assertIn("1. Vesta Wool Vest | Shop", prompt)
+
+    def test_a_failed_call_keeps_no_page(self) -> None:
+        from unittest.mock import AsyncMock, patch
+
+        from services.orchestrator.things import product_pages
+
+        with patch(
+            "services.orchestrator.request_router._gateway",
+            AsyncMock(side_effect=TimeoutError()),
+        ):
+            self.assertEqual(
+                asyncio.run(product_pages({"https://a.example": "A"})), set()
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

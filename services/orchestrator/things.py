@@ -331,3 +331,47 @@ async def image_shows(name: str, png: bytes, timeout: float) -> bool:
         return False
     words = str(reply.get("text", "")).strip().casefold().split()
     return bool(words) and words[0].strip(".!,;:") == "yes"
+
+
+async def product_pages(titles: dict[str, str], timeout: float = 8.0) -> set[str]:
+    """Which of these pages each present one specific product, by their titles.
+
+    Shops often refuse automated readers, and a search engine's page content carries
+    no product data: then one short call on the router models reads the titles of
+    the pages the answer cites and names the product pages among them. Articles,
+    rankings, category pages and home pages are not products. A failed call keeps none.
+    """
+    import asyncio
+
+    from services.orchestrator import request_router
+
+    if not titles:
+        return set()
+    listing = "\n".join(f"{n}. {title}" for n, title in enumerate(titles.values(), 1))
+    payload = request_router.payload(listing, [], seconds=timeout)
+    payload["messages"] = [
+        {
+            "role": "user",
+            "content": "Here are the titles of web pages. Which ones are the page of "
+            "one specific product someone can buy (one model, sold by a shop or a "
+            "maker)? Rankings, articles, comparisons, category or search pages and "
+            "home pages are not. Reply with JSON only: "
+            '{"products": [the numbers of the product pages]}\n\n' + listing,
+        }
+    ]
+    payload["max_tokens"] = 80
+    try:
+        async with asyncio.timeout(timeout):
+            reply = await request_router._gateway(payload, timeout)
+        value = json.loads(str(reply.get("text") or ""))
+    except Exception:  # noqa: BLE001 - no answer keeps no page
+        return set()
+    numbers = value.get("products") if isinstance(value, dict) else None
+    if not isinstance(numbers, list):
+        return set()
+    urls = list(titles)
+    return {
+        urls[n - 1]
+        for n in numbers
+        if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= len(urls)
+    }
