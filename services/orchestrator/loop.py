@@ -412,6 +412,7 @@ async def run(
     closed = False
     protocol_recovered = False
     links_recovered = False
+    handoff_checked = False
     retrieved: set[str] = set()
     tool_urls: set[str] = set()
     answer_parts: list[str] = []
@@ -837,6 +838,35 @@ async def run(
                     cleaned = cleanup(
                         without_unretrieved(complete_text, retrieved | tool_urls)
                     )
+                    # An answer that hands the person work the tools could do
+                    # goes back once with that task (owner golden rule,
+                    # 2026-12-21). Only after the turn has used a tool.
+                    from services.orchestrator import handoff_review
+
+                    if (
+                        not handoff_checked
+                        and result.tool_calls
+                        and offered
+                        and handoff_review.enabled()
+                        and deadline - clock() > handoff_review.MIN_REMAINING_SECONDS
+                    ):
+                        handoff_checked = True
+                        task, review_cost = await handoff_review.handed_back(
+                            query.question, complete_text, sorted(offered)
+                        )
+                        result.cost += review_cost
+                        if task is not None:
+                            messages.append(
+                                {"role": "assistant", "content": complete_text}
+                            )
+                            messages.append(
+                                {
+                                    "role": "user",
+                                    "content": handoff_review.instruction(task),
+                                }
+                            )
+                            answer_parts.clear()
+                            continue
                     if limits.code_mode and before_final is not None:
                         # A final answer the turn cannot accept yet (a requested
                         # run with nothing executed) goes back to the model once,
