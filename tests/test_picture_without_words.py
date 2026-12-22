@@ -43,5 +43,32 @@ class PictureWithoutWords(unittest.TestCase):
             )
 
 
+class PictureAloneInAChat(unittest.TestCase):
+    def test_a_chat_whose_last_message_is_a_picture_alone_is_accepted(self) -> None:
+        from packages.images import VisionInput
+
+        chat = VisionInput.model_validate(
+            {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": ""},
+                            {"type": "image_url", "image_url": {"url": _png()}},
+                        ],
+                    }
+                ]
+            }
+        )
+        self.assertEqual(chat.messages[-1].text, "")
+        self.assertEqual(len(chat.messages[-1].images), 1)
+
+    def test_an_empty_last_message_is_still_refused(self) -> None:
+        from packages.images import VisionInput
+
+        with self.assertRaises(ValueError):
+            VisionInput.model_validate({"messages": [{"role": "user", "content": " "}]})
+
+
 if __name__ == "__main__":
     unittest.main()
