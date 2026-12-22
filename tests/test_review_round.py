@@ -58,6 +58,22 @@ class ReviewRound(unittest.TestCase):
             (getattr(result, "state"), getattr(result, "text")), ("done", ANSWER)
         )
 
+    def test_the_kept_answer_keeps_its_pictures_and_links(self) -> None:
+        # Production 2026-12-22: the kept answer had gone through the link
+        # filter, which removed the stored pictures and left a lone "!".
+        shown = (
+            "Deux modèles :\n\n![Vesta 2](https://atlas.example/images/"
+            + "e" * 32
+            + ")"
+            "\n\n[Fiche](https://shop.example/vesta-2)"
+        )
+        result, _ = self.play(
+            [Turn("", (search("s1"),)), Turn(shown), Turn("unused")],
+            "0.0025",
+            "Show the second model too.",
+        )
+        self.assertEqual(getattr(result, "text"), shown)
+
     def test_without_a_task_the_answer_is_kept_as_it_is(self) -> None:
         result, model = self.play(
             [Turn("", (search("s1"),)), Turn(ANSWER)], "0.05", None
