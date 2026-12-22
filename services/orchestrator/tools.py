@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Annotated
 from weakref import WeakKeyDictionary
 
 if TYPE_CHECKING:
+    from services.orchestrator.things import ShowThings
     from services.orchestrator.connectors import Selection
 
 import aiohttp
@@ -965,6 +966,64 @@ class Runtime:
             )
         return output
 
+    async def thing_page(self, url: str, timeout: float) -> dict[str, str] | None:
+        """What a page states about the thing it presents, from the fetch cache or read now."""
+        import aiohttp
+
+        from services.orchestrator.things import page_thing
+
+        validate_url(url)
+        cached = self.cache.get(self.cache.key(["fetch-full", url]))
+        known = cached.get("thing") if isinstance(cached, dict) else None
+        if isinstance(known, dict):
+            return {str(k): str(v) for k, v in known.items()}
+        try:
+            final, body = await self.web.fetch(url, min(timeout, 10))
+        except (ValueError, aiohttp.ClientError, TimeoutError):
+            return None
+        return await asyncio.to_thread(page_thing, body, final)
+
+    async def thing_cards(self, request: "ShowThings", timeout: float) -> Message:
+        """Cards for real things (things.show_things), with this turn's web access."""
+        from services.orchestrator.things import image_shows, show_things
+        from services.orchestrator.visual_tools import (
+            normalize_image,
+            search_images,
+            store_png,
+        )
+
+        require_shared("web_search")
+
+        async def page(url: str) -> dict[str, str] | None:
+            return await self.thing_page(url, timeout)
+
+        async def picture(url: str) -> tuple[str, bytes]:
+            validate_url(url)
+            return await self.web.fetch_image(url, min(timeout, 10))
+
+        provider = search_providers()[0]
+
+        async def look_up(name: str) -> list[tuple[str, str]]:
+            self._admitted_reserve(provider)
+            found = await search_images(name, provider, min(timeout, 10))
+            rows = found.get("candidates", [])
+            if not isinstance(rows, list):
+                return []
+            return [
+                (str(row["url"]), str(row["source_url"]))
+                for row in rows
+                if isinstance(row, dict)
+                and isinstance(row.get("url"), str)
+                and isinstance(row.get("source_url"), str)
+            ][:8]
+
+        async def shows(name: str, png: bytes) -> bool:
+            return await image_shows(name, png, min(timeout, 20))
+
+        return await show_things(
+            request, page, picture, normalize_image, store_png, look_up, shows
+        )
+
     async def execute(self, call: Call, timeout: float) -> Message:
         from services.orchestrator.api_key_edge import key_call
         from services.orchestrator.connectors import connector_call
@@ -1002,21 +1061,13 @@ class Runtime:
                 timeout,
                 self.search_language or self.daily_lang,
             )
-        from services.orchestrator.things import (
-            ShowThings,
-            image_shows,
-            page_thing,
-            show_things,
-        )
+        from services.orchestrator.things import ShowThings
         from services.orchestrator.visual_tools import (
             VISUAL_SCHEMAS,
             ImageProviderError,
             MakeQR,
             WebImages,
             make_qr,
-            normalize_image,
-            search_images,
-            store_png,
             web_images,
         )
 
@@ -1029,60 +1080,7 @@ class Runtime:
                             make_qr, visual, self.daily_lang
                         )
                     elif isinstance(visual, ShowThings):
-                        require_shared("web_search")
-
-                        async def page(url: str) -> dict[str, str] | None:
-                            validate_url(url)
-                            cached = self.cache.get(self.cache.key(["fetch-full", url]))
-                            known = (
-                                cached.get("thing")
-                                if isinstance(cached, dict)
-                                else None
-                            )
-                            if isinstance(known, dict):
-                                return {str(k): str(v) for k, v in known.items()}
-                            try:
-                                final, body = await self.web.fetch(
-                                    url, min(timeout, 10)
-                                )
-                            except (ValueError, aiohttp.ClientError, TimeoutError):
-                                return None
-                            return await asyncio.to_thread(page_thing, body, final)
-
-                        async def picture(url: str) -> tuple[str, bytes]:
-                            validate_url(url)
-                            return await self.web.fetch_image(url, min(timeout, 10))
-
-                        provider = search_providers()[0]
-
-                        async def look_up(name: str) -> list[tuple[str, str]]:
-                            self._admitted_reserve(provider)
-                            found = await search_images(
-                                name, provider, min(timeout, 10)
-                            )
-                            rows = found.get("candidates", [])
-                            if not isinstance(rows, list):
-                                return []
-                            return [
-                                (str(row["url"]), str(row["source_url"]))
-                                for row in rows
-                                if isinstance(row, dict)
-                                and isinstance(row.get("url"), str)
-                                and isinstance(row.get("source_url"), str)
-                            ][:8]
-
-                        async def shows(name: str, png: bytes) -> bool:
-                            return await image_shows(name, png, min(timeout, 20))
-
-                        result = await show_things(
-                            visual,
-                            page,
-                            picture,
-                            normalize_image,
-                            store_png,
-                            look_up,
-                            shows,
-                        )
+                        result = await self.thing_cards(visual, timeout)
                     else:
                         assert isinstance(visual, WebImages)
                         result = await web_images(

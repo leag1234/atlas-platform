@@ -183,6 +183,19 @@ Search = Callable[[str], Awaitable[list[tuple[str, str]]]]
 Verify = Callable[[str, bytes], Awaitable[bool]]
 
 
+def chosen(
+    pages: list[tuple[str, dict[str, str]]], limit: int = 6
+) -> ShowThings | None:
+    """The things to show: pages that state a product (a name and a picture or a
+    price), in the order given, one per page."""
+    things = [
+        Thing(name=(data.get("name") or url)[:200], page_url=url)
+        for url, data in pages
+        if data.get("name") and (data.get("image") or data.get("price"))
+    ][:limit]
+    return ShowThings(things=things) if things else None
+
+
 async def show_things(
     request: ShowThings,
     page: Callable[[str], Awaitable[dict[str, str] | None]],
@@ -250,9 +263,12 @@ async def show_things(
             break
         if not reference:
             missing.append(item.name)
-        title = f"**{number}. [{item.name}]({item.page_url})**"
         price = _price(thing)
-        lines = [title + (f" · {price}" if price else "")]
+        lines = [
+            f"**{number}. {item.name}**"
+            + (f" · {price}" if price else "")
+            + f" · {item.page_url}"
+        ]
         if reference:
             lines.append(f"![{item.name}]({reference})")
         cards.append("\n\n".join(lines))

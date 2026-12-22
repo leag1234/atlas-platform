@@ -384,6 +384,28 @@ class ChatTools(Runtime):
         if os.environ.get("ATLAS_TERMINAL_ENABLED") == "1":
             self.terminal = TerminalClient(item.request_id)
 
+    async def record_things(self, data: Message) -> None:
+        """Keep the cards of real things shown and register their stored pictures."""
+        if isinstance(data.get("cards"), str) and data["cards"]:
+            self.things_cards.append(str(data["cards"]))
+        images = data.get("images")
+        if not isinstance(images, list):
+            return
+        for image in images:
+            if not (
+                isinstance(image, dict) and isinstance(image.get("reference"), str)
+            ):
+                continue
+            entry: dict[str, Any] = {
+                "reference": image["reference"],
+                "kind": "web_image",
+            }
+            if isinstance(image.get("fetched_url"), str):
+                entry["fetched_url"] = image["fetched_url"]
+            self.item.images.append(entry)
+            if isinstance(image.get("credit_url"), str):
+                self.item.retrieved_urls.append(image["credit_url"])
+
     def planner_first(self, call: Call) -> Message | None:
         """A web search, a page read or a web journey plan asked before the
         journey planner in a trip turn that offers it: the model is told to
@@ -607,26 +629,7 @@ class ChatTools(Runtime):
                     data = await self.direct_services(data, timeout)
                     output = {**output, "data": data}
             if call.name == "show_things" and isinstance(data, dict):
-                if isinstance(data.get("cards"), str) and data["cards"]:
-                    self.things_cards.append(data["cards"])
-                if isinstance(data.get("images"), list):
-                    for image in data["images"]:
-                        if isinstance(image, dict) and isinstance(
-                            image.get("reference"), str
-                        ):
-                            self.item.images.append(
-                                {
-                                    "reference": image["reference"],
-                                    "kind": "web_image",
-                                    **(
-                                        {"fetched_url": image["fetched_url"]}
-                                        if isinstance(image.get("fetched_url"), str)
-                                        else {}
-                                    ),
-                                }
-                            )
-                            if isinstance(image.get("credit_url"), str):
-                                self.item.retrieved_urls.append(image["credit_url"])
+                await self.record_things(data)
             if call.name in {"web_images", "make_qr"} and isinstance(data, dict):
                 images = data.get("images", [data] if call.name == "make_qr" else [])
                 if isinstance(images, list):
@@ -3025,11 +3028,7 @@ async def _process(
     # cannot show real product photos"). Without the router, the earlier filter
     # stays. A follow-up turn that only reshapes the previous answer keeps none.
     pictures_offered = routed is not None or visual_relevant(request.user_text)
-    visual = (
-        visual_declarations(things=routed is not None)
-        if pictures_offered and not followup
-        else []
-    )
+    visual = visual_declarations() if pictures_offered and not followup else []
     if not privacy.tool_allowed("web_search"):
         visual = [
             tool
@@ -3040,25 +3039,20 @@ async def _process(
             )
         ]
     model.tools.extend(visual)
-    # The person asked to see the real things (owner 2026-12-22): the turn shows
-    # them as cards built by code, not as pictures the model lays out itself.
+    # The person asked to see the real things (owner 2026-12-22): the code adds
+    # cards under the answer (picture, name, price, page), the model writes text.
     see_instruction = ""
-    if (
+    wants_to_see = (
         routed is not None
         and routed.wants_to_see
-        and any(
-            isinstance(function := tool.get("function"), dict)
-            and function.get("name") == "show_things"
-            for tool in model.tools
-        )
-    ):
+        and privacy.tool_allowed("web_search")
+    )
+    if wants_to_see:
         see_instruction = (
             "\n\nThe person asked to see the real things this conversation is about. "
-            "Find each one's own page (web_search, then web_fetch), then call "
-            "show_things once with them, in the order you present them. The cards "
-            "show the picture, name, price and link under your answer: write no "
-            "image link yourself, do not repeat prices, and never tell the person "
-            "to look elsewhere or ask again."
+            "Read each one's own page (web_search, then web_fetch). Cards with each "
+            "thing's picture, name, price and page are added under your answer by "
+            "the code: write no image link yourself and do not repeat prices."
         )
     from services.orchestrator import exact_tools
 
@@ -3898,6 +3892,34 @@ async def _process(
             )
         # The cards of the things shown, written by code under the answer, in the
         # order the model gave (owner 2026-12-22).
+        if wants_to_see and result.state == "done" and not tools.things_cards:
+            # The pages this conversation read, in the order the answer cites
+            # them, then the others: the ones that state a product get a card.
+            from services.orchestrator.source_truth import urls as cited_urls
+            from services.orchestrator.things import chosen
+
+            earlier = [
+                url
+                for message in request.messages[:-1]
+                if message.role == "assistant"
+                for url in cited_urls(message.text)
+            ]
+            order = list(
+                dict.fromkeys(
+                    [*cited_urls(result.text), *tools.fetched_pages, *earlier]
+                )
+            )[:12]
+            stated: list[tuple[str, dict[str, str]]] = []
+            for url in order:
+                try:
+                    data = await tools.thing_page(url, 10.0)
+                except ValueError:
+                    continue
+                if data:
+                    stated.append((url, data))
+            if (wanted := chosen(stated)) is not None:
+                shown = await tools.thing_cards(wanted, 30.0)
+                await tools.record_things(shown)
         cards = "\n\n".join(tools.things_cards) if result.state == "done" else ""
         if cards:
             result.text = result.text.rstrip() + "\n\n" + cards
