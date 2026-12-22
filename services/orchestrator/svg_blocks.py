@@ -14,8 +14,6 @@ import re
 import xml.etree.ElementTree as ET
 from typing import Any
 
-# A fenced block, its language tag optional; the content is read, never the prose.
-_FENCE = re.compile(r"```[ \t]*([A-Za-z0-9_+-]*)[ \t]*\n(.*?)\n?```", re.S)
 _FORBIDDEN = {"script", "foreignobject", "iframe", "object", "embed", "audio", "video"}
 _MAX_BYTES = 96_000
 _WORDS = {
@@ -72,18 +70,40 @@ def as_pictures(text: str, images: list[Any], lang: str = "en") -> str:
 
     alt, download = _WORDS.get((lang or "en")[:2], _WORDS["en"])
 
-    def replace(match: re.Match[str]) -> str:
-        language, content = match.group(1).lower(), match.group(2)
-        if language not in {"", "svg", "xml", "html"}:
-            return match.group(0)
+    def picture(language: str, content: str) -> str | None:
+        if language.lower() not in {"", "svg", "xml", "html"}:
+            return None
         svg = safe_svg(content)
         if svg is None:
-            return match.group(0)
+            return None
         try:
             reference = store_svg(svg)
         except (OSError, ValueError):
-            return match.group(0)
+            return None
         images.append({"reference": reference, "kind": "answer_svg"})
         return f"![{alt}]({reference})\n\n[{download}]({reference}?download=1)"
 
-    return _FENCE.sub(replace, text or "")
+    # Fenced blocks read in one pass: an opening fence, its language tag, the body
+    # up to the next fence. The prose is never read.
+    text = text or ""
+    out: list[str] = []
+    position = 0
+    while True:
+        start = text.find("```", position)
+        if start < 0:
+            break
+        line_end = text.find("\n", start + 3)
+        if line_end < 0:
+            break
+        end = text.find("```", line_end + 1)
+        if end < 0:
+            break
+        language = text[start + 3 : line_end].strip()
+        shown = (
+            picture(language, text[line_end + 1 : end]) if " " not in language else None
+        )
+        out.append(text[position:start])
+        out.append(shown if shown is not None else text[start : end + 3])
+        position = end + 3
+    out.append(text[position:])
+    return "".join(out)

@@ -2987,7 +2987,8 @@ async def _process(
     # product, a place, a work) may well be best answered by showing them, and a
     # filter on the words of the request hid the tool from "find me ... and show
     # them" (production 2026-12-22: "I cannot show real product photos").
-    visual = visual_declarations()
+    # A follow-up turn that only reshapes the previous answer keeps no tool.
+    visual = [] if followup else visual_declarations()
     if not privacy.tool_allowed("web_search"):
         visual = [
             tool
