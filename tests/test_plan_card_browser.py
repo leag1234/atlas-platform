@@ -279,11 +279,25 @@ class PlanCardBrowserTest(unittest.TestCase):
         counter = self.page.locator("#message-m1 .atlas-progress")
         self.assertEqual(counter.count(), 1)
         self.assertEqual(counter.get_attribute("role"), "status")
-        self.assertIn("2 s", counter.inner_text())
-        self.assertIn("15 jetons", counter.inner_text())
-        # The seconds run by themselves when no status arrives.
-        self.page.wait_for_timeout(2300)
-        self.assertRegex(counter.inner_text(), r"^[45] s")
+        # Tokens only: the interface already shows the seconds (owner 2026-12-22).
+        self.assertEqual(counter.inner_text(), "15 jetons")
+        self.send(
+            {
+                **live,
+                "data": {
+                    **live["data"],
+                    "data": {
+                        **live["data"]["data"],
+                        "progress": {
+                            **live["data"]["data"]["progress"],
+                            "output_tokens": 40,
+                            "estimated": True,
+                        },
+                    },
+                },
+            }
+        )
+        self.assertEqual(counter.inner_text(), "≈ 51 jetons")
         self.send(
             {
                 "message_id": "m1",

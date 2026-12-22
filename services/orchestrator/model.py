@@ -223,6 +223,9 @@ class GatewayModel:
         self.live_input_tokens = 0
         self.live_output_tokens = 0
         self.live_reasoning_tokens = 0
+        # Characters streamed by the call under way, and when the last live count was sent.
+        self.live_streamed_chars = 0
+        self.live_sent_at = 0.0
         self.progress_enabled = False
         # Told the tokens used after each call, for a caller that keeps the text
         # of its calls to itself (a Work turn has no sink).
@@ -781,6 +784,10 @@ class GatewayModel:
                 )
                 parser = NarrationFilter()
                 sink = self.sink
+                self.live_streamed_chars = 0
+                # The prompt this call sends, counted the way reservations count it, until
+                # the provider reports its own count.
+                prompt_estimate = len(json.dumps(messages, ensure_ascii=False)) // 4
                 # Whether this turn is the answer or a step before a tool call
                 # is only known when it ends, and streamed text cannot be taken
                 # back: the turn's text is held until then. With no tool
@@ -832,6 +839,41 @@ class GatewayModel:
                             )
                         return
                     delta = event.get("delta")
+                    # The person asked for a live token count (owner 2026-12-22): most
+                    # providers report usage only when a call ends, so while it streams
+                    # the count is estimated from what arrived (about 4 characters a
+                    # token), once a second, and the provider's count replaces it.
+                    if isinstance(delta, dict):
+                        streamed = sum(
+                            len(value)
+                            for key in ("content", "reasoning_content", "reasoning")
+                            if isinstance(value := delta.get(key), str)
+                        )
+                        if streamed:
+                            self.live_streamed_chars += streamed
+                            if (
+                                sink is not None
+                                and self.progress_enabled
+                                and monotonic() - self.live_sent_at >= 1.0
+                            ):
+                                self.live_sent_at = monotonic()
+                                await sink(
+                                    {
+                                        "phase": "token_progress",
+                                        "progress": {
+                                            "input_tokens": max(
+                                                self.live_input_tokens,
+                                                self.input_tokens + prompt_estimate,
+                                            ),
+                                            "output_tokens": max(
+                                                self.live_output_tokens,
+                                                self.output_tokens
+                                                + self.live_streamed_chars // 4,
+                                            ),
+                                            "estimated": True,
+                                        },
+                                    }
+                                )
                     if isinstance(delta, dict) and isinstance(
                         delta.get("content"), str
                     ):

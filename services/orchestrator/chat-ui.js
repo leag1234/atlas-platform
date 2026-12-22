@@ -1734,15 +1734,15 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
         counter.setAttribute("aria-live", "off");
         host.append(counter);
       }
-      // Elapsed time always; tokens once the provider has reported some (many report them
-      // only at the end). The status line above already says what Atlas is doing.
+      // Tokens only: the interface's own status line already counts the seconds, and the
+      // person asked for the token count (owner 2026-12-22, "a duplicate of the time").
+      // While a call streams the count is an estimate, marked "≈", until the provider's.
       const words = counterWords();
-      // The seconds run by themselves between two statuses: a long step never looks frozen.
-      const seconds = Math.max(0, Math.floor((Number(progress.elapsed_seconds) || 0) + (now - progress.received) / 1000));
       const input = Math.max(0, Math.floor(Number(progress.input_tokens) || 0));
       const output = Math.max(0, Math.floor(Number(progress.output_tokens) || 0));
       const tokens = input + output;
-      counter.textContent = tokens > 0 ? `${seconds} s · ${tokens.toLocaleString()} ${words.tokens}` : `${seconds} s`;
+      counter.hidden = tokens <= 0;
+      counter.textContent = tokens > 0 ? `${progress.estimated ? "≈ " : ""}${tokens.toLocaleString()} ${words.tokens}` : "";
     }
     for (const [id, entry] of [...live]) {
       const message = document.getElementById("message-" + id);

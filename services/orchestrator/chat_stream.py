@@ -182,7 +182,7 @@ def response(
         draft = time_cut.Draft()
         turn = 0
         activity = "reading_document" if payload.has_attachments else "thinking"
-        progress_tokens = {"input": 0, "output": 0, "reasoning": 0}
+        progress_tokens = {"input": 0, "output": 0, "reasoning": 0, "estimated": 0}
         answer_started = False
         activity_urls: list[str] = []
         activity_description = ""
@@ -311,6 +311,11 @@ def response(
                                 "elapsed_seconds": elapsed,
                                 "input_tokens": progress_tokens["input"],
                                 "output_tokens": progress_tokens["output"],
+                                **(
+                                    {"estimated": True}
+                                    if progress_tokens["estimated"]
+                                    else {}
+                                ),
                                 **(
                                     {"reasoning_tokens": progress_tokens["reasoning"]}
                                     if progress_tokens["reasoning"]
@@ -541,6 +546,7 @@ def response(
                     progress_tokens["output"] = live.get(
                         "output_tokens", progress_tokens["output"]
                     )
+                    progress_tokens["estimated"] = 1 if live.get("estimated") else 0
                     reasoning = live.get("reasoning_tokens")
                     if type(reasoning) is int:
                         progress_tokens["reasoning"] = reasoning
