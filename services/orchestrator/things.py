@@ -30,7 +30,9 @@ MAX_THINGS = 8
 class Thing(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     name: str = Field(min_length=1, max_length=200)
-    page_url: str = Field(min_length=8, max_length=2000)
+    # Empty when no page of the thing itself is known: its picture is then
+    # searched for, and the page it was found on becomes the card's link.
+    page_url: str = Field(default="", max_length=2000)
 
 
 class ShowThings(BaseModel):
@@ -187,24 +189,10 @@ FetchImage = Callable[[str], Awaitable[tuple[str, bytes]]]
 
 Search = Callable[[str], Awaitable[list[tuple[str, str]]]]
 Verify = Callable[[str, bytes], Awaitable[bool]]
-
-
-def chosen(
-    pages: list[tuple[str, dict[str, str]]], limit: int = 6
-) -> ShowThings | None:
-    """The things to show: product pages (schema.org Product, a price or og:type
-    product) with a name, in the order given; one card per page and per name, so an
-    article, a category page or the same product sold twice never gets its own."""
-    things: list[Thing] = []
-    names: set[str] = set()
-    for url, data in pages:
-        name = " ".join((data.get("name") or "").split())
-        if data.get("product") != "yes" or not name or name.casefold() in names:
-            continue
-        names.add(name.casefold())
-        things.append(Thing(name=name[:200], page_url=url))
-    things = things[:limit]
-    return ShowThings(things=things) if things else None
+# A picture found: the address it was fetched from, its bytes, the page it is on.
+Found = tuple[str, bytes, str]
+# The longest one thing's page and picture may take.
+THING_SECONDS = 25.0
 
 
 async def show_things(
@@ -223,62 +211,90 @@ async def show_things(
     and a picture found that way is kept only if a vision model confirms that it
     shows the thing.
     """
-    cards: list[str] = []
-    images: list[Message] = []
+    import asyncio
+
+    things: list[Thing] = []
     seen_pages: set[str] = set()
-    seen_images: set[str] = set()
-    missing: list[str] = []
-    for number, item in enumerate(request.things, 1):
-        if item.page_url in seen_pages:
+    for item in request.things:
+        if item.page_url and item.page_url in seen_pages:
             continue
         seen_pages.add(item.page_url)
-        thing = await page(item.page_url) or {}
+        things.append(item)
+
+    async def picture(url: str) -> tuple[str, bytes] | None:
+        try:
+            fetched, raw = await fetch_image(url)
+            return fetched, normalize(raw)
+        except (ValueError, aiohttp.ClientError, TimeoutError):
+            return None
+
+    async def looked_up(item: Thing) -> tuple[dict[str, str], str, list[Found]]:
+        """The thing's page data, its link and its picture, if one is found."""
+        thing = (await page(item.page_url) if item.page_url else None) or {}
+        link = item.page_url
+        if thing and thing.get("product") != "yes":
+            # A page read that is not one product (a ranking, a category) is
+            # not this thing's own page: its picture is searched for instead.
+            thing, link = {}, ""
+        if thing.get("image") and (got := await picture(thing["image"])):
+            return thing, link, [(got[0], got[1], link)]
+        if search is None or verify is None:
+            return thing, link, []
+        try:
+            found = await search(item.name)
+        except Exception:  # noqa: BLE001 - a refused search (quota, cap) gives no picture
+            found = []
+        host = urlsplit(link).hostname or ""
+        same_site = [
+            pair for pair in found if host and urlsplit(pair[1]).hostname == host
+        ]
+        others = [pair for pair in found if pair not in same_site]
+        for url, credit in (same_site + others)[:4]:
+            got = await picture(url)
+            if got is not None and await verify(item.name, got[1]):
+                return thing, link, [(got[0], got[1], credit)]
+        return thing, link, []
+
+    async def bounded(item: Thing) -> tuple[dict[str, str], str, list[Found]]:
+        # The things are looked up at the same time; a slow one loses its
+        # picture, never the others' (staging 356: up to six things to show).
+        try:
+            return await asyncio.wait_for(looked_up(item), THING_SECONDS)
+        except TimeoutError:
+            return {}, item.page_url, []
+
+    results = await asyncio.gather(*(bounded(item) for item in things))
+    cards: list[str] = []
+    images: list[Message] = []
+    seen_images: set[str] = set()
+    missing: list[str] = []
+    for item, (thing, link, pictures) in zip(things, results, strict=True):
         reference = ""
-        tries: list[tuple[str, bool]] = []
-        if thing.get("image"):
-            tries.append((thing["image"], False))
-        if search is not None and verify is not None:
-            try:
-                found = await search(item.name)
-            except Exception:  # noqa: BLE001 - a refused search (quota, cap) gives no picture
-                found = []
-            host = urlsplit(item.page_url).hostname or ""
-            same_site = [
-                url for url, page_url in found if urlsplit(page_url).hostname == host
-            ]
-            others = [
-                url for url, page_url in found if urlsplit(page_url).hostname != host
-            ]
-            tries.extend((url, True) for url in (same_site + others)[:4])
-        for source, needs_check in tries:
-            try:
-                fetched, raw = await fetch_image(source)
-                png = normalize(raw)
-            except (ValueError, aiohttp.ClientError, TimeoutError):
-                continue
+        for fetched, png, credit in pictures:
             digest = hashlib.sha256(png).hexdigest()
             if digest in seen_images:
                 continue
-            if needs_check and verify is not None and not await verify(item.name, png):
-                continue
             seen_images.add(digest)
             reference = store_png(png)
+            link = link or credit
             images.append(
                 {
                     "reference": reference,
                     "kind": "web_image",
                     "fetched_url": fetched,
-                    "credit_url": item.page_url,
+                    "credit_url": link,
                 }
             )
-            break
         if not reference:
             missing.append(item.name)
+            if not link:
+                # Neither a page nor a picture: nothing to show.
+                continue
         price = _price(thing)
         lines = [
-            f"**{number}. {item.name}**"
+            f"**{len(cards) + 1}. {item.name}**"
             + (f" · {price}" if price else "")
-            + f" · {item.page_url}"
+            + f" · {link}"
         ]
         if reference:
             lines.append(f"![{item.name}]({reference})")
@@ -334,93 +350,85 @@ async def image_shows(name: str, png: bytes, timeout: float) -> bool:
     return bool(words) and words[0].strip(".!,;:") == "yes"
 
 
-async def product_pages(titles: dict[str, str], timeout: float = 8.0) -> set[str]:
-    """Which of these pages each present one specific product, by their titles.
+def _json_reply(text: str) -> object:
+    text = text.strip().removeprefix("```json").removeprefix("```")
+    return json.loads(text.removesuffix("```").strip())
 
-    Shops often refuse automated readers, and a search engine's page content carries
-    no product data: then one short call on the router models reads the titles of
-    the pages the answer cites and names the product pages among them. Articles,
-    rankings, category pages and home pages are not products. A failed call keeps none.
+
+async def presented_things(
+    asked: str,
+    answer: str,
+    previous: str,
+    pages: dict[str, str],
+    timeout: float = 10.0,
+) -> list[Thing]:
+    """The real things the answer presents that the person asked to see.
+
+    Cards used to follow the pages the answer cited. An answer that cited a
+    ranking, a category page or nothing at all showed no card although it named
+    the things, and the same model sold by two shops got two cards (staging 356,
+    3 of 5 "show me" turns). One call on the router models reads the request, the
+    answers and the pages known in the conversation. It lists the things
+    themselves, in the answer's order, once each, with each one's own page when
+    one is known. A failed call lists none.
     """
     import asyncio
 
     from services.orchestrator import request_router
 
-    if not titles:
-        return set()
-    listing = "\n".join(f"{n}. {title}" for n, title in enumerate(titles.values(), 1))
-    payload = request_router.payload(listing, [], seconds=timeout)
-    payload["messages"] = [
-        {
-            "role": "user",
-            "content": "Here are the titles of web pages. Which ones are the page of "
-            "one specific product someone can buy (one model, sold by a shop or a "
-            "maker)? Rankings, articles, comparisons, category or search pages and "
-            "home pages are not. Reply with JSON only: "
-            '{"products": [the numbers of the product pages]}\n\n' + listing,
-        }
-    ]
-    payload["max_tokens"] = 80
+    if not (answer.strip() or previous.strip()):
+        return []
+    urls = list(pages)[:40]
+    listing = "\n".join(
+        f"{n}. {pages[url][:120]} <{url[:200]}>" for n, url in enumerate(urls, 1)
+    )
+    content = (
+        "What the person is looking for:\n"
+        + asked[-1500:]
+        + "\n\nThe assistant's previous answer:\n"
+        + (previous[-4000:] or "(none)")
+        + "\n\nThe assistant's latest answer:\n"
+        + answer[-4000:]
+        + "\n\nWeb pages known in this conversation:\n"
+        + (listing or "(none)")
+        + "\n\nList the distinct real things (specific products, places or works) "
+        "that the latest answer presents, or, if it presents none, that the previous "
+        "answer presents. Keep only those of the kind the person is looking for (not "
+        "an accessory, not something else). Keep the answer's order, at most "
+        f"{MAX_THINGS}, one entry per thing even when several pages show it. For "
+        "each, give its name as the answer writes it, and the number of the known "
+        "page that is that one thing's own page (its product or official page, not "
+        "a ranking, a category, a search page or another thing's page), or 0 if "
+        'none is. Reply with JSON only: {"things": [{"name": "...", "page": 0}]}'
+    )
+    payload = request_router.payload(asked[-1500:], [], seconds=timeout)
+    payload["messages"] = [{"role": "user", "content": content}]
+    payload["max_tokens"] = 500
     try:
         async with asyncio.timeout(timeout):
             reply = await request_router._gateway(payload, timeout)
-        value = json.loads(str(reply.get("text") or ""))
-    except Exception:  # noqa: BLE001 - no answer keeps no page
-        return set()
-    numbers = value.get("products") if isinstance(value, dict) else None
-    if not isinstance(numbers, list):
-        return set()
-    urls = list(titles)
-    return {
-        urls[n - 1]
-        for n in numbers
-        if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= len(urls)
-    }
-
-
-async def matching_things(
-    request: str, names: dict[str, str], timeout: float = 8.0
-) -> set[str]:
-    """Which of these things are what the person asked to see.
-
-    A page can be a real product page and still unrelated to the request (a
-    television and a water bottle beside the teapots asked for, production
-    2026-12-23). One short call on the router models reads the request and the
-    names, and keeps the matching ones. A failed call keeps none.
-    """
-    import asyncio
-
-    from services.orchestrator import request_router
-
-    if not names:
-        return set()
-    listing = "\n".join(f"{n}. {name}" for n, name in enumerate(names.values(), 1))
-    payload = request_router.payload(request, [], seconds=timeout)
-    payload["messages"] = [
-        {
-            "role": "user",
-            "content": "What the person asked for:\n"
-            + request[-1500:]
-            + "\n\nThings found on the web:\n"
-            + listing
-            + "\n\nWhich of these things are what the person is looking for (the "
-            "same kind of thing, not an accessory, not something else)? Reply "
-            'with JSON only: {"matching": [their numbers]}',
-        }
-    ]
-    payload["max_tokens"] = 80
-    try:
-        async with asyncio.timeout(timeout):
-            reply = await request_router._gateway(payload, timeout)
-        value = json.loads(str(reply.get("text") or ""))
-    except Exception:  # noqa: BLE001 - no answer keeps none
-        return set()
-    numbers = value.get("matching") if isinstance(value, dict) else None
-    if not isinstance(numbers, list):
-        return set()
-    urls = list(names)
-    return {
-        urls[n - 1]
-        for n in numbers
-        if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= len(urls)
-    }
+        value = _json_reply(str(reply.get("text") or ""))
+    except Exception:  # noqa: BLE001 - no answer lists no thing
+        return []
+    rows = value.get("things") if isinstance(value, dict) else None
+    if not isinstance(rows, list):
+        return []
+    things: list[Thing] = []
+    names: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        name = " ".join(str(row.get("name") or "").split())[:200]
+        number = row.get("page")
+        if not name or name.casefold() in names:
+            continue
+        names.add(name.casefold())
+        url = (
+            urls[number - 1]
+            if isinstance(number, int)
+            and not isinstance(number, bool)
+            and 1 <= number <= len(urls)
+            else ""
+        )
+        things.append(Thing(name=name, page_url=url))
+    return things[:MAX_THINGS]

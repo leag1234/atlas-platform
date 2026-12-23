@@ -3933,7 +3933,7 @@ async def _process(
             # that only asks to see them, the pages the previous answer cited.
             # Product pages among them get a card.
             from services.orchestrator.source_truth import urls as cited_urls
-            from services.orchestrator.things import chosen
+            from services.orchestrator.things import ShowThings, presented_things
 
             previous = next(
                 (
@@ -3943,61 +3943,33 @@ async def _process(
                 ),
                 "",
             )
-            order = list(
-                dict.fromkeys(cited_urls(result.text) or cited_urls(previous))
-            )[:12]
-            stated: list[tuple[str, dict[str, str]]] = []
-            unread: dict[str, str] = {}
-            # Counts only: where the things asked to be seen were lost
-            # (staging 356: "show me" gave no card and no reason in the log).
-            counts = {"cited": len(order), "unread_pages": 0, "not_products": 0}
-            for url in order:
-                try:
-                    data = await tools.thing_page(url, 10.0)
-                except ValueError:
-                    data = None
-                if data and data.get("product") == "yes":
-                    stated.append((url, data))
-                elif url in tools.search_titles:
-                    unread[url] = tools.search_titles[url]
-                elif data is None:
-                    counts["unread_pages"] += 1
-                else:
-                    counts["not_products"] += 1
-            counts["read_products"] = len(stated)
-            counts["by_title"] = len(unread)
-            if unread:
-                # Pages the shop would not let Atlas read: the router models
-                # tell the product pages among them by their titles.
-                from services.orchestrator.things import product_pages
-
-                found = await product_pages(unread)
-                stated.extend(
-                    (url, {"product": "yes", "name": title})
-                    for url, title in unread.items()
-                    if url in found
+            # The pages known in the conversation, those the answers cite first:
+            # a thing presented gets one of them as its own page when one is.
+            known = {
+                url: tools.search_titles.get(url, "")
+                for url in dict.fromkeys(
+                    [*cited_urls(result.text), *cited_urls(previous)]
                 )
-                place = {url: n for n, url in enumerate(order)}
-                stated.sort(key=lambda pair: place.get(pair[0], len(order)))
-            if stated:
-                # Only the things the person asked to see get a card.
-                from services.orchestrator.things import matching_things
-
-                asked = " ".join(
-                    message.text
-                    for message in request.messages
-                    if message.role == "user"
-                )[-1500:]
-                keep = await matching_things(
-                    asked, {url: data.get("name", "") for url, data in stated}
-                )
-                counts["before_match"] = len(stated)
-                stated = [(url, data) for url, data in stated if url in keep]
-            counts["matching"] = len(stated)
+            }
+            for url, title in tools.search_titles.items():
+                known.setdefault(url, title)
+            asked = " ".join(
+                message.text for message in request.messages if message.role == "user"
+            )[-1500:]
+            presented = await presented_things(asked, result.text, previous, known)
+            # Counts only: what the answer presented and how many own pages.
             logging.getLogger(__name__).warning(
-                json.dumps({"event": "thing_cards_selection", **counts})
+                json.dumps(
+                    {
+                        "event": "thing_cards_selection",
+                        "known_pages": len(known),
+                        "things": len(presented),
+                        "with_page": sum(1 for thing in presented if thing.page_url),
+                    }
+                )
             )
-            if (wanted := chosen(stated)) is not None:
+            if presented:
+                wanted = ShowThings(things=presented)
                 # Cards add to the answer; nothing about them may cost the
                 # person the answer itself (staging 353: a search cap refusal
                 # in the picture fallback ended the turn on an error).
