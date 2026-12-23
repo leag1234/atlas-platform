@@ -699,7 +699,7 @@ class WorkTools(CodeTools):
             return {"error": "insufficient_scope", "missing_scope": "connectors"}
         from services.orchestrator import project_document_tools
 
-        if self.selection is not None and call.name not in self.selection.names:
+        if self.selection is not None and not self.selection.allows(call.name):
             return {
                 "error": "tool_not_selected",
                 "group": self.selection.group,
