@@ -727,3 +727,6 @@ html.dark .atlas-plan-steps li[data-status="failed"] .atlas-plan-mark { color:#f
 @keyframes atlas-plan-pulse { 50% { opacity:.35; } }
 /* Reduced motion: no pulse. */
 @media (prefers-reduced-motion: reduce) { .atlas-plan-steps li[data-status="in_progress"] .atlas-plan-mark { animation:none; } }
+/* Version and build as the account menu's last line (brand-ui.js). */
+html:root body .atlas-menu-version { margin:.25rem .75rem .125rem; padding-top:.375rem; border-top:1px solid rgb(0 0 0 / .06); font-size:.75rem; line-height:1rem; color:rgb(107 114 128); user-select:text; overflow-wrap:anywhere; }
+html:root.dark body .atlas-menu-version { border-top-color:rgb(255 255 255 / .08); color:rgb(156 163 175); }

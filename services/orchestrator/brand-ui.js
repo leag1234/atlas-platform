@@ -77,6 +77,35 @@
     anchor.after(created);
   }
 
+  // The version and build this instance runs, as the account menu's last line
+  // (owner 2026-12-23: automated testers read which build they are testing).
+  let versionLine = '';
+  fetch('/api/atlas/version', {cache:'no-cache', credentials:'same-origin'})
+    .then(response => response.ok ? response.json() : null)
+    .then(data => {
+      if (!data || !data.version) return;
+      versionLine = 'Atlas ' + data.version + (data.build ? ' · ' + data.build : '');
+      refresh();
+    })
+    .catch(() => {});
+
+  function markVersion() {
+    if (!versionLine) return;
+    for (const menu of document.querySelectorAll('[role=menu][aria-labelledby]')) {
+      // The account menu: opened from the sidebar entry that shows the profile picture.
+      const trigger = document.getElementById(menu.getAttribute('aria-labelledby') || '');
+      if (!trigger || !trigger.closest('#sidebar') || !trigger.querySelector('img')) continue;
+      let line = menu.querySelector(':scope > .atlas-menu-version');
+      if (!line) {
+        line = document.createElement('div');
+        line.className = 'atlas-menu-version';
+        line.setAttribute('role', 'none');
+        menu.append(line);
+      }
+      if (line.textContent !== versionLine) line.textContent = versionLine;
+    }
+  }
+
   let accountName = '';
   async function loadAccountName() {
     try {
@@ -158,6 +187,7 @@
     const title = document.title.replace(/Atlas \(Open WebUI\)|Open WebUI/g,'Atlas');
     if (document.title !== title) document.title = title;
     railOpenButton();
+    markVersion();
     for (const container of document.querySelectorAll('nav, header, [role=dialog], #sidebar, #pinned-menu-items-list, #sidebar-webui-name')) {
       const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
       while (walker.nextNode()) {
