@@ -6,7 +6,12 @@ import asyncio
 import json
 import unittest
 
-from services.orchestrator.things import ShowThings, chosen, page_thing, show_things
+from services.orchestrator.things import (
+    ShowThings,
+    page_thing,
+    presented_things,
+    show_things,
+)
 
 
 def page(*blocks: object, meta: str = "") -> bytes:
@@ -135,16 +140,19 @@ class ShowCards(unittest.TestCase):
             {
                 "https://shop.example/vesta": {
                     "name": "x",
+                    "product": "yes",
                     "image": "https://cdn.example/v.jpg",
                     "price": "89.00",
                     "currency": "EUR",
                 },
                 "https://lamps.example/ridgeline": {
                     "name": "y",
+                    "product": "yes",
                     "image": "https://cdn.example/r.jpg",
                 },
                 "https://bags.example/harbour": {
                     "name": "z",
+                    "product": "yes",
                     "image": "https://cdn.example/v.jpg",
                 },
             },
@@ -174,68 +182,154 @@ class ShowCards(unittest.TestCase):
         self.assertEqual(result["shown"], 0)
 
 
-class Chosen(unittest.TestCase):
-    def test_only_product_pages_once_each_in_the_order_given(self) -> None:
-        pages = [
-            # An article and a category page have a title and a picture, not a product.
-            ("https://news.example/best-vests", {"product": "", "name": "Best vests"}),
-            (
-                "https://shop.example/vesta",
-                {
-                    "product": "yes",
-                    "name": "Vesta Wool Vest",
-                    "image": "https://c.example/v.jpg",
-                },
-            ),
-            ("https://blog.example/post", {"name": "A post"}),
-            (
-                "https://lamps.example/ridgeline",
-                {"product": "yes", "name": "Ridgeline Lamp", "price": "54"},
-            ),
-            # The same product on another shop: one card only.
-            (
-                "https://other.example/vesta",
-                {"product": "yes", "name": "vesta wool  vest"},
-            ),
-        ]
-        wanted = chosen(pages)
-        assert wanted is not None
-        self.assertEqual(
-            [thing.page_url for thing in wanted.things],
-            ["https://shop.example/vesta", "https://lamps.example/ridgeline"],
+class WithoutOwnPage(unittest.TestCase):
+    def run_cards(self, found: list[tuple[str, str]], shows: bool) -> dict[str, object]:
+        async def read(url: str) -> dict[str, str] | None:
+            raise AssertionError("no page to read")
+
+        async def picture(url: str) -> tuple[str, bytes]:
+            return url, b"img-" + url.encode()
+
+        async def search(name: str) -> list[tuple[str, str]]:
+            return found
+
+        async def verify(name: str, png: bytes) -> bool:
+            return shows
+
+        request = ShowThings.model_validate(
+            {"things": [{"name": "Orla Pour-Over Kettle"}]}
         )
-        self.assertIsNone(chosen([("https://blog.example/post", {"name": "A post"})]))
-
-
-class ProductPages(unittest.TestCase):
-    def test_the_router_models_name_the_product_pages_by_their_titles(self) -> None:
-        from unittest.mock import AsyncMock, patch
-
-        from services.orchestrator.things import product_pages
-
-        titles = {
-            "https://shop.example/vesta": "Vesta Wool Vest | Shop",
-            "https://news.example/best": "The 10 best vests of the year",
-        }
-        reply = AsyncMock(return_value={"text": '{"products": [1, 7, "2"]}'})
-        with patch("services.orchestrator.request_router._gateway", reply):
-            found = asyncio.run(product_pages(titles))
-        self.assertEqual(found, {"https://shop.example/vesta"})
-        prompt = reply.call_args.args[0]["messages"][0]["content"]
-        self.assertIn("1. Vesta Wool Vest | Shop", prompt)
-
-    def test_a_failed_call_keeps_no_page(self) -> None:
-        from unittest.mock import AsyncMock, patch
-
-        from services.orchestrator.things import product_pages
-
-        with patch(
-            "services.orchestrator.request_router._gateway",
-            AsyncMock(side_effect=TimeoutError()),
-        ):
-            self.assertEqual(
-                asyncio.run(product_pages({"https://a.example": "A"})), set()
+        return dict(
+            asyncio.run(
+                show_things(
+                    request,
+                    read,
+                    picture,
+                    lambda raw: raw,
+                    lambda png: "https://atlas.example/images/" + "0" * 32,
+                    search,
+                    verify,
+                )
             )
+        )
+
+    def test_the_page_of_the_checked_picture_becomes_the_link(self) -> None:
+        result = self.run_cards(
+            [("https://cdn.example/o.jpg", "https://kettles.example/orla")], True
+        )
+        self.assertIn(
+            "**1. Orla Pour-Over Kettle** · https://kettles.example/orla",
+            str(result["cards"]),
+        )
+        self.assertEqual(result["shown"], 1)
+
+    def test_a_page_read_that_is_not_a_product_is_not_the_link(self) -> None:
+        async def read(url: str) -> dict[str, str] | None:
+            return {"name": "Best kettles", "image": "https://cdn.example/g.jpg"}
+
+        async def picture(url: str) -> tuple[str, bytes]:
+            return url, url.encode()
+
+        async def search(name: str) -> list[tuple[str, str]]:
+            return [("https://cdn.example/o.jpg", "https://kettles.example/orla")]
+
+        async def verify(name: str, png: bytes) -> bool:
+            return True
+
+        request = ShowThings.model_validate(
+            {
+                "things": [
+                    {
+                        "name": "Orla Pour-Over Kettle",
+                        "page_url": "https://guides.example/best",
+                    }
+                ]
+            }
+        )
+        cards = asyncio.run(
+            show_things(
+                request,
+                read,
+                picture,
+                lambda raw: raw,
+                lambda png: "https://atlas.example/images/" + "0" * 32,
+                search,
+                verify,
+            )
+        )["cards"]
+        self.assertIn("· https://kettles.example/orla", str(cards))
+        self.assertNotIn("guides.example", str(cards))
+
+    def test_no_page_and_no_checked_picture_gives_no_card(self) -> None:
+        result = self.run_cards(
+            [("https://cdn.example/x.jpg", "https://other.example/x")], False
+        )
+        self.assertEqual(result["cards"], "")
+        self.assertEqual(result["without_picture"], ["Orla Pour-Over Kettle"])
+
+
+PAGES = {
+    "https://shop.example/vesta": "Vesta Wool Vest | Shop",
+    "https://news.example/best": "The 10 best vests of the year",
+}
+
+
+def presented(reply: object) -> list[tuple[str, str]]:
+    from unittest.mock import AsyncMock, patch
+
+    side = reply if isinstance(reply, BaseException) else None
+    value = None if side else {"text": reply}
+    with patch(
+        "services.orchestrator.request_router._gateway",
+        AsyncMock(return_value=value, side_effect=side),
+    ):
+        things = asyncio.run(
+            presented_things(
+                "warm vests", "1. Vesta Wool Vest 2. Fjell Vest", "", PAGES
+            )
+        )
+    return [(thing.name, thing.page_url) for thing in things]
+
+
+class PresentedThings(unittest.TestCase):
+    def test_each_thing_once_in_order_with_its_own_page_when_known(self) -> None:
+        reply = json.dumps(
+            {
+                "things": [
+                    {"name": "Vesta Wool Vest", "page": 1},
+                    {"name": "Fjell  Vest", "page": 0},
+                    {"name": "vesta wool vest", "page": 2},
+                    {"name": "Odd", "page": 9},
+                    {"name": "", "page": 1},
+                ]
+            }
+        )
+        self.assertEqual(
+            presented("```json\n" + reply + "\n```"),
+            [
+                ("Vesta Wool Vest", "https://shop.example/vesta"),
+                ("Fjell Vest", ""),
+                ("Odd", ""),
+            ],
+        )
+
+    def test_a_failed_or_unreadable_call_lists_none(self) -> None:
+        self.assertEqual(presented(TimeoutError()), [])
+        self.assertEqual(presented("not json"), [])
+        self.assertEqual(presented('{"things": "x"}'), [])
+
+    def test_the_prompt_carries_the_request_answers_and_pages(self) -> None:
+        from unittest.mock import AsyncMock, patch
+
+        reply = AsyncMock(return_value={"text": '{"things": []}'})
+        with patch("services.orchestrator.request_router._gateway", reply):
+            asyncio.run(presented_things("warm vests", "latest", "earlier", PAGES))
+        prompt = reply.call_args.args[0]["messages"][0]["content"]
+        for part in ("warm vests", "latest", "earlier", "1. Vesta Wool Vest | Shop"):
+            self.assertIn(part, prompt)
+
+    def test_no_answer_asks_nothing(self) -> None:
+        self.assertEqual(asyncio.run(presented_things("x", " ", "", PAGES)), [])
 
 
 class CategoryPage(unittest.TestCase):
