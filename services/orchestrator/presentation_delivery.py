@@ -347,7 +347,7 @@ print(json.dumps(dict(content=base64.b64encode(raw).decode(), preview=base64.b64
 # left the agent retrying the same formula until it gave up (staging 2026-11-11).
 RENDER_REASON = re.compile(
     r"[A-Za-z_][\w.]*(?:Error|Exception): "
-    r"([a-z][a-z0-9_]{2,60}(?::[A-Za-z0-9_]{1,40}){0,3})"
+    r"([a-z][a-z0-9_]{2,60}(?::[A-Za-z0-9_]{1,40}){0,8})"
 )
 RENDER_MESSAGES = (
     "Source coverage verification failed",
@@ -376,7 +376,10 @@ NUMERIC_HELP = (
 )
 OUTSIDE_HELP = (
     " (the code ends with the cell that holds the formula and its sheet: that"
-    " formula refers to a cell outside the table. In the file the table starts"
+    " formula refers to a cell outside the table; after refers_to come that"
+    " reference and its sheet, and after table_ends_at the last cell of the"
+    " table it points to, or none when that sheet has no table a formula may"
+    " use. In the file the table starts"
     " at cell A1 of its sheet: its header is row 1, its first data row is row"
     " 2, and nothing above it shifts the rows, so a total under four data rows"
     " is =SUM(B2:B5); count the rows from the header of the table, and write a"

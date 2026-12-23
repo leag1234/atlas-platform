@@ -279,10 +279,19 @@ class TableAtA1Tests(unittest.TestCase):
         notes = dict(heading="Notes", paragraphs=["42"])
         for formula, reason in (
             # A sheet without a table has no cell a formula may use.
-            ("=2!A1", "formula_reference_outside_table:B3:sheet_1"),
+            (
+                "=2!A1",
+                "formula_reference_outside_table:B3:sheet_1:refers_to:A1:sheet_2:table_ends_at:none",
+            ),
             ("=SUM(B2:B3)", "circular_or_deep_formula"),
-            ("=B4", "formula_reference_outside_table:B3:sheet_1"),
-            ("=C2", "formula_reference_outside_table:B3:sheet_1"),
+            (
+                "=B4",
+                "formula_reference_outside_table:B3:sheet_1:refers_to:B4:sheet_1:table_ends_at:B3",
+            ),
+            (
+                "=C2",
+                "formula_reference_outside_table:B3:sheet_1:refers_to:C2:sheet_1:table_ends_at:B3",
+            ),
             ("=3!A1", "unknown_formula_sheet"),
         ):
             with self.subTest(formula=formula):
