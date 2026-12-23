@@ -3970,6 +3970,19 @@ async def _process(
                 )
                 place = {url: n for n, url in enumerate(order)}
                 stated.sort(key=lambda pair: place.get(pair[0], len(order)))
+            if stated:
+                # Only the things the person asked to see get a card.
+                from services.orchestrator.things import matching_things
+
+                asked = " ".join(
+                    message.text
+                    for message in request.messages
+                    if message.role == "user"
+                )[-1500:]
+                keep = await matching_things(
+                    asked, {url: data.get("name", "") for url, data in stated}
+                )
+                stated = [(url, data) for url, data in stated if url in keep]
             if (wanted := chosen(stated)) is not None:
                 # Cards add to the answer; nothing about them may cost the
                 # person the answer itself (staging 353: a search cap refusal
