@@ -3948,6 +3948,9 @@ async def _process(
             )[:12]
             stated: list[tuple[str, dict[str, str]]] = []
             unread: dict[str, str] = {}
+            # Counts only: where the things asked to be seen were lost
+            # (staging 356: "show me" gave no card and no reason in the log).
+            counts = {"cited": len(order), "unread_pages": 0, "not_products": 0}
             for url in order:
                 try:
                     data = await tools.thing_page(url, 10.0)
@@ -3957,6 +3960,12 @@ async def _process(
                     stated.append((url, data))
                 elif url in tools.search_titles:
                     unread[url] = tools.search_titles[url]
+                elif data is None:
+                    counts["unread_pages"] += 1
+                else:
+                    counts["not_products"] += 1
+            counts["read_products"] = len(stated)
+            counts["by_title"] = len(unread)
             if unread:
                 # Pages the shop would not let Atlas read: the router models
                 # tell the product pages among them by their titles.
@@ -3982,7 +3991,12 @@ async def _process(
                 keep = await matching_things(
                     asked, {url: data.get("name", "") for url, data in stated}
                 )
+                counts["before_match"] = len(stated)
                 stated = [(url, data) for url, data in stated if url in keep]
+            counts["matching"] = len(stated)
+            logging.getLogger(__name__).warning(
+                json.dumps({"event": "thing_cards_selection", **counts})
+            )
             if (wanted := chosen(stated)) is not None:
                 # Cards add to the answer; nothing about them may cost the
                 # person the answer itself (staging 353: a search cap refusal
