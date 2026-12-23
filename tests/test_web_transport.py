@@ -106,7 +106,6 @@ class TimeoutTests(unittest.IsolatedAsyncioTestCase):
     async def test_page_budget_and_caller_deadline(self) -> None:
         transport = Web()
         with (
-            patch.object(transport, "_robots", new=AsyncMock()),
             patch.object(
                 transport, "_request", new=AsyncMock(return_value=(200, "", b"ok"))
             ),
@@ -117,11 +116,14 @@ class TimeoutTests(unittest.IsolatedAsyncioTestCase):
             await transport.fetch("https://example.org", 120)
             deadline.assert_called_once_with(30)
 
-        async def slow_robots(url: str, timeout: float) -> None:
+        async def slow_request(
+            *args: object, **kwargs: object
+        ) -> tuple[int, str, bytes]:
             await asyncio.sleep(1)
+            return 200, "", b"ok"
 
         with (
-            patch.object(transport, "_robots", slow_robots),
+            patch.object(transport, "_request", slow_request),
             self.assertRaises(TimeoutError),
         ):
             await transport.fetch("https://example.org", 0.01)

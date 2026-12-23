@@ -52,16 +52,18 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError, "ssrf_denied"):
                 await PublicResolver().resolve("example.org")
 
-    async def test_robots_denied(self) -> None:
+    async def test_robots_txt_is_not_read_for_a_person_s_request(self) -> None:
+        # User traffic, not crawling (owner 2026-12-23): the page is read directly.
         web = Web()
         with patch.object(
             web,
             "_request",
-            new=AsyncMock(return_value=(200, "", b"User-agent: *\nDisallow: /")),
+            new=AsyncMock(return_value=(200, "", b"<p>Page</p>")),
         ) as request:
-            with self.assertRaisesRegex(ValueError, "robots_denied"):
-                await web.fetch("https://example.org/article")
-            self.assertEqual(request.await_count, 1)
+            url, body = await web.fetch("https://example.org/article")
+        self.assertEqual(body, b"<p>Page</p>")
+        self.assertEqual(request.await_count, 1)
+        self.assertNotIn("robots.txt", str(request.await_args_list))
 
     async def test_redirect_private(self) -> None:
         web = Web()
@@ -70,23 +72,13 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
             "_request",
             new=AsyncMock(
                 side_effect=[
-                    (404, "", b""),
                     (302, "http://169.254.169.254/latest/", b""),
                 ]
             ),
         ) as request:
             with self.assertRaisesRegex(ValueError, "ssrf_denied"):
                 await web.fetch("https://example.org/article")
-            self.assertEqual(request.await_count, 2)
-
-    async def test_robots_failure(self) -> None:
-        for status in (403, 500):
-            web = Web()
-            with patch.object(
-                web, "_request", new=AsyncMock(return_value=(status, "", b""))
-            ):
-                with self.assertRaisesRegex(ValueError, "robots_unavailable"):
-                    await web.fetch("https://example.org")
+            self.assertEqual(request.await_count, 1)
 
     async def test_success(self) -> None:
         web = Web()
@@ -95,7 +87,6 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
             "_request",
             new=AsyncMock(
                 side_effect=[
-                    (200, "", b"User-agent: *\nAllow: /"),
                     (200, "", b"<p>real body</p>"),
                 ]
             ),
