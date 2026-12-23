@@ -195,10 +195,16 @@ def cache_formulas(
             try:
                 values[key] = evaluate(sheet, cell.value)
             except ValueError as error:
-                if str(error) == OUTSIDE:
-                    # Named with the cell that holds the formula to correct.
+                if str(error).startswith(OUTSIDE):
+                    # Named with the cell that holds the formula to correct,
+                    # then the reference that falls outside and where the
+                    # table it points to ends: a writer who miscounted the rows
+                    # of another sheet's table could not see which reference
+                    # was wrong nor by how much (staging 357, a yearly summary
+                    # of twelve monthly sheets refused until the time ran out).
                     raise ValueError(
                         f"{OUTSIDE}:{coordinate}:sheet_{sheet.title}"
+                        + str(error)[len(OUTSIDE) :]
                     ) from None
                 raise
             active.remove(key)
@@ -229,7 +235,17 @@ def cache_formulas(
         if tables is not None:
             rows, columns = tables.get(sheet.title, (0, 0))
             if max(left, right) > columns or max(top, bottom) > rows:
-                raise ValueError(OUTSIDE)
+                from openpyxl.utils import get_column_letter
+
+                last = (
+                    f"{get_column_letter(columns)}{rows}"
+                    if rows and columns
+                    else "none"
+                )
+                raise ValueError(
+                    f"{OUTSIDE}:refers_to:{text.replace(':', '_')}:sheet_{sheet.title}"
+                    f":table_ends_at:{last}"
+                )
         return sheet, left, top, right, bottom
 
     def reference(sheet: Any, text: str) -> list[Any]:

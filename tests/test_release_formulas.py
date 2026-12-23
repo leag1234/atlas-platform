@@ -468,7 +468,7 @@ class EmptyCellTests(unittest.TestCase):
             with self.subTest(extra=extra):
                 with self.assertRaisesRegex(
                     ValueError,
-                    f"formula_reference_outside_table:{cell}:sheet_1 "
+                    f"formula_reference_outside_table:{cell}:sheet_1:refers_to:\\S+ "
                     r"\(the code ends with the cell that holds the formula.*"
                     r"its header is row 1, its first data row is row 2",
                 ):

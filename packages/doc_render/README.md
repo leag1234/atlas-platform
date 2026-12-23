@@ -80,8 +80,10 @@ formulas (`formula_table_not_first:sheet_<n>` otherwise), and every reference
 of a formula, in the branches IF does not evaluate too, stays inside such a
 table, its own or the one of a numbered sheet (`2!B2`); a reference to a note
 or beyond the last row is refused with
-`formula_reference_outside_table:<cell>:sheet_<n>`, the cell being the one that
-holds the formula. `total_findings` (`spreadsheet.py`) lists, for a rendered
+`formula_reference_outside_table:<cell>:sheet_<n>:refers_to:<reference>:sheet_<m>:table_ends_at:<last cell>`,
+the cell being the one that holds the formula, then the reference that falls
+outside (a range written with `_` for `:`) and the last cell of the table it
+points to (`none` when that sheet has no table a formula may use). `total_findings` (`spreadsheet.py`) lists, for a rendered
 file, the totals whose range starts on the header row or stops before the last
 row above them; tests use it, publication does not refuse them.
 
