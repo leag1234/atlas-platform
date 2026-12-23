@@ -84,7 +84,7 @@ class CategoryTests(unittest.TestCase):
             ("tests_not_verified", True, "tests_failed"),
             ("wall_clock", False, "time_limit"),
             ("tool_calls", False, "step_limit"),
-            ("loop_detected", False, "step_limit"),
+            ("loop_detected", False, "repeated_failure"),
             ("cost", False, "budget"),
             ("stopped", False, "other"),
             # Said with its reason, never handed to the chat alone.
