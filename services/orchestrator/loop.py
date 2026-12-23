@@ -413,6 +413,8 @@ async def run(
     protocol_recovered = False
     links_recovered = False
     handoff_checked = False
+    # One empty reply from the model is asked again, once (see below).
+    empty_retried = False
     # The answer sent back by the review: kept if the extra round cannot finish.
     reviewed_answer: str | None = None
     retrieved: set[str] = set()
@@ -711,24 +713,48 @@ async def run(
                     if not limits.code_mode and result.tool_calls
                     else None
                 )
-                received = await invoke(
-                    model.complete(
-                        messages,
-                        # A call that writes a requested file gets 240 s: the gateway
-                        # gives a first attempt half of it, and a whole researched
-                        # document needs more than 60 s (cut twice on staging,
-                        # 2026-11-10; the retry then had no budget left).
-                        min(
-                            240 if getattr(model, "produces_files", False) else 120,
-                            remaining(),
-                        )
-                        if limits.code_mode
-                        else remaining()
-                        if answer_limit is None
-                        else answer_limit,
-                    ),
-                    answer_limit,
-                )
+                try:
+                    received = await invoke(
+                        model.complete(
+                            messages,
+                            # A call that writes a requested file gets 240 s: the gateway
+                            # gives a first attempt half of it, and a whole researched
+                            # document needs more than 60 s (cut twice on staging,
+                            # 2026-11-10; the retry then had no budget left).
+                            min(
+                                240 if getattr(model, "produces_files", False) else 120,
+                                remaining(),
+                            )
+                            if limits.code_mode
+                            else remaining()
+                            if answer_limit is None
+                            else answer_limit,
+                        ),
+                        answer_limit,
+                    )
+                except GatewayError as exc:
+                    # The model sometimes reasons, then stops with neither text
+                    # nor a tool call: the person read "the model service
+                    # stopped" (staging 2026-12-23, 1 turn in 10). Asked once
+                    # more, it answers; a second empty reply ends as before.
+                    if (
+                        exc.code != "empty_completion"
+                        or empty_retried
+                        or remaining() < 20
+                    ):
+                        raise
+                    empty_retried = True
+                    logging.getLogger(__name__).warning(
+                        json.dumps({"event": "empty_reply_asked_again"})
+                    )
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": "Your last reply came back empty. Write your "
+                            "answer now; call a tool only if one is still needed.",
+                        }
+                    )
+                    continue
                 if not isinstance(received, Turn):
                     raise ValueError("invalid_model_response")
                 turn = received
