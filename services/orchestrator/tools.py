@@ -352,6 +352,18 @@ def declarations() -> list[Message]:
     return result
 
 
+def search_region(language: str) -> tuple[str, str, str] | None:
+    """(country code, Google domain, Tavily country) for the request's language;
+    None elsewhere: no country is guessed, the query's own words decide."""
+    return {
+        "fr": ("fr", "google.fr", "france"),
+        "de": ("de", "google.de", "germany"),
+        "es": ("es", "google.es", "spain"),
+        "it": ("it", "google.it", "italy"),
+        "en": ("uk", "google.co.uk", "united kingdom"),
+    }.get(language)
+
+
 class Runtime:
     def __init__(self, cache: Cache, search_cost: Decimal, question: str = "") -> None:
         self.cache, self.search_cost = cache, search_cost
@@ -683,13 +695,7 @@ class Runtime:
             "google_domain": "google.com",
             "api_key": os.environ["SERPAPI_KEY"],
         }
-        region = {
-            "fr": ("fr", "google.fr"),
-            "de": ("de", "google.de"),
-            "es": ("es", "google.es"),
-            "it": ("it", "google.it"),
-            "en": ("uk", "google.co.uk"),
-        }.get(request.lang)
+        region = search_region(request.lang)
         # Elsewhere no country is guessed: the query's own words set the language.
         if region is not None:
             params |= {
@@ -823,6 +829,13 @@ class Runtime:
                     "search_depth": "advanced",
                     "include_raw_content": True,
                     **({"include_domains": domains} if domains else {}),
+                    # The same country SerpAPI already gets: a French product
+                    # search returned a Moroccan shop first (staging 351).
+                    **(
+                        {"topic": "general", "country": region[2]}
+                        if (region := search_region(request.lang)) is not None
+                        else {}
+                    ),
                 },
                 allow_redirects=False,
             ) as response:
