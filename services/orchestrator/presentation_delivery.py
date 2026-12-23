@@ -392,6 +392,18 @@ NOT_FIRST_HELP = (
     " another sheet as 2!B2; a cell that must show a leading = as text starts"
     " with an apostrophe, as in '=A1)"
 )
+# Where the model reads, after a workbook's formulas were refused: the other
+# route. A workbook whose sheets are linked by formulas failed this way until
+# the time ran out on staging (twelve monthly sheets and a summary), while the
+# same workbook written by a script took under a minute and is saved to the
+# project (work_save.office_preview).
+SCRIPT_ROUTE = (
+    " A workbook whose formulas read other sheets can instead be written by a"
+    " Python script with openpyxl, run in the workspace: keep each total's row in"
+    " a variable, build every formula that reads another sheet from it, reopen"
+    " the file to check those formulas, and the .xlsx the script writes is saved"
+    " to the project."
+)
 COLUMNS_HELP = (
     " (the number is the most columns a table may have in this format; a wider"
     " table fits an .xlsx file, up to 60 columns, or is split in two)"
@@ -410,13 +422,13 @@ def render_failure_reason(diagnostic: str) -> str:
         return ""
     reason = match[1]
     if reason.startswith("formula_requires_numeric_cells:"):
-        reason += NUMERIC_HELP
+        reason += NUMERIC_HELP + SCRIPT_ROUTE
     elif reason.startswith("formula_reference_outside_table:"):
-        reason += OUTSIDE_HELP
+        reason += OUTSIDE_HELP + SCRIPT_ROUTE
     elif reason.startswith("formula_table_not_first:"):
-        reason += NOT_FIRST_HELP
+        reason += NOT_FIRST_HELP + SCRIPT_ROUTE
     elif "formula" in reason or reason == "unsupported_sumif_criteria":
-        reason += FORMULA_HELP
+        reason += FORMULA_HELP + SCRIPT_ROUTE
     elif reason.startswith("table_columns_limit:"):
         reason += COLUMNS_HELP
     return reason
