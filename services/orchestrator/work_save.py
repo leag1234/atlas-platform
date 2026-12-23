@@ -47,11 +47,6 @@ SKIP_PARTS = {
     ".ruff_cache",
 }
 SKIP_SUFFIXES = {".pyc", ".pyo"}
-# Office files a turn built with code (a workbook written by openpyxl, a deck by
-# python-pptx) are saved like the files publish_document builds, once the
-# document reader reads them back: a workbook a script wrote stayed in the
-# workspace while the answer said it was in the project (staging 360).
-OFFICE_SUFFIXES = {".xlsx", ".docx", ".pptx", ".pdf"}
 
 
 def enabled() -> bool:
@@ -150,15 +145,21 @@ def valid_image(path: str, content: bytes) -> bool:
 
 
 def office_preview(path: str, content: bytes) -> bytes | None:
-    """The text preview of an office file the document reader can read, else None."""
-    suffix = PurePosixPath(path).suffix.lower()
-    if suffix not in OFFICE_SUFFIXES:
-        return None
+    """The text preview of an office file the document reader can read, else None.
+
+    Office files a turn built with code (a workbook written by openpyxl, a deck
+    by python-pptx) are saved like the files publish_document builds, once the
+    document reader reads them back: a workbook a script wrote stayed in the
+    workspace while the answer said it was in the project (staging 360). The
+    reader names the formats it reads; a text file is not an office file.
+    """
     try:
         from packages.doc_render.readback import read
 
-        document = read(content, suffix)
+        document = read(content, PurePosixPath(path).suffix.lower())
     except Exception:  # noqa: BLE001 - an unreadable file is not saved
+        return None
+    if document.text is not None:
         return None
     text = "\n".join(block for block in document.blocks() if block).strip()
     return (text or PurePosixPath(path).name)[:TEXT_CHARACTER_LIMIT].encode("utf-8")
