@@ -13,7 +13,7 @@ import os
 import tempfile
 import time
 import unittest
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -74,7 +74,7 @@ class WorkOutlivesStream(unittest.IsolatedAsyncioTestCase):
                 "ATLAS_STABLE_PROJECT_WORK": "1",
             },
         ):
-            body: AsyncIterator[Any] = response(  # type: ignore[assignment]
+            body: AsyncGenerator[Any, None] = response(  # type: ignore[assignment]
                 request(work), Interaction(), time.monotonic(), provider
             ).body_iterator
             await body.__anext__()
