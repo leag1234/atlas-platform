@@ -402,6 +402,14 @@ class WorkToolSelection:
             raise ValueError("Work tool selection exceeds the gateway capacity")
         return names
 
+    def allows(self, name: str) -> bool:
+        """Whether a call may run: a declared tool, or any tool of the current
+        group. The declarations of an office group are cut to five to keep the
+        list short; a tool of that group left out of them (write_file, for a
+        workbook built by a script) was refused as not selected, and a switch
+        was refused while the file was pending (staging 365)."""
+        return name in self.names or name in self.groups.get(self.group, ())
+
     def declarations(self) -> list[dict[str, object]]:
         # The model asks for declarations at the next dispatch. Already-issued
         # calls in the current batch retain the group they were offered.
