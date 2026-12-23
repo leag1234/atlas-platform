@@ -376,3 +376,51 @@ async def product_pages(titles: dict[str, str], timeout: float = 8.0) -> set[str
         for n in numbers
         if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= len(urls)
     }
+
+
+async def matching_things(
+    request: str, names: dict[str, str], timeout: float = 8.0
+) -> set[str]:
+    """Which of these things are what the person asked to see.
+
+    A page can be a real product page and still unrelated to the request (a
+    television and a water bottle beside the teapots asked for, production
+    2026-12-23). One short call on the router models reads the request and the
+    names, and keeps the matching ones. A failed call keeps none.
+    """
+    import asyncio
+
+    from services.orchestrator import request_router
+
+    if not names:
+        return set()
+    listing = "\n".join(f"{n}. {name}" for n, name in enumerate(names.values(), 1))
+    payload = request_router.payload(request, [], seconds=timeout)
+    payload["messages"] = [
+        {
+            "role": "user",
+            "content": "What the person asked for:\n"
+            + request[-1500:]
+            + "\n\nThings found on the web:\n"
+            + listing
+            + "\n\nWhich of these things are what the person is looking for (the "
+            "same kind of thing, not an accessory, not something else)? Reply "
+            'with JSON only: {"matching": [their numbers]}',
+        }
+    ]
+    payload["max_tokens"] = 80
+    try:
+        async with asyncio.timeout(timeout):
+            reply = await request_router._gateway(payload, timeout)
+        value = json.loads(str(reply.get("text") or ""))
+    except Exception:  # noqa: BLE001 - no answer keeps none
+        return set()
+    numbers = value.get("matching") if isinstance(value, dict) else None
+    if not isinstance(numbers, list):
+        return set()
+    urls = list(names)
+    return {
+        urls[n - 1]
+        for n in numbers
+        if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= len(urls)
+    }
