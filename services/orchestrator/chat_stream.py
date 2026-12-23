@@ -104,6 +104,61 @@ def _after_last_stop(text: str) -> int:
     return stop.end() if stop else 0
 
 
+# Turns that carry on when their stream's client leaves. A project Work turn is
+# streamed straight to the project page: a navigation, a network change or a
+# closed screen cut the stream, the turn was cancelled with it, and 30 s later
+# the lease recovery reported "Work interrupted: execution lease expired"
+# (production 2026-12-23: five of five project tasks of an automated tester that
+# moved between projects). Only the person's Stop (the cancel route) stops it.
+_DETACHED: set[asyncio.Task[None]] = set()
+
+
+def outlives_stream(payload: ChatRequest, cancel_id: str | None) -> bool:
+    if cancelled_by_user(cancel_id):
+        return False
+    return payload.project_action == "work" or bool(payload.code_mode)
+
+
+def finish_turn(cancel_id: str | None, item: Interaction, started: float) -> None:
+    if cancel_id is not None:
+        unregister_cancellation(cancel_id)
+    item.latence_ms["total"] = (time.monotonic() - started) * 1000
+    write_interaction(
+        item,
+        Path(os.environ.get("ATLAS_INTERACTION_DIR", "BRAIN/interactions")),
+    )
+
+
+def follow_detached(
+    task: "asyncio.Task[None]",
+    queue: "asyncio.Queue[dict[str, object] | None]",
+    cancel_id: str | None,
+    item: Interaction,
+    started: float,
+) -> None:
+    """Let the turn finish without its client: its events are drained (the queue
+    is bounded) and its result is kept where the project shows it."""
+
+    async def drain() -> None:
+        while await queue.get() is not None:
+            pass
+
+    async def follow() -> None:
+        drainer = asyncio.create_task(drain())
+        try:
+            await asyncio.gather(task, return_exceptions=True)
+        finally:
+            drainer.cancel()
+            finish_turn(cancel_id, item, started)
+
+    logging.getLogger(__name__).warning(
+        json.dumps({"event": "turn_outlives_stream", "task_type": item.task_type})
+    )
+    follower = asyncio.create_task(follow())
+    _DETACHED.add(follower)
+    follower.add_done_callback(_DETACHED.discard)
+
+
 def response(
     payload: ChatRequest,
     item: Interaction,
@@ -1498,16 +1553,15 @@ def response(
                 yield "data: " + json.dumps(output) + "\n\n"
             yield "data: [DONE]\n\n"
         finally:
-            if not task.done():
-                task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-            if cancel_id is not None:
-                unregister_cancellation(cancel_id)
-            item.latence_ms["total"] = (time.monotonic() - started) * 1000
-            write_interaction(
-                item,
-                Path(os.environ.get("ATLAS_INTERACTION_DIR", "BRAIN/interactions")),
-            )
+            if not task.done() and outlives_stream(payload, cancel_id):
+                # Nothing is awaited here: in a stream its client left, every
+                # await is cancelled again, which also cut the turn's own cleanup.
+                follow_detached(task, queue, cancel_id, item, started)
+            else:
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                finish_turn(cancel_id, item, started)
 
     return StreamingResponse(
         generate(),
