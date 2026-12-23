@@ -240,7 +240,7 @@ async def show_things(
         if search is not None and verify is not None:
             try:
                 found = await search(item.name)
-            except (ValueError, aiohttp.ClientError, TimeoutError):
+            except Exception:  # noqa: BLE001 - a refused search (quota, cap) gives no picture
                 found = []
             host = urlsplit(item.page_url).hostname or ""
             same_site = [

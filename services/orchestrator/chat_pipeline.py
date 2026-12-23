@@ -372,6 +372,8 @@ class ChatTools(Runtime):
         # Cards of the real things shown this turn (show_things), added by code
         # under the answer.
         self.things_cards: list[str] = []
+        # The person wants to see real things: the cards show the pictures.
+        self.cards_show_pictures = False
         # Titles of the search results of this turn, by page address.
         self.search_titles: dict[str, str] = {}
         self.model: GatewayModel | None = None
@@ -443,6 +445,15 @@ class ChatTools(Runtime):
         }
 
     async def execute(self, call: Call, timeout: float) -> Message:
+        if call.name == "web_images" and self.cards_show_pictures:
+            return {
+                "trust": "trusted",
+                "data": {
+                    "note": "The pictures of the things you present are added under "
+                    "your answer by the code, with their names, prices and links. "
+                    "Do not add images; write your answer."
+                },
+            }
         return document_quotes.observe(
             number_provenance.observe(
                 await self._execute(call, timeout, trusted_render=False)
@@ -3067,15 +3078,10 @@ async def _process(
             "image link, do not repeat prices, and do not mention the cards."
         )
         # The cards show the pictures: a general picture search beside them piled
-        # unrelated images above the cards (staging 348, 2026-12-22).
-        model.tools = [
-            tool
-            for tool in model.tools
-            if not (
-                isinstance(function := tool.get("function"), dict)
-                and function.get("name") == "web_images"
-            )
-        ]
+        # unrelated images above the cards (staging 348). The tool stays declared
+        # and answers that the cards show them: removed, the model still called
+        # it and ended with no answer (staging 352, empty completions).
+        tools.cards_show_pictures = True
     from services.orchestrator import exact_tools
 
     # Dates, times, units and currencies are computed by code (T8). Offered on
@@ -3963,8 +3969,18 @@ async def _process(
                 place = {url: n for n, url in enumerate(order)}
                 stated.sort(key=lambda pair: place.get(pair[0], len(order)))
             if (wanted := chosen(stated)) is not None:
-                shown = await tools.thing_cards(wanted, 30.0)
-                await tools.record_things(shown)
+                # Cards add to the answer; nothing about them may cost the
+                # person the answer itself (staging 353: a search cap refusal
+                # in the picture fallback ended the turn on an error).
+                try:
+                    shown = await tools.thing_cards(wanted, 30.0)
+                    await tools.record_things(shown)
+                except Exception as exc:  # noqa: BLE001 - the answer stands
+                    logging.getLogger(__name__).warning(
+                        json.dumps(
+                            {"event": "thing_cards_failed", "error": type(exc).__name__}
+                        )
+                    )
         cards = "\n\n".join(tools.things_cards) if result.state == "done" else ""
         if cards:
             result.text = result.text.rstrip() + "\n\n" + cards
