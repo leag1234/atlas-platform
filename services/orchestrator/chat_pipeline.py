@@ -2779,7 +2779,14 @@ async def _process(
 
     visual_degraded: dict[str, object] | None = None
     visual_calls: tuple[Call, ...] | None = None
-    if not request.continuation and not request.has_attachments:
+    # The interface's own tasks quote the conversation: its words ("show me the
+    # photos") started an image search on the whole task prompt, and the
+    # search's error became the conversation's title (staging 352).
+    if (
+        not request.continuation
+        and not request.has_attachments
+        and not request.user_text.lstrip().startswith("### Task:")
+    ):
         visual_calls = strategy(request.user_text)
         if visual_calls and artifact_intent is None:
             visual_failure = await finish_visual(request, item, visual_calls)
