@@ -3450,6 +3450,12 @@ async def _process(
                 check.computation(counted)
     from services.orchestrator.chat_work import work_stopped_instruction
 
+    # The interface's own tasks (title, tags, follow-up suggestions) write a short
+    # JSON answer from the conversation: they never search or fetch. Offered the
+    # picture tools, a title task searched images and the title became the error
+    # of that search (staging 351, 2026-12-23).
+    if request.user_text.lstrip().startswith("### Task:"):
+        model.tools = []
     try:
         if attachment_sources and model.sink:
             await model.sink({"phase": "synthesizing_document"})
