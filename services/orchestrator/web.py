@@ -7,7 +7,6 @@ import ipaddress
 import os
 import socket
 from urllib.parse import urljoin, urlsplit
-from urllib.robotparser import RobotFileParser
 
 import aiohttp
 from aiohttp.abc import ResolveResult
@@ -142,30 +141,14 @@ class Web:
                     bytes(body),
                 )
 
-    async def _robots(self, url: str, timeout: float) -> None:
-        parsed = urlsplit(url)
-        target = f"{parsed.scheme}://{parsed.netloc}/robots.txt"
-        for _ in range(5):
-            status, location, body = await self._request(target, timeout)
-            if status in (301, 302, 303, 307, 308):
-                target = urljoin(target, location)
-                continue
-            if status == 404:
-                return
-            if status != 200:
-                raise ValueError("robots_unavailable")
-            parser = RobotFileParser()
-            parser.parse(body.decode("utf-8", errors="replace").splitlines())
-            if not parser.can_fetch(USER_AGENT, url):
-                raise ValueError("robots_denied")
-            return
-        raise LimitError("robots_redirect_limit", 5, 4, "redirects")
-
+    # Every page and picture fetched here is one a person's request needs, read
+    # once for that answer, like a browser would: user traffic, not crawling or
+    # indexing, so robots.txt (a rule for crawlers) is not read (owner
+    # 2026-12-23). The private-network and redirect boundary stays.
     async def fetch(self, url: str, timeout: float = PAGE_TIMEOUT) -> tuple[str, bytes]:
         async with asyncio.timeout(min(PAGE_TIMEOUT, timeout)):
             for _ in range(5):
                 validate_url(url)
-                await self._robots(url, timeout)
                 status, location, body = await self._request(url, timeout)
                 if status in (301, 302, 303, 307, 308):
                     url = urljoin(url, location)
@@ -178,11 +161,10 @@ class Web:
     async def fetch_image(
         self, url: str, timeout: float = PAGE_TIMEOUT
     ) -> tuple[str, bytes]:
-        """Same DNS/redirect/robots boundary as pages, with a 5 MB image cap."""
+        """Same DNS and redirect boundary as pages, with a 5 MB image cap."""
         async with asyncio.timeout(min(PAGE_TIMEOUT, timeout)):
             for _ in range(5):
                 validate_url(url)
-                await self._robots(url, timeout)
                 status, location, body = await self._request(
                     url, timeout, max_bytes=5 * 1024 * 1024, image=True
                 )

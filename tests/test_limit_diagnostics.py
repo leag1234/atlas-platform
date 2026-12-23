@@ -129,6 +129,6 @@ class LimitDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             web, "_request", AsyncMock(return_value=(302, "/again", b""))
         ):
             with self.assertRaises(LimitError) as caught:
-                await web._robots("https://example.com", 1)
+                await web.fetch("https://example.com", 1)
         self.assertEqual(caught.exception.measured, 5)
         self.assertEqual(caught.exception.limit, 4)

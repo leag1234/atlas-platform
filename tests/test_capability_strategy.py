@@ -254,7 +254,6 @@ class CapabilityTests(unittest.IsolatedAsyncioTestCase):
         from services.orchestrator.web import Web
 
         with (
-            patch.object(Web, "_robots", new=AsyncMock()),
             patch.object(
                 Web,
                 "_request",
