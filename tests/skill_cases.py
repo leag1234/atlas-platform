@@ -77,6 +77,20 @@ CASES: list[dict[str, Any]] = [
         facts=["A1", "B2", "duplicate", "32", "3"],
     ),
     dict(
+        id="workbook-linked-sheets",
+        skill="spreadsheet-building",
+        request="Build a real XLSX workbook for the fictional Arvel family: one sheet per quarter (Q1 to Q4) with income and expense rows and a total, and a Summary sheet whose rows read each quarter total by formula, plus a yearly total. Do not browse.",
+        headings=["summary", "q1", "q4"],
+        facts=["xlsx", "formula", "summary"],
+    ),
+    dict(
+        id="workbook-tracker-totals",
+        skill="spreadsheet-building",
+        request="Make an XLSX training tracker for a fictional runner, Ilsa Morn: one sheet per week for four weeks with distances per day and a weekly total, and an Overview sheet that pulls each weekly total with formulas and adds them up. Do not browse.",
+        headings=["overview", "week"],
+        facts=["xlsx", "formula", "total"],
+    ),
+    dict(
         id="icon-directions",
         skill="graphic-exploration",
         request="Propose icon directions for a fictional app called Nori Tide that tracks fictional coastal clean-ups. Draw four distinct SVG directions on a 512 grid, respect the Android safe circle and the iOS corner radius, keep them legible at 16 px, and show a comparison board at 120, 64, 48, 32, 24 and 16 px on light and dark rows with the palette hex values. Do not browse or imitate an existing brand.",

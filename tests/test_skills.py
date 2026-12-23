@@ -43,7 +43,7 @@ SOURCE = b"---\nname: workshop-report\ndescription: >\n  Summarize workshop\n  f
 
 class SkillFormatTests(unittest.TestCase):
     def test_builtins_and_wrapper_independent_digest(self) -> None:
-        self.assertEqual(len(builtins()), 6)
+        self.assertEqual(len(builtins()), 7)
         flat = from_zip(archive({"SKILL.md": SOURCE, "scripts/check.py": b"print(42)"}))
         wrapped = from_zip(
             archive({"workshop-report/" + p: v for p, v in flat.files.items()})
@@ -348,7 +348,7 @@ class SkillAPITests(isolation.ProjectIsolationTests):
             match=enabled.json()["revision"],
         )
         self.assertEqual(disabled.status_code, 200, disabled.text)
-        self.assertEqual(len(builtins()), 6)
+        self.assertEqual(len(builtins()), 7)
         self.assertNotIn(digest, builtins())
         self.assertEqual(
             self.fresh("GET", project + f"/{digest}/body", "viewer").status_code, 404
@@ -360,7 +360,7 @@ class SkillAPITests(isolation.ProjectIsolationTests):
     def test_builtin_opt_in_and_bad_upload(self) -> None:
         root = f"/api/atlas/orgs/{self.org}/skills"
         listed = self.fresh("GET", root).json()
-        self.assertEqual(len(listed["items"]), 6)
+        self.assertEqual(len(listed["items"]), 7)
         self.assertTrue(all(not item["enabled"] for item in listed["items"]))
         invalid = self.fresh("POST", root, raw=archive({"../SKILL.md": SOURCE}))
         self.assertEqual(invalid.status_code, 422, invalid.text)
@@ -438,7 +438,7 @@ class SkillEvaluationTests(unittest.TestCase):
     def test_two_cases_per_builtin_and_missing_content_fails(self) -> None:
         from skill_cases import CASES, checks
 
-        self.assertEqual(len(CASES), 12)
+        self.assertEqual(len(CASES), 14)
         for skill in builtins().values():
             cases = [case for case in CASES if case["skill"] == skill.name]
             self.assertEqual(len(cases), 2)
@@ -522,7 +522,7 @@ class SkillCatalogIsolationTests(unittest.TestCase):
         self.assertIn(skill.digest, catalog(scope))
         scope.org = {"data": {}}
         self.assertNotIn(skill.digest, catalog(scope))
-        self.assertEqual(len(builtins()), 6)
+        self.assertEqual(len(builtins()), 7)
 
 
 class SkillDiscoveryCapacityTests(unittest.IsolatedAsyncioTestCase):
