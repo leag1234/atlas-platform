@@ -296,7 +296,11 @@ async def execute(
         try:
             while not task.done():
                 await asyncio.wait({task}, timeout=0.1)
-                if await request.is_disconnected():
+                if await request.is_disconnected() and not (
+                    payload.project_action == "work" or payload.code_mode
+                ):
+                    # A Work turn goes on without its client (chat_stream.
+                    # outlives_stream); any other turn stops with it.
                     raise asyncio.CancelledError
             await task
         finally:
