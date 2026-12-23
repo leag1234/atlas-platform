@@ -52,6 +52,11 @@ GROUPS: dict[str, tuple[str, ...]] = {
         "read_document",
         "convert_document",
         "run_command",
+        # A file built by a script (openpyxl, python-pptx) needs the script:
+        # without write_file here, and no group change allowed while the file
+        # is pending, a turn that took the script route called write_file
+        # until the loop stopped it (staging 364, a workbook of linked sheets).
+        "write_file",
         "publish_document",
     ),
     "presentations": (
@@ -59,6 +64,11 @@ GROUPS: dict[str, tuple[str, ...]] = {
         "read_document",
         "convert_document",
         "run_command",
+        # A file built by a script (openpyxl, python-pptx) needs the script:
+        # without write_file here, and no group change allowed while the file
+        # is pending, a turn that took the script route called write_file
+        # until the loop stopped it (staging 364, a workbook of linked sheets).
+        "write_file",
         "publish_document",
     ),
     "code": (
