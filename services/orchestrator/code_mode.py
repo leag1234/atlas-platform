@@ -1009,6 +1009,43 @@ async def cleanup_work(
     await execution.turn("release", terminal_state="cancelled", cleanup_confirmed=True)
 
 
+# A task that finds every task slot of its organization taken waits for one
+# instead of failing (staging 357: the fifth of five tasks started in a row read
+# "concurrent_jobs: measured 5 jobs; limit 4 jobs"). File indexing holds slots
+# too, briefly; a slot is asked for again this often, for at most this long.
+SLOT_POLL_SECONDS = 5.0
+SLOT_WAIT_SECONDS = 600.0
+
+
+def waits_for_slot(exc: Exception) -> bool:
+    """A refusal that a finishing task clears: the concurrent task quota."""
+    from services.retrieval.project_identity import ProjectError
+
+    if not isinstance(exc, ProjectError) or exc.status != 429:
+        return False
+    measurements = exc.body.get("measurements")
+    return exc.body.get("error") == "quota_exceeded" and any(
+        isinstance(m, dict) and m.get("unit") == "jobs"
+        for m in (measurements if isinstance(measurements, list) else [])
+    )
+
+
+async def acquire_when_free(broker: Any, data: dict[str, Any]) -> Any:
+    waited = 0.0
+    while True:
+        try:
+            return await broker.call("acquire", data)
+        except Exception as exc:
+            if not waits_for_slot(exc) or waited >= SLOT_WAIT_SECONDS:
+                raise
+            if not waited:
+                logging.getLogger(__name__).warning(
+                    json.dumps({"event": "work_waits_for_slot"})
+                )
+            await asyncio.sleep(SLOT_POLL_SECONDS)
+            waited += SLOT_POLL_SECONDS
+
+
 async def process_work(
     request: ChatRequest,
     item: Interaction,
@@ -1057,8 +1094,8 @@ async def process_work(
         raise
     limits = settings()
     run_id = str(UUID(turn_request_id or item.request_id.removeprefix("chatcmpl-")))
-    acquired = await broker.call(
-        "acquire",
+    acquired = await acquire_when_free(
+        broker,
         dict(
             session_id=session_id,
             request_id=run_id,
