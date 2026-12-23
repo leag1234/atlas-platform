@@ -131,7 +131,7 @@ class InvisibleReviewTests(unittest.TestCase):
                 {"https://shop.example/lamp": "The lamp costs 19 dollars."},
                 "en",
             ),
-            "- [Shop](https://shop.example/lamp) — ",
+            "- [Shop](https://shop.example/lamp) — $20",
         )
         self.assertEqual(
             without_unretrieved(
@@ -139,6 +139,10 @@ class InvisibleReviewTests(unittest.TestCase):
             ),
             "",
         )
+
+    def test_an_unmatched_price_leaves_the_sentence_whole(self) -> None:
+        text = "Expect 45–60 € for a quiet model, or under 50 € in France."
+        self.assertEqual(verified_prices(text, {}, "fr"), text)
 
     def test_invisible_review_still_removes_unsupported_content(self) -> None:
         self.assertEqual(
@@ -160,7 +164,7 @@ class InvisibleReviewTests(unittest.TestCase):
                 {"https://shop.example/lamp": "The lamp costs 19 dollars."},
                 "en",
             ),
-            "- [Shop](https://shop.example/lamp) — ",
+            "- [Shop](https://shop.example/lamp) — $20",
         )
         self.assertNotIn(
             "price not verified",
