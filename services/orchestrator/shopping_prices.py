@@ -104,9 +104,9 @@ def verified_prices(
         lines.append(MONEYS.sub(replace, line))
     if invisible_review():
         # The answer is left as written (owner 2026-12-23): removing the amounts
-        # the check could not match cut sentences in the middle ("45– ", "à
-        # moins de en France") and dropped exact prices whose page was cited on
-        # another line. Only the count is recorded.
+        # the check could not match cut sentences in the middle (a range left as
+        # "45- ", "under in France") and dropped exact prices whose page was
+        # cited on another line. Only the count is recorded.
         record_invisible("shopping_prices", counts["missing"], "unchanged")
         return text
     return "\n".join(lines)
