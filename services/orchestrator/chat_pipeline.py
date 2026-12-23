@@ -3064,6 +3064,7 @@ async def _process(
     # The person asked to see the real things (owner 2026-12-22): the code adds
     # cards under the answer (picture, name, price, page), the model writes text.
     see_instruction = ""
+    cards_show_pictures = False
     wants_to_see = (
         routed is not None
         and routed.wants_to_see
@@ -3081,7 +3082,7 @@ async def _process(
         # unrelated images above the cards (staging 348). The tool stays declared
         # and answers that the cards show them: removed, the model still called
         # it and ended with no answer (staging 352, empty completions).
-        tools.cards_show_pictures = True
+        cards_show_pictures = True
     from services.orchestrator import exact_tools
 
     # Dates, times, units and currencies are computed by code (T8). Offered on
@@ -3264,6 +3265,7 @@ async def _process(
         and images_enabled()
         and not explaining_image,
     )
+    tools.cards_show_pictures = cards_show_pictures
     tools.daily_ledger = getattr(request, "daily_ledger", None)
     tools.recall_messages = getattr(request, "chat_recall_messages", None)
     tools.daily_user = getattr(request, "daily_user", "unknown")
