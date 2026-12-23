@@ -47,6 +47,11 @@ SKIP_PARTS = {
     ".ruff_cache",
 }
 SKIP_SUFFIXES = {".pyc", ".pyo"}
+# Office files a turn built with code (a workbook written by openpyxl, a deck by
+# python-pptx) are saved like the files publish_document builds, once the
+# document reader reads them back: a workbook a script wrote stayed in the
+# workspace while the answer said it was in the project (staging 360).
+OFFICE_SUFFIXES = {".xlsx", ".docx", ".pptx", ".pdf"}
 
 
 def enabled() -> bool:
@@ -144,6 +149,21 @@ def valid_image(path: str, content: bytes) -> bool:
         return False
 
 
+def office_preview(path: str, content: bytes) -> bytes | None:
+    """The text preview of an office file the document reader can read, else None."""
+    suffix = PurePosixPath(path).suffix.lower()
+    if suffix not in OFFICE_SUFFIXES:
+        return None
+    try:
+        from packages.doc_render.readback import read
+
+        document = read(content, suffix)
+    except Exception:  # noqa: BLE001 - an unreadable file is not saved
+        return None
+    text = "\n".join(block for block in document.blocks() if block).strip()
+    return (text or PurePosixPath(path).name)[:TEXT_CHARACTER_LIMIT].encode("utf-8")
+
+
 def skip_reason(path: str, content: bytes) -> str | None:
     """Why a new file is not saved, or None when it is publishable."""
     parts = PurePosixPath(path).parts
@@ -153,6 +173,8 @@ def skip_reason(path: str, content: bytes) -> str | None:
         return "cache"
     if not allowed_type(path):
         if valid_image(path, content):
+            return None
+        if office_preview(path, content) is not None:
             return None
         return "type"
     try:
@@ -522,7 +544,7 @@ async def _export_and_save_new_files(
             continue
         document = VerifiedDocument(
             content=content,
-            preview=content,
+            preview=office_preview(relative, content) or content,
             sha256=hashlib.sha256(content).hexdigest(),
         )
         # Each publication moves the folder revision: read it fresh every time.
