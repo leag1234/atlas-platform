@@ -149,20 +149,25 @@ def office_preview(path: str, content: bytes) -> bytes | None:
 
     Office files a turn built with code (a workbook written by openpyxl, a deck
     by python-pptx) are saved like the files publish_document builds, once the
-    document reader reads them back: a workbook a script wrote stayed in the
-    workspace while the answer said it was in the project (staging 360). The
-    reader names the formats it reads; a text file is not an office file.
+    store reads them back: a workbook a script wrote stayed in the workspace
+    while the answer said it was in the project (staging 360). The store names
+    the formats it accepts.
     """
+    suffix = PurePosixPath(path).suffix.lower()
+    if suffix in IMAGE_MIMES:
+        # Pictures keep their own bytes as preview (valid_image).
+        return None
     try:
-        from packages.doc_render.readback import read
+        # The store's own reading of the file: the preview it compares, and
+        # the check it runs before it accepts the publication (staging 361: a
+        # preview read another way was refused as invalid_request).
+        from services.retrieval.project_files import reopen_artifact
 
-        document = read(content, PurePosixPath(path).suffix.lower())
+        preview = reopen_artifact(content, suffix)
     except Exception:  # noqa: BLE001 - an unreadable file is not saved
         return None
-    if document.text is not None:
-        return None
-    text = "\n".join(block for block in document.blocks() if block).strip()
-    return (text or PurePosixPath(path).name)[:TEXT_CHARACTER_LIMIT].encode("utf-8")
+    # A text file is its own preview: it is not an office file.
+    return None if preview == content else preview
 
 
 def skip_reason(path: str, content: bytes) -> str | None:
