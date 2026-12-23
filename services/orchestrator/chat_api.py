@@ -132,6 +132,14 @@ async def nearby_location(request: Request) -> Response:
     return JSONResponse({"location_ref": token}, headers={"Cache-Control": "no-store"})
 
 
+@app.get("/api/atlas/version")
+async def running_version() -> Response:
+    """The product version and the build this instance runs (account menu)."""
+    from services.orchestrator.running_version import running
+
+    return JSONResponse(running(), headers={"Cache-Control": "no-cache"})
+
+
 @app.delete("/api/atlas/nearby-location/{token}")
 async def remove_nearby_location(token: UUID, request: Request) -> Response:
     from services.orchestrator.location import location_tickets
