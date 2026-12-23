@@ -331,7 +331,6 @@ WORK_CLOSING_SECONDS = 30.0
 STEP_LIMITS = {
     "tool_calls",
     "model_calls",
-    "loop_detected",
     "protocol_completion_limit",
     "search_limit",
     "fetch_limit",
@@ -389,8 +388,10 @@ def work_failure_category(reason: str, *, tool_failure: bool) -> str | None:
         return "step_limit"
     from services.orchestrator.tool_failures import STOP_REASON
 
-    if reason == STOP_REASON:
-        # The loop stopped a tool that kept failing the same way.
+    if reason in {STOP_REASON, "loop_detected"}:
+        # The loop stopped a tool that kept failing the same way, or the same
+        # call repeated: never a step limit (staging 357, a spreadsheet whose
+        # publication was refused each time read "the step limit was reached").
         return "repeated_failure"
     if reason in {"cost", "tokens"}:
         return "budget"
