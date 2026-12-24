@@ -254,6 +254,9 @@ class GatewayModel:
         self.has_attachments = False
         self.provider_retries = 0
         self.produces_files = False
+        # What the person asked for (a file or not), kept apart from
+        # produces_files, which is the output room the gateway grants a call.
+        self.file_requested = False
         self.reasoning = ""
         self.trace_tokens = 0
         self.answer_tokens = 0

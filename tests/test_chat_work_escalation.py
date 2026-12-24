@@ -661,7 +661,7 @@ class EscalateBrokerTests(unittest.IsolatedAsyncioTestCase):
         seen: list[bool] = []
 
         async def turn(*args: object, **kwargs: object) -> object:
-            seen.append(bool(cast(Any, args[1]).produces_files))
+            seen.append(bool(cast(Any, args[1]).file_requested))
             return MagicMock(state="done", text="done", trace=[])
 
         with (
