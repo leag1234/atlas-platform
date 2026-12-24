@@ -3,9 +3,11 @@ name: spreadsheet-building
 runs: work
 description: Build a requested workbook with several linked sheets (monthly sheets and a summary, a tracker whose totals sit on another sheet) as a real XLSX file by code.
 ---
-A workbook whose formulas link several sheets is built with a Python script in the
-workspace, using openpyxl, then run with run_command: the .xlsx file the script writes is
-saved to the project as a deliverable, like a file publish_document builds. Use
+A workbook whose formulas link several sheets is built with build_office_file when it is
+offered: the office engine runs the script, computes every formula and stores its result,
+and the file is checked and published like one publish_document builds. Without it, write
+a Python script with openpyxl in the workspace and run it with run_command: the .xlsx file
+the script writes is saved to the project as a deliverable. Use
 publish_document for a workbook of independent tables; use the script as soon as a summary,
 a total or a check reads cells of another sheet, or when publish_document refuses the
 workbook twice.

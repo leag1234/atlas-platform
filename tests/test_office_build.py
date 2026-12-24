@@ -27,6 +27,8 @@ class Script(unittest.TestCase):
         )
         self.assertTrue(script.startswith('builder.OpenFile("empty/new.xlsx");'))
         self.assertLess(script.index("SetName"), script.index("catch (error)"))
+        # The body runs through eval, so a syntax error is caught too.
+        self.assertIn("eval(", script)
         self.assertIn('builder.SaveFile("xlsx", "result.xlsx");', script)
 
     def test_a_caught_error_is_read_back_from_the_package(self) -> None:

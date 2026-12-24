@@ -404,6 +404,25 @@ SCRIPT_ROUTE = (
     " the file to check those formulas, and the .xlsx the script writes is saved"
     " to the project."
 )
+# Where the office engine runs, the route it offers comes first: it computes
+# the formulas and stores their results (office_build.py); the tool that builds
+# a file from a script was offered but never chosen while the refusal named
+# openpyxl only (staging 369).
+ENGINE_ROUTE = (
+    " A workbook whose formulas read other sheets is best built with"
+    " build_office_file: write the sheets with Api.GetActiveSheet() and"
+    " Api.AddSheet(name) then Api.GetSheet(name), keep each total's row in a"
+    " variable, write each formula that reads another sheet from it"
+    " (=January!B6), and the office engine computes and stores every result."
+)
+
+
+def script_route() -> str:
+    from services.orchestrator import office_build
+
+    return ENGINE_ROUTE if office_build.enabled() else SCRIPT_ROUTE
+
+
 COLUMNS_HELP = (
     " (the number is the most columns a table may have in this format; a wider"
     " table fits an .xlsx file, up to 60 columns, or is split in two)"
@@ -422,13 +441,13 @@ def render_failure_reason(diagnostic: str) -> str:
         return ""
     reason = match[1]
     if reason.startswith("formula_requires_numeric_cells:"):
-        reason += NUMERIC_HELP + SCRIPT_ROUTE
+        reason += NUMERIC_HELP + script_route()
     elif reason.startswith("formula_reference_outside_table:"):
-        reason += OUTSIDE_HELP + SCRIPT_ROUTE
+        reason += OUTSIDE_HELP + script_route()
     elif reason.startswith("formula_table_not_first:"):
-        reason += NOT_FIRST_HELP + SCRIPT_ROUTE
+        reason += NOT_FIRST_HELP + script_route()
     elif "formula" in reason or reason == "unsupported_sumif_criteria":
-        reason += FORMULA_HELP + SCRIPT_ROUTE
+        reason += FORMULA_HELP + script_route()
     elif reason.startswith("table_columns_limit:"):
         reason += COLUMNS_HELP
     return reason

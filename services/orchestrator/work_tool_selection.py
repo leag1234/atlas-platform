@@ -244,6 +244,9 @@ class WorkToolSelection:
                 tools = self.groups[name]
                 at = tools.index("publish_document") + 1
                 self.groups[name] = (*tools[:at], "build_office_file", *tools[at:])
+            # From the code group too: a turn that went there to write a script
+            # called it and was refused as not selected (staging 369).
+            self.groups["code"] = (*self.groups["code"], "build_office_file")
         self.remote_enabled = group == "remote"
         # Web tools join only when the Work turn has web access (never in strict privacy).
         self.research_enabled = group == "research"
