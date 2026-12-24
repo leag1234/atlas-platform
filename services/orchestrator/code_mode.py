@@ -376,6 +376,12 @@ def open_failures(failures: dict[str, str], deliverables: list[Any]) -> dict[str
         and failures.get("switch_tool_group") == "deliverable_group_required"
     ):
         settled.add("switch_tool_group")
+    if deliverables:
+        # A file delivered settles the refused publications before it, by
+        # either publishing tool: a workbook refused by publish_document, then
+        # built and published by build_office_file, ended the turn as failed
+        # with the file in the project (staging 371, three turns of three).
+        settled.update(("publish_document", "build_office_file"))
     return {tool: error for tool, error in failures.items() if tool not in settled}
 
 
