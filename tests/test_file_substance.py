@@ -18,6 +18,7 @@ from packages.doc_render.formulas import cache_formulas
 from packages.doc_render.references import (
     BESIDE,
     EMPTY,
+    LABEL,
     MISALIGNED,
     SHORT,
     STOPS,
@@ -84,8 +85,15 @@ class ParallelReferenceTests(unittest.TestCase):
                     [f"P{month:02}", f"='P{month:02}'!B3"] for month in range(1, 13)
                 ]
                 found = findings(built(sheets))
-                self.assertEqual([f.code for f in found], [MISALIGNED])
-                finding = found[0]
+                self.assertEqual(sorted(f.code for f in found), [MISALIGNED, LABEL])
+                # The summary's column names the line read: the same cell is
+                # found by its label too, with the line of that name.
+                named = next(f for f in found if f.code == LABEL)
+                self.assertEqual(
+                    (named.cell, named.target_sheet, named.suggestion),
+                    ("B8", "P07", "B4"),
+                )
+                finding = next(f for f in found if f.code == MISALIGNED)
                 self.assertEqual(finding.target_sheet, "P07")
                 self.assertEqual((finding.sheet, finding.cell), ("Summary", "B8"))
                 self.assertEqual(finding.found, "Sonderposten")
@@ -349,6 +357,122 @@ class ReaderTests(unittest.TestCase):
         with patch.dict(os.environ, {"ATLAS_FILE_SUBSTANCE": "off"}):
             text = work_closing.closing_instruction([receipt], outputs=[])
         self.assertNotIn(work_closing.FORMULA_INSTRUCTION, text)
+
+
+def months(
+    lines: list[str],
+    extra: str,
+    header: tuple[str, str, str],
+    names: tuple[str, str, str],
+) -> dict[str, Rows]:
+    """Twelve monthly sheets of the renderer's layout (category, item, amount;
+    totals in the amount column), the first with one more income line, and a
+    summary reading each month's totals at that month's own rows."""
+    sheets: dict[str, Rows] = {}
+    summary: list[list[Any]] = [["Month", *names]]
+    for month in range(1, 13):
+        incomes = [lines[0], extra, lines[1]] if month == 1 else lines[:2]
+        rows: list[list[Any]] = [list(header)]
+        rows += [["In", label, 1000 + 7 * month + i] for i, label in enumerate(incomes)]
+        income = len(rows) + 1
+        rows.append(["In", names[0], f"=SUM(C2:C{income - 1})"])
+        rows += [["Out", label, 50 + month + i] for i, label in enumerate(lines[2:])]
+        cost = len(rows) + 1
+        rows.append(["Out", names[1], f"=SUM(C{income + 1}:C{cost - 1})"])
+        rows.append([None, names[2], f"=C{income}-C{cost}"])
+        sheets[str(month)] = rows
+        summary.append(
+            [
+                f"M{month}",
+                f"={month}!C{income}",
+                f"={month}!C{cost}",
+                f"={month}!C{cost + 1}",
+            ]
+        )
+    sheets["13"] = summary
+    return sheets
+
+
+MONTH_CASES = (
+    (
+        ["Paie Léa", "Paie Tom", "Loyer", "Cantine", "Essence"],
+        "Prime",
+        ("Cat", "Poste", "Montant"),
+        ("Total recettes", "Total dépenses", "Solde"),
+    ),
+    (
+        ["Lohn", "Rente", "Miete", "Strom", "Bahn", "Kino"],
+        "Bonus",
+        ("Art", "Posten", "Betrag"),
+        ("Summe Ein", "Summe Aus", "Saldo"),
+    ),
+)
+
+
+def shifted(
+    lines: list[str], names: tuple[str, str, str], extra_month: int
+) -> dict[str, Rows]:
+    """The renderer's layout one column off: values in B, totals in C summing
+    the section label and leaving out the last line, the balance and the
+    summary reading the lines beside the totals."""
+    sheets: dict[str, Rows] = {}
+    summary: list[list[Any]] = [["Month", *names]]
+    for month in range(1, 6):
+        incomes = lines[:2] + (["Extra"] if month == extra_month else [])
+        rows: list[list[Any]] = [["", "A", "B"], [names[0] + " +", None, None]]
+        rows += [[label, 900 + month * 3 + i, None] for i, label in enumerate(incomes)]
+        income = len(rows) + 1
+        rows.append([names[0], None, f"=SUM(B2:B{income - 2})"])
+        rows.append([names[1] + " -", None, None])
+        start = len(rows) + 1
+        rows += [[label, 40 + month + i, None] for i, label in enumerate(lines[2:])]
+        cost = len(rows) + 1
+        rows.append([names[1], None, f"=SUM(B{start - 1}:B{cost - 2})"])
+        rows.append([names[2], None, f"=B{income - 1}-B{cost - 1}"])
+        sheets[str(month)] = rows
+        summary.append(
+            [
+                f"M{month}",
+                f"={month}!B{income - 1}",
+                f"={month}!B{cost - 1}",
+                f"={month}!C{cost + 1}",
+            ]
+        )
+    sheets["Summary"] = summary
+    return sheets
+
+
+class SummaryShapeTests(unittest.TestCase):
+    def test_months_of_different_lengths_read_at_their_own_rows_pass(self) -> None:
+        for lines, extra, header, names in MONTH_CASES:
+            with self.subTest(names=names[0]):
+                self.assertEqual(codes(built(months(lines, extra, header, names))), [])
+
+    def test_totals_in_the_next_column_one_row_off_are_found(self) -> None:
+        for lines, extra, header, names in MONTH_CASES:
+            with self.subTest(names=names[0]):
+                found = findings(built(shifted(lines, names, extra_month=4)))
+                kinds = {f.code for f in found}
+                self.assertLessEqual({STOPS, BESIDE, LABEL}, kinds)
+                stop = next(f for f in found if f.code == STOPS and f.sheet == "1")
+                self.assertEqual((stop.cell, stop.found), ("C5", "B4"))
+                # The summary's column names a line of the month it reads.
+                named = next(f for f in found if f.code == LABEL and f.cell == "B2")
+                self.assertEqual(named.target, "B4")
+                self.assertEqual(named.expected, names[0])
+                self.assertEqual(named.suggestion, "C5")
+
+    def test_a_refusal_names_each_kind_first(self) -> None:
+        lines, _, _, names = MONTH_CASES[0]
+        tools = Mock()
+        tools.turn_deadline = None
+        with self.assertRaises(ValueError) as caught:
+            substance_check(tools, built(shifted(lines, names, extra_month=2)), 1.0)
+        first = [
+            line.split(":", 1)[0] for line in str(caught.exception).splitlines()[:3]
+        ]
+        self.assertEqual(sorted(first), sorted([STOPS, BESIDE, LABEL]))
+        self.assertIn("more of the same kinds", str(caught.exception))
 
 
 class PublicationTests(unittest.TestCase):
