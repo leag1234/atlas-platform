@@ -1303,6 +1303,7 @@ async def process(request: ChatRequest, item: Interaction) -> None:
     answer_language = request.prose_lang
     today = relative_dates.local_today(request.ui_timezone)
     asked_days = relative_dates.asked_weekdays(request.user_text, answer_language)
+    asked_year = relative_dates.named_year(request.person_texts)
     # A stray character of another script glued to a word (stray_script): it
     # leaves the stream and the stored answer. Innermost gate: it reads the
     # text after the quotation and date checks, in the stored order.
@@ -1356,7 +1357,7 @@ async def process(request: ChatRequest, item: Interaction) -> None:
     if (current_sink := sink_context.get()) is not None:
         date_gate = relative_dates.Gate(
             current_sink,
-            relative_dates.Rewriter(answer_language, today, asked_days),
+            relative_dates.Rewriter(answer_language, today, asked_days, asked_year),
         )
         dating = sink_context.set(date_gate)
     # Quotations attributed to the turn's documents are checked word for word
@@ -1715,7 +1716,7 @@ async def process(request: ChatRequest, item: Interaction) -> None:
         )
     # A relative date or weekday that disagrees with the calendar (relative_dates).
     item.reponse = relative_dates.repair(
-        item.reponse, answer_language, today, asked=asked_days
+        item.reponse, answer_language, today, asked=asked_days, year=asked_year
     )
     item.reponse, script_counts = stray_script.clean(
         item.reponse, answer_language, own_scripts

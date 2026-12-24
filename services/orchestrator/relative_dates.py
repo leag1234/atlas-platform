@@ -663,8 +663,29 @@ def asked_weekdays(question: str, language: str) -> frozenset[int]:
     return frozenset(found)
 
 
+def named_year(texts: list[str]) -> int | None:
+    """The one year the person's messages name, else None.
+
+    A weekday written beside a date without its year was checked only within
+    60 days of today: a trip asked for "12 to 14 March 2027" on 23 December got
+    "Thursday 12 March" (a Friday in 2027) unchecked (production 355). When the
+    person named exactly one year, that year is the one such dates mean.
+    """
+    years = {
+        int(found)
+        for text in texts
+        for found in re.findall(r"(?<!\d)(?:19|20|21)\d\d(?!\d)", text[:4000])
+    }
+    return years.pop() if len(years) == 1 else None
+
+
 def _repair_weekdays(
-    text: str, before: str, names: _Names, today: date, asked: frozenset[int]
+    text: str,
+    before: str,
+    names: _Names,
+    today: date,
+    asked: frozenset[int],
+    year: int | None = None,
 ) -> str:
     folded = fold(before + text)
     edit = _Edit(before + text, names)
@@ -675,7 +696,12 @@ def _repair_weekdays(
         if stated is None:
             continue
         prefix, value = stated
-        if (
+        if not match.group(prefix + "year") and year is not None:
+            try:
+                value = date(year, value.month, value.day)
+            except ValueError:
+                continue
+        elif (
             not match.group(prefix + "year")
             and abs((value - today).days) > UNDATED_RANGE_DAYS
         ):
@@ -701,6 +727,7 @@ def repair(
     today: date,
     before: str = "",
     asked: frozenset[int] = frozenset(),
+    year: int | None = None,
 ) -> str:
     """The answer with its relative dates and weekdays made consistent with today.
 
@@ -711,7 +738,7 @@ def repair(
         return text
     names = _names(language)
     text = _repair_relative(text, before, names, today)
-    return _repair_weekdays(text, before, names, today, asked)
+    return _repair_weekdays(text, before, names, today, asked, year)
 
 
 # The longest phrase the checks read is well under this: text that ends more
@@ -725,11 +752,16 @@ class Rewriter:
     become a date phrase."""
 
     def __init__(
-        self, language: str, today: date, asked: frozenset[int] = frozenset()
+        self,
+        language: str,
+        today: date,
+        asked: frozenset[int] = frozenset(),
+        year: int | None = None,
     ) -> None:
         self.language = language
         self.today = today
         self.asked = asked
+        self.year = year
         self.held = ""
         self.sent = ""
 
@@ -762,7 +794,14 @@ class Rewriter:
         return cut
 
     def _emit(self, text: str) -> str:
-        out = repair(text, self.language, self.today, self.sent[-_CONTEXT:], self.asked)
+        out = repair(
+            text,
+            self.language,
+            self.today,
+            self.sent[-_CONTEXT:],
+            self.asked,
+            self.year,
+        )
         self.sent = (self.sent + out)[-_CONTEXT:]
         return out
 
