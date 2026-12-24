@@ -281,8 +281,13 @@ class ProjectDocumentToolsTests(unittest.TestCase):
                 result.add(str(function["name"]))
             return result
 
-        self.assertTrue(set(project_document_tools.SCHEMAS) <= names(True))
+        # build_office_file is offered only where the office engine runs.
+        offered = set(project_document_tools.SCHEMAS) - {"build_office_file"}
+        self.assertTrue(offered <= names(True))
+        self.assertNotIn("build_office_file", names(True))
         self.assertFalse(set(project_document_tools.SCHEMAS) & names(False))
+        with patch.dict("os.environ", {"ATLAS_DOCENGINE_URL": "http://127.0.0.1:9"}):
+            self.assertIn("build_office_file", names(True))
         raw = docx_bytes()
         import hashlib
 

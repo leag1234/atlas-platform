@@ -339,7 +339,7 @@ class DeliverableGroupGuardTests(unittest.TestCase):
         selection.enable_research()
         selection.switch(json.dumps({"group": "research"}))
         selection.declarations()
-        for target in ("files", "code", "research"):
+        for target in ("files", "research"):
             with self.subTest(target=target):
                 with self.assertRaises(ToolSelectionError) as refused:
                     selection.switch(json.dumps({"group": target}))
@@ -362,6 +362,21 @@ class DeliverableGroupGuardTests(unittest.TestCase):
         done.switch(json.dumps({"group": "research"}))
         done.declarations()
         self.assertEqual(done.switch(json.dumps({"group": "files"}))["group"], "files")
+
+    def test_a_group_that_writes_and_runs_scripts_serves_a_pending_file(self) -> None:
+        from services.orchestrator.work_tool_selection import ToolSelectionError
+
+        # A script that builds the file is saved to the project (work_save):
+        # the code group may serve a pending workbook (production 368).
+        selection = WorkToolSelection("spreadsheets")
+        selection.deliverable_pending = lambda: True
+        self.assertEqual(
+            selection.switch(json.dumps({"group": "code"}))["group"], "code"
+        )
+        files = WorkToolSelection("spreadsheets")
+        files.deliverable_pending = lambda: True
+        with self.assertRaises(ToolSelectionError):
+            files.switch(json.dumps({"group": "files"}))
 
     def test_research_as_the_first_group_keeps_its_free_switch(self) -> None:
         selection = WorkToolSelection("research")
