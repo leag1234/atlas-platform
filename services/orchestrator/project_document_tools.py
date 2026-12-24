@@ -105,6 +105,11 @@ class TextPublish(Arguments):
     strategy: Literal["created", "regenerated", "edited_in_place"] = "created"
 
 
+class BuildOffice(Arguments):
+    path: str = Field(min_length=1, max_length=1024)
+    script: str = Field(min_length=1, max_length=120_000)
+
+
 class ModelPublish(DocumentInput):
     path: str = Field(min_length=1, max_length=1024)
     sources: list[Input] = Field(max_length=100)
@@ -117,6 +122,7 @@ SCHEMAS: dict[str, type[Arguments]] = {
     "compare_documents": Compare,
     "organize_files": Organize,
     "publish_document": Publish,
+    "build_office_file": BuildOffice,
 }
 DESCRIPTIONS = {
     "read_document": "Read selected immutable PDF pages, DOCX body paragraphs/tables or XLSX stored cells with precise locators, bounded coverage and continuation. Formulas are never executed.",
@@ -127,7 +133,35 @@ DESCRIPTIONS = {
 }
 
 
+DESCRIPTIONS["build_office_file"] = (
+    "Build a DOCX, XLSX or PPTX file with the office engine and publish it like "
+    "publish_document (same checks, links and preview). Give the path and the body "
+    "of an ONLYOFFICE Document Builder script (JavaScript): the blank file is "
+    "opened before it and saved after it, so never open, save or close a file "
+    "yourself. The engine computes every formula and stores its result, so a "
+    "workbook shows its totals as soon as it is opened; use it for a workbook "
+    "whose sheets are linked by formulas (monthly sheets and a summary), or "
+    "whenever publish_document refuses the layout. XLSX: "
+    'Api.GetActiveSheet().SetName("January") for the first sheet, '
+    'Api.AddSheet("February") then Api.GetSheet("February") for each other '
+    'one (AddSheet returns nothing), sheet.GetRange("B2").SetValue(1250) for '
+    'a number, SetValue("=SUM(B2:B5)") or SetValue("=January!B6") for a '
+    'formula, GetRange("A1:D1").SetBold(true), '
+    'GetRange("B2:B13").SetNumberFormat("#,##0.00"). Keep each total\'s row '
+    "in a variable and build the formulas that read it from that variable. DOCX: "
+    'var p = Api.CreateParagraph(); p.AddText("..."); '
+    "Api.GetDocument().Push(p); p.SetStyle(Api.GetDocument().GetStyle("
+    '"Heading 1")) for a heading; Api.CreateTable(columns, rows) for a table. '
+    "PPTX: Api.GetPresentation().GetSlideByIndex(0) is the first slide, "
+    "Api.CreateSlide() and Api.GetPresentation().AddSlide(slide) add one, text "
+    "goes in shapes from Api.CreateShape(...). An error in the script is returned "
+    "with its message: correct the script and call again."
+)
+
+
 def declarations() -> list[dict[str, object]]:
+    from services.orchestrator import office_build
+
     return [
         dict(
             type="function",
@@ -140,6 +174,8 @@ def declarations() -> list[dict[str, object]]:
             ),
         )
         for name, schema in SCHEMAS.items()
+        # Offered only where the office engine runs (office_build.py).
+        if name != "build_office_file" or office_build.enabled()
     ]
 
 
@@ -391,6 +427,8 @@ async def execute(
     with explained(SCHEMAS[name]):
         args = SCHEMAS[name].model_validate(value).model_dump(exclude_none=True)
     await tools.execution.check()
+    if name == "build_office_file":
+        return await build_and_publish(tools, args, timeout)
     if name == "publish_document":
         return await publish(
             tools,
@@ -427,6 +465,33 @@ async def execute(
     result = await tools.workspace.invoke(name, payload, timeout)
     await tools.execution.check()
     return dict(result)
+
+
+async def build_and_publish(
+    tools: Any, args: dict[str, Any], timeout: float
+) -> dict[str, Any]:
+    """The office engine builds the file from the script; publish() checks and
+    publishes it as a file built in the workspace is (office_build.py)."""
+    from services.orchestrator import office_build
+
+    suffix = PurePosixPath(args["path"]).suffix.lower()
+    if suffix not in {".docx", ".xlsx", ".pptx"} or suffix not in PUBLISHED_SUFFIXES:
+        raise ValueError("build_office_file writes .docx, .xlsx or .pptx files")
+    began = time.monotonic()
+    raw = await office_build.build(args["script"], suffix, timeout)
+    error = office_build.script_error(raw)
+    if error is not None:
+        raise ValueError(
+            f"script_error: {error}. Correct the script and call build_office_file again."
+        )
+    await tools.execution.check()
+    left = max(1.0, timeout - (time.monotonic() - began))
+    return await publish(
+        tools,
+        {"path": args["path"], "sources": [], "strategy": "created"},
+        left,
+        raw=raw,
+    )
 
 
 def text_output(value: Any) -> bool:
@@ -625,7 +690,10 @@ async def publish(
     *,
     append_sources: bool = False,
     left_out: list[str] | None = None,
+    raw: bytes | None = None,
 ) -> dict[str, Any]:
+    """raw, when given, is a file the office engine built (build_and_publish):
+    it is published as a file built in the workspace is."""
     from services.orchestrator.presentation_delivery import build_project_document
     from services.orchestrator.terminal_client import ProjectPublisher
     from services.orchestrator.file_results import project_deliverable_links
@@ -722,13 +790,14 @@ async def publish(
         document = text_document(args["content"], path.suffix)
         content = None
     elif not structured:
-        read = await tools.workspace.invoke(
-            "read_file_bytes", {"path": args["path"]}, remaining()
-        )
-        await execution.check()
-        if read.get("error"):
-            raise ValueError(str(read["error"]))
-        raw = base64.b64decode(read["content"], validate=True)
+        if raw is None:
+            read = await tools.workspace.invoke(
+                "read_file_bytes", {"path": args["path"]}, remaining()
+            )
+            await execution.check()
+            if read.get("error"):
+                raise ValueError(str(read["error"]))
+            raw = base64.b64decode(read["content"], validate=True)
         if not 0 < len(raw) <= 16 * 1024 * 1024:
             raise ValueError("file_size_limit")
         text = reopen_artifact(raw, path.suffix)

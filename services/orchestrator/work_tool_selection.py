@@ -235,6 +235,15 @@ class WorkToolSelection:
             # A document that shows pictures draws them first (work_pictures.py).
             for name in ("documents", "presentations"):
                 self.groups[name] = (*self.groups[name], "make_pictures")
+        from services.orchestrator import office_build
+
+        if office_build.enabled():
+            # The office engine builds a file from a script (office_build.py),
+            # offered right after publish_document so the shortened list keeps it.
+            for name in ("documents", "spreadsheets", "presentations"):
+                tools = self.groups[name]
+                at = tools.index("publish_document") + 1
+                self.groups[name] = (*tools[:at], "build_office_file", *tools[at:])
         self.remote_enabled = group == "remote"
         # Web tools join only when the Work turn has web access (never in strict privacy).
         self.research_enabled = group == "research"
@@ -367,6 +376,7 @@ class WorkToolSelection:
             primary = (
                 "read_document",
                 "publish_document",
+                *(("build_office_file",) if "build_office_file" in group else ()),
                 "read_file" if self.group == "documents" else "run_command",
             )
             group = (*primary, *(name for name in group if name not in primary))
@@ -418,6 +428,17 @@ class WorkToolSelection:
             self.focus, self.pending_focus = self.pending_focus, None
         return [self.catalog[name] for name in self.names]
 
+    def builds_files(self, group: str) -> bool:
+        """Whether a group can produce the pending file: it publishes one, or it
+        writes and runs a script whose office file is saved to the project
+        (work_save.office_preview). The script route was refused while a file
+        was pending, and the turn repeated the switch until it was stopped
+        (production 368, a budget workbook)."""
+        tools = self.groups.get(group, ())
+        return "publish_document" in tools or (
+            "write_file" in tools and "run_command" in tools
+        )
+
     def switch(self, arguments: str) -> dict[str, Any]:
         selected = Switch.model_validate_json(arguments)
         if selected.group not in self.groups:
@@ -460,7 +481,7 @@ class WorkToolSelection:
             self.deliverable_pending is not None
             and self.deliverable_pending()
             and origin is not None
-            and "publish_document" not in self.groups[selected.group]
+            and not self.builds_files(selected.group)
         ):
             # A factual document may need its facts first: one visit to the
             # research group is allowed before the file exists (a summary asked
