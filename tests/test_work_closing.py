@@ -325,7 +325,9 @@ class ExecuteTurnWiringTests(unittest.IsolatedAsyncioTestCase):
         )
         tools = WorkTools(Mock(), Mock())
         tools.selection = Mock(deliverable_pending=Mock(return_value=False))
-        model = Mock(produces_files=produces_files)
+        # Every Work call keeps the file turn's output room (produces_files);
+        # only the person's request decides the closing.
+        model = Mock(file_requested=produces_files, produces_files=True)
         done = CodeResult()
         done.state, done.text = "done", "Here is the PDF."
         with (

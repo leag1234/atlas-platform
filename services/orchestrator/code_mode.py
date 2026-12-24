@@ -619,7 +619,7 @@ async def execute_turn(
         # Once the requested file is published, the turn ends with a short
         # closing message instead of answering the request again.
         after_tools=partial(
-            closing_step, tools, bool(getattr(model, "produces_files", False))
+            closing_step, tools, bool(getattr(model, "file_requested", False))
         )
         if isinstance(tools, WorkTools)
         else None,
@@ -1339,15 +1339,19 @@ async def process_work(
             model.work_per_call = Decimal(str(ceiling["per_call_eur"]))
             from packages.file_intent import produces_file
 
-            # A requested file is written in one call: the gateway then allows
-            # that call up to 300 s instead of 120 (the per-call cost stays ours).
+            # Whether the person asked for a file decides the closing and the
+            # honesty guard. It never changes the call's output room: every Work
+            # call keeps the file turn's room set by configure_work_model. Writing
+            # it into produces_files left 16000 output tokens on a call the gateway
+            # then judged a chat call (ceiling 6000) and refused at once: three web
+            # app requests failed at their third step in production (372).
             from packages.work_intent import work_reason
 
             routed_files = (
                 routed_skill is not None
                 and tools.skills.entries[routed_skill].get("delivers") == "files"
             )
-            model.produces_files = (
+            model.file_requested = (
                 routed.kind == "file" or routed_files
                 if routed is not None
                 else produces_file(request.user_text, include_images=False)
@@ -1515,7 +1519,7 @@ async def process_work(
                     ),
                 )
                 return
-            file_requested = bool(model.produces_files)
+            file_requested = bool(model.file_requested)
             selection.deliverable_pending = lambda: code_deliverable_pending(
                 request.user_text,
                 selection.group,

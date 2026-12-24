@@ -108,7 +108,7 @@ def requested_name(question: str) -> str:
 
 def file_guard(tools: Any, model: Any) -> DeliverableGuard | None:
     """The guard of a Work turn that asked for a file, or None."""
-    if getattr(model, "produces_files", False) is not True:
+    if getattr(model, "file_requested", False) is not True:
         return None
     pending = getattr(getattr(tools, "selection", None), "deliverable_pending", None)
     if not callable(pending):
@@ -123,7 +123,7 @@ def file_guard(tools: Any, model: Any) -> DeliverableGuard | None:
 
 def declared_file_guard(tools: Any, model: Any) -> DeliverableGuard | None:
     """The guard of a routed Work skill that declares that it delivers files."""
-    if getattr(model, "produces_files", False) is not True:
+    if getattr(model, "file_requested", False) is not True:
         return None
     routed_skill = getattr(tools, "routed_skill", None)
     entries = getattr(getattr(tools, "skills", None), "entries", None)

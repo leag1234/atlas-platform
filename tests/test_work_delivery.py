@@ -124,9 +124,9 @@ class GuardTests(unittest.TestCase):
             requested_suffix=".pptx",
             validation_failures={},
         )
-        self.assertIsNotNone(file_guard(tools, Mock(produces_files=True)))
-        self.assertIsNone(file_guard(tools, Mock(produces_files=False)))
-        self.assertIsNone(file_guard(Mock(selection=None), Mock(produces_files=True)))
+        self.assertIsNotNone(file_guard(tools, Mock(file_requested=True)))
+        self.assertIsNone(file_guard(tools, Mock(file_requested=False)))
+        self.assertIsNone(file_guard(Mock(selection=None), Mock(file_requested=True)))
 
     def test_a_skill_that_declares_files_is_held_to_them(self) -> None:
         tools = Mock(
@@ -134,7 +134,7 @@ class GuardTests(unittest.TestCase):
             skills=Mock(entries={"graphic-exploration": {"delivers": "files"}}),
             deliverables=[],
         )
-        guard = declared_file_guard(tools, Mock(produces_files=True))
+        guard = declared_file_guard(tools, Mock(file_requested=True))
         assert guard is not None
         step = guard.next_step()
         assert step is not None
@@ -152,7 +152,7 @@ class GuardTests(unittest.TestCase):
             skills=Mock(entries={"graphic-exploration": {"delivers": "files"}}),
             deliverables=[RECEIPT],
         )
-        guard = declared_file_guard(published, Mock(produces_files=True))
+        guard = declared_file_guard(published, Mock(file_requested=True))
         assert guard is not None
         self.assertIsNone(guard.next_step())
         self.assertEqual(guard.answer(CLAIM, "fr", QUESTION), (CLAIM, False))
@@ -162,7 +162,7 @@ class GuardTests(unittest.TestCase):
             skills=Mock(entries={"structured-summary": {}}),
             deliverables=[],
         )
-        self.assertIsNone(declared_file_guard(undeclared, Mock(produces_files=True)))
+        self.assertIsNone(declared_file_guard(undeclared, Mock(file_requested=True)))
 
 
 def _limits() -> Limits:
@@ -257,7 +257,7 @@ class ExecuteTurnTests(unittest.IsolatedAsyncioTestCase):
         tools.selection = Mock(deliverable_pending=Mock(return_value=pending))
         tools.requested_suffix = ".pptx"
         emit = AsyncMock()
-        model = Mock(produces_files=produces_files)
+        model = Mock(file_requested=produces_files)
         done = CodeResult()
         done.state, done.text = "done", CLAIM
         with (
@@ -318,7 +318,7 @@ class ExecuteTurnTests(unittest.IsolatedAsyncioTestCase):
             ),
             deliverables=[],
         )
-        guard = declared_file_guard(tools, Mock(produces_files=True))
+        guard = declared_file_guard(tools, Mock(file_requested=True))
         assert guard is not None
         first = guard.next_step()
         assert first is not None
