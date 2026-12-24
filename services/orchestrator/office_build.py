@@ -103,6 +103,33 @@ def script_error(raw: bytes) -> str | None:
     return None
 
 
+def numbers_as_text(raw: bytes) -> str | None:
+    """The first cell a formula computes with that holds a number as text, or None.
+
+    A workbook built from a script with SetValue("1200") instead of
+    SetValue(1200) summed text: its totals all showed 0 (staging 370, a
+    donations workbook). The renderer's formula evaluator finds such a cell
+    with its sheet; any other finding of that evaluator (a function it does
+    not compute, for one) is left to the engine, which computed the file.
+    """
+    import tempfile
+
+    from packages.doc_render.formulas import cache_formulas
+
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "built.xlsx"
+        path.write_bytes(raw)
+        try:
+            cache_formulas(path)
+        except ValueError as error:
+            reason = str(error)
+            if reason.startswith("formula_requires_numeric_cells:"):
+                return reason.split(":", 1)[1]
+        except Exception:  # noqa: BLE001 - not a workbook this evaluator reads
+            return None
+    return None
+
+
 async def build(body: str, suffix: str, timeout: float) -> bytes:
     """The file the engine built from the script body. Raises ValueError with a
     reason the model can act on."""

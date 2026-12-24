@@ -48,6 +48,31 @@ class Script(unittest.TestCase):
                 asyncio.run(office_build.build("x", ".xlsx", 5))
 
 
+def workbook(amount: object) -> bytes:
+    from openpyxl import Workbook
+
+    book = Workbook()
+    sheet = book.create_sheet("Q1", 0)
+    del book[book.sheetnames[1]]
+    sheet.append(["Month", "Gifts"])
+    sheet.append(["January", amount])
+    sheet.append(["Total", "=SUM(B2:B2)"])
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+class NumbersAsText(unittest.TestCase):
+    def test_a_number_written_as_text_is_found_with_its_cell(self) -> None:
+        found = office_build.numbers_as_text(workbook("1200"))
+        assert found is not None
+        self.assertIn("B2", found)
+        self.assertIn("Q1", found)
+
+    def test_real_numbers_pass(self) -> None:
+        self.assertIsNone(office_build.numbers_as_text(workbook(1200)))
+
+
 class Tool(unittest.TestCase):
     def test_a_built_file_goes_through_publish_as_a_workspace_file(self) -> None:
         tools = AsyncMock()
