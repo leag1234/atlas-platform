@@ -297,6 +297,119 @@ def calculation_check(tools: Any, content: Content) -> str:
     return calculation_note(found)
 
 
+# What each finding of the structural formula check means, for the writer
+# (packages/doc_render/references.py); the reason before it names the cells.
+SUBSTANCE_HELP = {
+    "aggregate_range_leaves_out_cells": (
+        "the range stops before {found}: typed numbers of its column, between "
+        "the range and the formula or at the start of their block, are left "
+        "out of the result"
+    ),
+    "reference_beside_total": (
+        "{target} of sheet {target_sheet} is a typed line right beside "
+        "{suggestion}, the formula that totals its column: the formula "
+        "probably means {suggestion}"
+    ),
+    "parallel_reference_misaligned": (
+        "the same cell is read on {sheets} sheets, and row {row} of sheet "
+        '{target_sheet} is "{found}" where the others are "{expected}": a row '
+        "was added or removed on that sheet{there}"
+    ),
+    "parallel_range_misses_row": (
+        "on sheet {target_sheet} the range stops above {found}, a number the "
+        "same range of the other sheets does not leave out{there}"
+    ),
+    "formula_reads_only_empty_cells": (
+        "every cell it reads is empty, so its result means nothing"
+    ),
+}
+SUBSTANCE_REPAIR = (
+    "\nCorrect each formula so that it reads exactly the lines its label "
+    "names, then publish again (with build_office_file, correct the script). "
+    "If a formula listed is meant to read these cells, or the cells are left "
+    "for the person to fill in, publish the same file again: it is then "
+    "accepted as it is. Never invent values to fill empty cells."
+)
+SUBSTANCE_NOTE = (
+    "Formulas of this workbook may read the wrong cells ({reasons}): the "
+    "answer must not give the figures that depend on them as exact, and says "
+    "plainly which totals need checking."
+)
+# Findings named in one refusal or note.
+SUBSTANCE_LISTED = 6
+
+
+def substance_refusal(found: list[Any]) -> str:
+    """The findings, each with its reason, what it means and what it reads."""
+    parts = []
+    for item in found[:SUBSTANCE_LISTED]:
+        there = (
+            f'; "{item.expected}" is at {item.suggestion} there'
+            if item.code == "parallel_reference_misaligned" and item.suggestion
+            else f"; that range is {item.suggestion} there"
+            if item.code == "parallel_range_misses_row" and item.suggestion
+            else ""
+        )
+        meaning = SUBSTANCE_HELP[item.code].format(
+            found=item.found,
+            target=item.target,
+            target_sheet=item.target_sheet,
+            suggestion=item.suggestion,
+            sheets=item.sheets,
+            expected=item.expected,
+            row="".join(character for character in item.target if character.isdigit()),
+            there=there,
+        )
+        parts.append(f"{item.reason}: {meaning}. Now: {item.view}")
+    more = len(found) - SUBSTANCE_LISTED
+    return (
+        "\n".join(parts)
+        + (f"\n({more} more of the same kinds.)" if more > 0 else "")
+        + SUBSTANCE_REPAIR
+    )
+
+
+def substance_check(tools: Any, raw: bytes, publication_seconds: float) -> str:
+    """Refuse once a built workbook whose formulas do not read what they name.
+
+    The evaluator proved cached values equal what each formula computes; the
+    formulas themselves read the wrong lines (a total one row off, a summary
+    reading another line of one month), and the file was delivered with
+    wrong totals (independent recomputation, 2026-12-24). Each kind of
+    finding is refused once per turn, and only while the turn has time for
+    the repair (repair_fits); then the file is published with a note for
+    the answer, like calculation_check.
+    """
+    from packages.doc_render import references
+
+    try:
+        found = references.findings(raw)
+    except Exception:  # noqa: BLE001 - a workbook this check cannot read
+        return ""
+    if not found:
+        return ""
+    refused = getattr(tools, "substance_refusals", None)
+    if not isinstance(refused, set):
+        refused = set()
+        tools.substance_refusals = refused
+    codes = {item.code for item in found}
+    if not codes <= refused and repair_fits(tools, publication_seconds):
+        refused.update(codes)
+        logging.getLogger(__name__).info(
+            json.dumps(
+                {
+                    "event": "file_substance_refused",
+                    "codes": sorted(codes),
+                    "findings": len(found),
+                }
+            )
+        )
+        raise ValueError(substance_refusal(found))
+    return SUBSTANCE_NOTE.format(
+        reasons="; ".join(item.reason for item in found[:SUBSTANCE_LISTED])
+    )
+
+
 def reference(value: dict[str, Any]) -> tuple[str, str]:
     """The file and version identifiers of a document input, or a named refusal.
 
@@ -863,10 +976,20 @@ async def publish(
         from packages.doc_render.spreadsheet import validate_sources
 
         validate_sources(document.content, source_sheets)
+    # What the workbook's formulas read, whatever built it (the renderer or
+    # the office engine), before any model check is spent on it.
+    from services.orchestrator import current_file, deliverable_check
+
+    substance = (
+        await asyncio.to_thread(
+            substance_check, tools, document.content, time.monotonic() - began
+        )
+        if path.suffix == ".xlsx" and deliverable_check.substance_enabled()
+        else ""
+    )
     # The built file against the request, before it is published and claimed
     # (deliverable_check.py): the first gaps of a turn are refused once for a
     # repair, later ones are published with a note the answer must say.
-    from services.orchestrator import current_file, deliverable_check
     from services.orchestrator.work_save import project_file_paths
 
     # A new version of the file this turn changes is compared with its
@@ -927,9 +1050,12 @@ async def publish(
             else str(path),
             path.suffix,
             content,
-            deliverable_check.drawn_text(content)
-            if content is not None
-            else bytes(document.preview).decode("utf-8", "replace"),
+            deliverable_check.shown_text(
+                content,
+                path.suffix,
+                document.content,
+                bytes(document.preview).decode("utf-8", "replace"),
+            ),
             min(
                 expectations.EXTRACT_SECONDS
                 + expectations.JUDGE_SECONDS
@@ -1125,6 +1251,8 @@ async def publish(
             )
     if calculated:
         note["note"] = " ".join(filter(None, (note.get("note"), calculated)))
+    if substance:
+        note["note"] = " ".join(filter(None, (note.get("note"), substance)))
     if lacking:
         note["note"] = " ".join(filter(None, (note.get("note"), lacking)))
     if ignored:
@@ -1144,9 +1272,12 @@ async def publish(
     from services.orchestrator import document_quotes
 
     document_quotes.add_built(
-        deliverable_check.drawn_text(content)
-        if content is not None
-        else bytes(document.preview).decode("utf-8", "replace")
+        deliverable_check.shown_text(
+            content,
+            path.suffix,
+            document.content,
+            bytes(document.preview).decode("utf-8", "replace"),
+        )
     )
     if figures:
         held = getattr(tools, "file_figures", None)
@@ -1187,10 +1318,15 @@ async def publish(
         deliverable=receipt,
         text=links,
         file_text=bounded_file_text(
-            deliverable_check.drawn_text(content)
-            if content is not None
-            else visible_text(
-                bytes(document.preview).decode("utf-8", "replace"), path.suffix
+            deliverable_check.shown_text(
+                content,
+                path.suffix,
+                document.content,
+                visible_text(
+                    bytes(document.preview).decode("utf-8", "replace"), path.suffix
+                )
+                if content is None
+                else "",
             )
         ),
         file_version_ids=[receipt["file_version_id"]],

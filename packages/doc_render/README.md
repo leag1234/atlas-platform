@@ -122,6 +122,29 @@ says how a calculated cell of an empty row is written (`=IFERROR(C2/B2,"")`,
 `=IF(B2="","",B2-C2)`), then publishes the same content as it is with a note
 that the answer must not claim a calculation.
 
+`references.py` reads a built workbook, whoever built it (the renderer or the
+office engine), on what its formulas read rather than on what they compute:
+the evaluator proves a cached value equals its formula, not that the formula
+reads the lines its label names. `formula_view` lists each formula cell with
+its computed value, its formula and the labelled cells it reads (the label of
+a cell is the first text left of it in its row, else above it in its column),
+showing repeated sheets once; `formula_values` and `workbook_text` give what
+each formula cell shows, so models read values, never formula text.
+`findings` returns, with structural rules only: `aggregate_range_leaves_out_cells`
+(a range in the formula's own column or row stops before typed numbers lying
+between it and the formula, or below the first number of its block when
+nothing reads it), `reference_beside_total` (a formula adding or subtracting
+only typed lines that each sit right beside the formula totalling their
+column), `parallel_reference_misaligned` (formulas reading the same cell of at
+least three sheets, in one formula or in formulas of the same shape, where
+most sheets label that cell alike and one does not), `parallel_range_misses_row`
+(a range of such a group stops above a typed number on one sheet only) and,
+in a workbook without any typed number, `formula_reads_only_empty_cells`.
+Publication (`project_document_tools.substance_check`) refuses each kind once
+per turn, when the turn has time for the repair, with each formula as the
+view shows it; then the file is published with a note for the answer.
+`ATLAS_FILE_SUBSTANCE=off` restores formula text and no check.
+
 A table has up to 60 columns in XLSX, where it is not laid out on pages, and up
 to 14 in DOCX, PDF and PPTX (`table_columns_limit:14` beyond). Above eight
 columns the type is smaller (9 pt up to 11 columns, 7 pt up to 14) and a DOCX

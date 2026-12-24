@@ -67,6 +67,15 @@ SUBSTANCE_INSTRUCTION = (
 )
 
 
+# A workbook's text opens with its formulas, each with the value the file
+# computes and the labelled cells it reads (deliverable_check.shown_text): a
+# closing asked for key figures summed lines itself or quoted formula text.
+FORMULA_INSTRUCTION = (
+    " For a spreadsheet, the value given for each formula is the one the "
+    "file shows: quote it as it is and do not compute a total again."
+)
+
+
 # What the instruction says of the file check (deliverable_check.py).
 VERIFIED = " It was checked against the request, and the check passed."
 UNVERIFIED = (
@@ -200,6 +209,13 @@ def closing_instruction(
     substance = enabled()
     if substance:
         text += SUBSTANCE_INSTRUCTION
+        from services.orchestrator.deliverable_check import substance_enabled
+
+        if substance_enabled() and any(
+            str(receipt.get("relative_path") or "").lower().endswith(".xlsx")
+            for receipt in receipts
+        ):
+            text += FORMULA_INSTRUCTION
     if gaps and not invisible_review.enabled():
         text += GAPS_INSTRUCTION.format(gaps="; ".join(gaps))
     text += INTERNALS
