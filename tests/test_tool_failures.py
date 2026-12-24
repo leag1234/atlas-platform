@@ -211,6 +211,12 @@ class RepeatedFailureTests(unittest.TestCase):
             {"edit_file": "x"},
         )
 
+    def test_a_delivered_file_settles_the_refused_publications(self) -> None:
+        refused = {"publish_document": "document", "build_office_file": "script_error"}
+        self.assertEqual(open_failures(refused, [{"id": "f1"}]), {})
+        # Without a delivered file they stay open.
+        self.assertEqual(open_failures(refused, []), refused)
+
 
 class Model:
     """Publishes a slightly different document each time, as a model does."""
