@@ -70,6 +70,8 @@ EGRESS: dict[str, str] = {
 INTERNAL = {
     # The docengine converter on loopback (infra/docengine/docengine-up.sh).
     "services/retrieval/deliverable_render.py",
+    # The same docengine service building office files from a script (office_build.py).
+    "services/orchestrator/office_build.py",
     "services/orchestrator/api_key_admin.py",
     "services/orchestrator/api_key_edge.py",
     "services/orchestrator/api_key_ui.py",
