@@ -491,6 +491,24 @@ async def execute_turn(
     workspace_context: dict[str, Any] | None = None,
     references: ResultReferences | None = None,
 ) -> CodeResult:
+    """One Work or code turn, its answer's numbers checked (answer_numbers.py)."""
+    from services.orchestrator import answer_numbers
+
+    return await answer_numbers.tracked(
+        _turn(request, model, tools, limits, workspace_context, references),
+        tools,
+        [message.text for message in request.messages],
+    )
+
+
+async def _turn(
+    request: ChatRequest,
+    model: Model,
+    tools: CodeTools,
+    limits: Limits,
+    workspace_context: dict[str, Any] | None = None,
+    references: ResultReferences | None = None,
+) -> CodeResult:
     from packages.addressing import answer_instruction
     from services.orchestrator.work_closing import closing_step
 
