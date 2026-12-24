@@ -1250,7 +1250,8 @@ async def process(request: ChatRequest, item: Interaction) -> None:
         if check is not None
         else ""
     )
-    # Number provenance stage 0: counts computed numbers without evidence; log only.
+    # Number provenance: counts computed numbers without evidence; in revise
+    # mode a held answer with proven gaps is rewritten once (answer_numbers.py).
     provenance = number_provenance.Provenance() if number_provenance.enabled() else None
     tracking = number_provenance.current.set(provenance)
     # What ran in the turn, for the claims of a deed (computation_claims).
@@ -1852,12 +1853,36 @@ async def process(request: ChatRequest, item: Interaction) -> None:
     if item.state == "done" and item.task_type != "drawing" and item.reponse.strip():
         await _answer_constraints(request, item, holder, model)
     if provenance is not None and item.state == "done" and item.task_type != "work":
-        number_provenance.record(
-            provenance,
-            item.reponse,
-            [m.text for m in request.messages],
-            item.task_type,
-        )
+        said = [m.text for m in request.messages]
+        if (
+            number_provenance.mode() == number_provenance.REVISE
+            and item.task_type not in SERVICE_WRITTEN
+            and item.reponse.strip()
+            # Text already sent cannot be taken back (answer_numbers.py).
+            and not (request.atlas_ui and holder is not None and holder.passed)
+        ):
+            from services.orchestrator import answer_numbers
+            from services.orchestrator.deadline import remaining as time_left
+
+            left = time_left()
+            corrected, spent = await answer_numbers.revised_chat(
+                provenance,
+                item.reponse,
+                said,
+                profile=str(request.model),
+                seconds=60.0 if left is None else left,
+            )
+            item.cout_eur = float(Decimal(str(item.cout_eur)) + spent)
+            if provenance.revised:
+                item.steps.append(
+                    {
+                        "phase": "number_check",
+                        "gaps": provenance.first_gaps or 0,
+                        "kept": corrected != item.reponse,
+                    }
+                )
+            item.reponse = corrected
+        number_provenance.record(provenance, item.reponse, said, item.task_type)
     if item.state == "done" and not item.reponse.strip():
         item.erreurs.append("empty_answer")
         notices = {

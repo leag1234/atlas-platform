@@ -19,6 +19,7 @@ from services.orchestrator.closing import (
 from services.orchestrator.code_verification import VerificationStatus
 from services.orchestrator.degraded_answers import degraded_answers_enabled
 from services.orchestrator.deadline import recovery_seconds
+from services.orchestrator.number_provenance import Gap
 from services.orchestrator.tool_failures import (
     SAME_FAILURE_STOP,
     STOP_REASON,
@@ -413,6 +414,7 @@ async def run(
     protocol_recovered = False
     links_recovered = False
     handoff_checked = False
+    numbers_checked = False
     # One empty reply from the model is asked again, once (see below).
     empty_retried = False
     # The answer sent back by the review: kept if the extra round cannot finish.
@@ -551,6 +553,27 @@ async def run(
         ):
             return None
         return text
+
+    async def number_gaps(answer: str) -> list[Gap]:
+        """Work, revise mode: the answer's proven number gaps, else none."""
+        from services.orchestrator import answer_numbers, number_provenance
+
+        tracker = number_provenance.current.get()
+        if (
+            tracker is None
+            or tracker.revised
+            or number_provenance.mode() != number_provenance.REVISE
+            or deadline - clock() < number_provenance.MIN_REMAINING_SECONDS
+        ):
+            return []
+        await answer_numbers.load(
+            tools, tracker, min(answer_numbers.LOAD_SECONDS, deadline - clock() - 20)
+        )
+        conversation = [str(m.get("content", "")) for m in history or []]
+        gaps = answer_numbers.checked(tracker, answer, [*conversation, query.question])
+        if gaps:
+            tracker.revised, tracker.first_gaps = True, len(gaps)
+        return gaps
 
     async def close_after_stop(reason: str) -> bool:
         """Chat: a stop of the tool loop ends with an answer, never its summary.
@@ -906,6 +929,29 @@ async def run(
                                 {"role": "assistant", "content": complete_text}
                             )
                             messages.append({"role": "user", "content": step})
+                            answer_parts.clear()
+                            continue
+                    if limits.code_mode and not numbers_checked:
+                        # A Work answer whose numbers contradict the turn's own
+                        # values (a calculation, a listed sum, the delivered
+                        # file) goes back once with each gap (answer_numbers).
+                        numbers_checked = True
+                        gaps = await number_gaps(complete_text)
+                        if gaps:
+                            from services.orchestrator import number_provenance
+
+                            reviewed_answer = complete_text
+                            messages.append(
+                                {"role": "assistant", "content": complete_text}
+                            )
+                            messages.append(
+                                {
+                                    "role": "user",
+                                    "content": number_provenance.instruction(
+                                        gaps, work=True
+                                    ),
+                                }
+                            )
                             answer_parts.clear()
                             continue
                     if limits.code_mode:
@@ -1353,6 +1399,11 @@ async def run(
                 if not isinstance(output, dict):
                     raise ValueError("invalid_tool_response")
                 if limits.code_mode:
+                    # Work results are evidence for the answer's numbers; the
+                    # chat's own tools record theirs (chat_pipeline).
+                    from services.orchestrator import number_provenance
+
+                    number_provenance.observe(output)
                     # Work steps are not in the interaction record: a looping turn
                     # (staging 2026-11-13, 21 calls to the wall clock) could not
                     # be read. Tool name, outcome code and duration only.
