@@ -1049,7 +1049,45 @@ def _pictures(text: str) -> list[str]:
     ]
 
 
-def drawn_text(content: Any) -> str:
+def substance_enabled() -> bool:
+    """ATLAS_FILE_SUBSTANCE=off keeps formula text in what models read of a
+    workbook and publishes it without the structural formula checks."""
+    from services.orchestrator import experiments
+
+    return (
+        experiments.switch(
+            "ATLAS_FILE_SUBSTANCE",
+            os.environ.get("ATLAS_FILE_SUBSTANCE", "on").strip().lower(),
+        )
+        == "on"
+    )
+
+
+def shown_text(content: Any, suffix: str, raw: bytes, fallback: str) -> str:
+    """What a model reads of a built file: the check, the ledger, the closing.
+
+    A workbook's formula cells are shown with the value the file computes,
+    after a view of each formula with the labelled cells it reads
+    (packages/doc_render/references.py): models were shown "=SUM(B2:B13)",
+    and a closing asked for key figures quoted totals that were not the
+    file's (2026-12-24). fallback is the text read without this.
+    """
+    if suffix != ".xlsx" or not raw or not substance_enabled():
+        return drawn_text(content) if content is not None else fallback
+    from packages.doc_render import references
+
+    try:
+        view = references.formula_view(raw)
+        if content is not None:
+            text = drawn_text(content, references.formula_values(raw))
+        else:
+            text = references.workbook_text(raw) or fallback
+    except Exception:  # noqa: BLE001 - the text as read before stays readable
+        return drawn_text(content) if content is not None else fallback
+    return f"{view}\n\n{text}" if view else text
+
+
+def drawn_text(content: Any, values: dict[tuple[str, str], str] | None = None) -> str:
     """The text the file shows, in reading order, emoji included.
 
     A PDF's text layer lacks the emoji it draws as pictures (emoji.py): the
@@ -1059,7 +1097,13 @@ def drawn_text(content: Any) -> str:
     in the file, labelled as notes: staging -177, a slide of two key numbers
     (12 400 EUR budget, 3 people) read as empty, and both checks told the
     person it showed nothing.
+
+    values, for a workbook, gives what each formula cell shows per (sheet
+    title, cell): the first table of a section is at cell A1 of the sheet
+    named by its number (renderer.build_workbook).
     """
+    from openpyxl.utils import get_column_letter
+
     from packages.doc_render.cells import shown
     from packages.doc_render.schema import number_text
 
@@ -1087,9 +1131,21 @@ def drawn_text(content: Any) -> str:
                     for label, value in zip(chart.labels, chart.values, strict=True)
                 )
             )
-        for table in section.tables:
-            for row in (table.headers, *table.rows):
-                lines.append(" | ".join(shown(cell) for cell in row))
+        for position, table in enumerate(section.tables):
+            for number, row in enumerate((table.headers, *table.rows), 1):
+                lines.append(
+                    " | ".join(
+                        (
+                            values.get(
+                                (str(index + 1), f"{get_column_letter(column)}{number}")
+                            )
+                            if values and position == 0
+                            else None
+                        )
+                        or shown(cell)
+                        for column, cell in enumerate(row, 1)
+                    )
+                )
         lines.extend(
             "(speaker notes, not on the slide) " + shown(note)
             for note in getattr(section, "notes", ()) or ()
@@ -1521,11 +1577,7 @@ async def review(
         return outcome
     from services.orchestrator.work_pictures import plan_profiles
 
-    file_text = (
-        drawn_text(content)
-        if content is not None
-        else preview.decode("utf-8", "replace")
-    )
+    file_text = shown_text(content, suffix, raw, preview.decode("utf-8", "replace"))
     body = messages(
         request, earlier, measured, file_text, page, revision=revision is not None
     )

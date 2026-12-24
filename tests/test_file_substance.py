@@ -1,0 +1,401 @@
+"""A delivered workbook is checked on what its formulas read, and every model
+that reads it sees computed values (packages/doc_render/references.py)."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from io import BytesIO
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
+import unittest
+from unittest.mock import Mock, patch
+
+from openpyxl import Workbook, load_workbook
+
+from packages.doc_render.formulas import cache_formulas
+from packages.doc_render.references import (
+    BESIDE,
+    EMPTY,
+    MISALIGNED,
+    SHORT,
+    STOPS,
+    Finding,
+    findings,
+    formula_values,
+    formula_view,
+    workbook_text,
+)
+from packages.doc_render.schema import Content
+from services.orchestrator import deliverable_check, work_closing
+from services.orchestrator.project_document_tools import substance_check
+
+Rows = Sequence[Sequence[Any]]
+
+
+def built(sheets: dict[str, Rows]) -> bytes:
+    """A workbook of these sheets, its formulas computed and cached."""
+    book = Workbook()
+    book.remove(book.worksheets[0])
+    for title, rows in sheets.items():
+        sheet = book.create_sheet(title)
+        for row in rows:
+            sheet.append(list(row))
+    with TemporaryDirectory() as folder:
+        path = Path(folder) / "book.xlsx"
+        book.save(path)
+        cache_formulas(path)
+        return path.read_bytes()
+
+
+def codes(raw: bytes) -> list[str]:
+    return [finding.code for finding in findings(raw)]
+
+
+# Invented ledgers: a header, then lines; labels in several languages.
+LEDGERS = (
+    ("Posten", "Betrag", ["Verkauf Nord", "Zuschuss", "Rücklage", "Miete"]),
+    ("Rubro", "Importe", ["Ventas feria", "Donativos", "Ahorro", "Alquiler"]),
+    ("Line", "Amount", ["Orchard sales", "Grants", "Savings", "Lease"]),
+)
+
+
+def monthly(labels: list[str], header: tuple[str, str], extra: str = "") -> Rows:
+    rows: list[list[Any]] = [list(header)]
+    for index, label in enumerate(labels):
+        rows.append([label, 100 * (index + 1)])
+        if extra and index == 0:
+            # One more line, inserted after the first.
+            rows.append([extra, 55])
+    return rows
+
+
+class ParallelReferenceTests(unittest.TestCase):
+    def test_a_sheet_with_an_inserted_row_is_named_with_both_labels(self) -> None:
+        for first, second, labels in LEDGERS:
+            with self.subTest(labels=labels[0]):
+                sheets: dict[str, Rows] = {}
+                for month in range(1, 13):
+                    extra = "Sonderposten" if month == 7 else ""
+                    sheets[f"P{month:02}"] = monthly(labels, (first, second), extra)
+                # The summary reads row 3 (the second line) of every month.
+                sheets["Summary"] = [["Month", labels[1]]] + [
+                    [f"P{month:02}", f"='P{month:02}'!B3"] for month in range(1, 13)
+                ]
+                found = findings(built(sheets))
+                self.assertEqual([f.code for f in found], [MISALIGNED])
+                finding = found[0]
+                self.assertEqual(finding.target_sheet, "P07")
+                self.assertEqual((finding.sheet, finding.cell), ("Summary", "B8"))
+                self.assertEqual(finding.found, "Sonderposten")
+                self.assertEqual(finding.expected, labels[1])
+                self.assertEqual(finding.suggestion, "B4")
+                self.assertTrue(
+                    finding.reason.startswith(
+                        f"{MISALIGNED}:B8:sheet_Summary:refers_to:B3:sheet_P07"
+                    )
+                )
+                self.assertIn("Sonderposten", finding.view)
+
+    def test_one_formula_adding_the_same_cell_of_each_sheet(self) -> None:
+        labels = ["Kiosk", "Atelier", "Reserve"]
+        sheets: dict[str, Rows] = {
+            name: monthly(labels, ("Item", "Value"), "Extra" if name == "Q3" else "")
+            for name in ("Q1", "Q2", "Q3", "Q4")
+        }
+        sheets["Year"] = [["Total atelier", "=Q1!B3+Q2!B3+Q3!B3+Q4!B3"]]
+        found = findings(built(sheets))
+        self.assertEqual(
+            [(f.code, f.target_sheet) for f in found], [(MISALIGNED, "Q3")]
+        )
+
+    def test_sheets_of_different_lengths_read_at_their_own_rows_pass(self) -> None:
+        lengths = {"North": 3, "South": 5, "East": 4, "West": 2}
+        sheets: dict[str, Rows] = {}
+        summary: list[list[Any]] = [["Region", "Total"]]
+        for name, count in lengths.items():
+            rows: list[list[Any]] = [["Lot", "Kg"]]
+            rows += [[f"Lot {i}", 10 + i] for i in range(1, count + 1)]
+            rows.append(["Total", f"=SUM(B2:B{count + 1})"])
+            sheets[name] = rows
+            summary.append([name, f"={name}!B{count + 2}"])
+        sheets["Summary"] = summary
+        self.assertEqual(codes(built(sheets)), [])
+
+    def test_a_range_that_misses_a_line_on_one_sheet(self) -> None:
+        sheets: dict[str, Rows] = {}
+        for name in ("W1", "W2", "W3", "W4"):
+            count = 5 if name == "W2" else 4
+            sheets[name] = [["Task", "Hours"]] + [
+                [f"Task {i}", i] for i in range(1, count + 1)
+            ]
+        sheets["Sum"] = [[name, f"=SUM({name}!B2:B5)"] for name in sheets]
+        found = findings(built(sheets))
+        self.assertEqual([(f.code, f.target_sheet) for f in found], [(SHORT, "W2")])
+        self.assertEqual(found[0].suggestion, "B2:B6")
+
+
+def off_by_one(
+    column: int, incomes: list[str], costs: list[str], section: tuple[str, str]
+) -> Rows:
+    """Every formula one row off: a total over the section label and all
+    lines but the last, a balance reading the last lines beside the totals."""
+    pad = [""] * (column - 2)
+    rows: list[list[Any]] = [["Item", *pad, "Amount"], [section[0], *pad, None]]
+    rows += [[label, *pad, 100 + 10 * i] for i, label in enumerate(incomes)]
+    letter = "ABCDEFGH"[column - 1]
+    income_end = 2 + len(incomes)
+    rows.append(["Total", *pad, f"=SUM({letter}2:{letter}{income_end - 1})"])
+    rows.append([section[1], *pad, None])
+    start = len(rows) + 1
+    rows += [[label, *pad, 20 + i] for i, label in enumerate(costs)]
+    cost_end = len(rows)
+    rows.append(["Total", *pad, f"=SUM({letter}{start - 1}:{letter}{cost_end - 1})"])
+    rows.append(["Balance", *pad, f"={letter}{income_end}-{letter}{cost_end}"])
+    return rows
+
+
+def correct(
+    column: int, incomes: list[str], costs: list[str], section: tuple[str, str]
+) -> Rows:
+    """The same ledger with sub-totals per section and a grand total."""
+    pad = [""] * (column - 2)
+    letter = "ABCDEFGH"[column - 1]
+    rows: list[list[Any]] = [["Item", *pad, "Amount"], [section[0], *pad, None]]
+    rows += [[label, *pad, 100 + 10 * i] for i, label in enumerate(incomes)]
+    income_total = len(rows) + 1
+    rows.append(["Total", *pad, f"=SUM({letter}3:{letter}{income_total - 1})"])
+    rows.append([section[1], *pad, None])
+    start = len(rows) + 1
+    half = max(1, len(costs) // 2)
+    rows += [[label, *pad, 20 + i] for i, label in enumerate(costs[:half])]
+    first_sub = len(rows) + 1
+    rows.append(["Sub", *pad, f"=SUM({letter}{start}:{letter}{first_sub - 1})"])
+    rows += [[label, *pad, 30 + i] for i, label in enumerate(costs[half:])]
+    second_sub = len(rows) + 1
+    rows.append(
+        ["Sub", *pad, f"=SUM({letter}{first_sub + 1}:{letter}{second_sub - 1})"]
+    )
+    rows.append(["Total", *pad, f"={letter}{first_sub}+{letter}{second_sub}"])
+    rows.append(["Balance", *pad, f"={letter}{income_total}-{letter}{second_sub + 1}"])
+    return rows
+
+
+SHAPES = (
+    (
+        2,
+        ["Salaire Ana", "Salaire Rui"],
+        ["Loyer", "Courses", "Bus"],
+        ("Revenus", "Charges"),
+    ),
+    (
+        3,
+        ["Honorar", "Tantiemen", "Zinsen"],
+        ["Strom", "Wasser", "Funk", "Kita"],
+        ("Einnahmen", "Ausgaben"),
+    ),
+    (
+        4,
+        ["Grant", "Fees"],
+        ["Venue", "Catering", "Print", "Travel", "Prizes"],
+        ("In", "Out"),
+    ),
+)
+
+
+class OffByOneTests(unittest.TestCase):
+    def test_totals_one_row_off_are_found_with_the_cells_left_out(self) -> None:
+        for column, incomes, costs, section in SHAPES:
+            with self.subTest(column=column, lines=len(incomes) + len(costs)):
+                raw = built({"1": off_by_one(column, incomes, costs, section)})
+                found = findings(raw)
+                stops = [f for f in found if f.code == STOPS]
+                self.assertEqual(len(stops), 2)
+                letter = "ABCDEFGH"[column - 1]
+                self.assertEqual(stops[0].found, f"{letter}{2 + len(incomes)}")
+                self.assertIn(f"{section[0]} (empty)", stops[0].view)
+                beside = [f for f in found if f.code == BESIDE]
+                self.assertEqual(len(beside), 2)
+                self.assertEqual(beside[0].suggestion, f"{letter}{3 + len(incomes)}")
+
+    def test_a_summary_reading_the_same_wrong_cells_is_shown_with_labels(self) -> None:
+        column, incomes, costs, section = SHAPES[0]
+        months = {
+            str(m): off_by_one(column, incomes, costs, section) for m in (1, 2, 3)
+        }
+        months["Summary"] = [["Month", "Income"]] + [
+            [m, f"='{m}'!B4"] for m in ("1", "2", "3")
+        ]
+        raw = built(months)
+        view = formula_view(raw)
+        self.assertIn("Summary!B2", view)
+        self.assertIn("reads 1!B4 [Salaire Rui] 110", view)
+        # Repeated sheets are shown once, then by their values.
+        self.assertIn("2: 3 formulas as on sheet 1", view)
+        self.assertNotIn("2!B5 ", view)
+
+    def test_correct_ledgers_with_sub_totals_pass(self) -> None:
+        for column, incomes, costs, section in SHAPES:
+            with self.subTest(column=column):
+                raw = built({"1": correct(column, incomes, costs, section)})
+                self.assertEqual(codes(raw), [])
+
+    def test_a_column_total_and_shares_of_it_pass(self) -> None:
+        rows: list[list[Any]] = [["Crop", "Tonnes", "Share"]]
+        for row, (crop, tonnes) in enumerate(
+            (("Rye", 12), ("Oats", 30), ("Flax", 8)), 2
+        ):
+            rows.append([crop, tonnes, f"=B{row}/B$5"])
+        rows.append(["Total", "=SUM(B2:B4)", "=SUM(C2:C4)"])
+        rows.append(["Average", "=AVERAGE(B2:B4)", None])
+        rows.append(["Spread", "=B3-B4", None])
+        self.assertEqual(codes(built({"Harvest": rows})), [])
+
+
+class EmptyInputTests(unittest.TestCase):
+    def test_totals_over_empty_lines_are_reported(self) -> None:
+        rows: list[list[Any]] = [["Article", "Qty", "Price", "Amount"]]
+        for row in range(2, 7):
+            rows.append([None, None, None, f'=IF(B{row}="","",B{row}*C{row})'])
+        rows.append(["Total", "=SUM(B2:B6)", None, "=SUM(D2:D6)"])
+        raw = built({"Order": rows, "Recap": [["Total", "=Order!D7"]]})
+        found = findings(raw)
+        self.assertEqual({f.code for f in found}, {EMPTY})
+        self.assertEqual(
+            sorted((f.sheet, f.cell) for f in found),
+            [("Order", "B7"), ("Order", "D7"), ("Recap", "B1")],
+        )
+        self.assertIn(":reads:B2_B6:sheet_Order", found[0].reason)
+
+    def test_a_filled_workbook_has_no_empty_finding(self) -> None:
+        rows: list[list[Any]] = [["Article", "Qty", "Price", "Amount"]]
+        for row, (name, qty, price) in enumerate(
+            (("Lantern", 2, 9.5), ("Rope", 1, 4), (None, None, None)), 2
+        ):
+            rows.append([name, qty, price, f'=IF(B{row}="","",B{row}*C{row})'])
+        rows.append(["Total", "=SUM(B2:B4)", None, "=SUM(D2:D4)"])
+        self.assertEqual(codes(built({"Order": rows})), [])
+
+
+class ReaderTests(unittest.TestCase):
+    def raw(self) -> bytes:
+        return built(
+            {
+                "1": [
+                    ["Produit", "Ventes"],
+                    ["Miel", 1250],
+                    ["Cire", 310.5],
+                    ["Total", "=SUM(B2:B3)"],
+                ]
+            }
+        )
+
+    def test_formula_cells_are_read_as_their_computed_values(self) -> None:
+        raw = self.raw()
+        self.assertEqual(formula_values(raw), {("1", "B4"): "1560.5"})
+        text = workbook_text(raw)
+        self.assertIn("Total | 1560.5", text)
+        self.assertNotIn("=SUM", text)
+        self.assertIn(
+            "1!B4 [Total] = 1560.5 (=SUM(B2:B3)) reads B2:B3: Miel, Cire",
+            formula_view(raw),
+        )
+
+    def test_the_check_and_the_closing_read_values(self) -> None:
+        content = Content.model_validate(
+            dict(
+                title="Ventes",
+                sections=[
+                    dict(
+                        heading="Ventes",
+                        tables=[
+                            dict(
+                                headers=["Produit", "Ventes"],
+                                rows=[
+                                    ["Miel", "1250"],
+                                    ["Cire", "310.5"],
+                                    ["Total", "=SUM(B2:B3)"],
+                                ],
+                            )
+                        ],
+                    )
+                ],
+            )
+        )
+        raw = self.raw()
+        with patch.dict(os.environ, {"ATLAS_FILE_SUBSTANCE": "on"}):
+            text = deliverable_check.shown_text(content, ".xlsx", raw, "")
+        self.assertIn("Total | 1560.5", text)
+        self.assertTrue(text.startswith("Formulas "))
+        with patch.dict(os.environ, {"ATLAS_FILE_SUBSTANCE": "off"}):
+            before = deliverable_check.shown_text(content, ".xlsx", raw, "")
+        self.assertEqual(before, deliverable_check.drawn_text(content))
+        self.assertIn("Total | =SUM(B2:B3)", before)
+        # A file built without content (the office engine) is read the same way.
+        with patch.dict(os.environ, {"ATLAS_FILE_SUBSTANCE": "on"}):
+            engine = deliverable_check.shown_text(None, ".xlsx", raw, "preview")
+        self.assertIn("Total | 1560.5", engine)
+        with patch.dict(os.environ, {"ATLAS_FILE_SUBSTANCE": "off"}):
+            self.assertEqual(
+                deliverable_check.shown_text(None, ".xlsx", raw, "preview"), "preview"
+            )
+
+    def test_the_closing_quotes_the_values_of_a_workbook(self) -> None:
+        receipt = dict(relative_path="ventes.xlsx")
+        with patch.dict(os.environ, {"ATLAS_FILE_SUBSTANCE": "on"}):
+            text = work_closing.closing_instruction([receipt], outputs=[])
+        self.assertIn(work_closing.FORMULA_INSTRUCTION, text)
+        with patch.dict(os.environ, {"ATLAS_FILE_SUBSTANCE": "off"}):
+            text = work_closing.closing_instruction([receipt], outputs=[])
+        self.assertNotIn(work_closing.FORMULA_INSTRUCTION, text)
+
+
+class PublicationTests(unittest.TestCase):
+    def raw(self) -> bytes:
+        return built({"1": off_by_one(*SHAPES[1])})
+
+    def test_refused_once_then_published_with_a_note(self) -> None:
+        tools = Mock()
+        tools.turn_deadline = None
+        with self.assertRaises(ValueError) as caught:
+            substance_check(tools, self.raw(), 1.0)
+        message = str(caught.exception)
+        self.assertTrue(
+            message.startswith(f"{STOPS}:C6:sheet_1:range:C2_C4:leaves_out:C5: ")
+        )
+        self.assertIn("Now: 1!C6 [Total] = 210 (=SUM(C2:C4))", message)
+        self.assertIn("Einnahmen (empty)", message)
+        self.assertIn(f"{BESIDE}:", message)
+        self.assertIn("Never invent values", message)
+        self.assertEqual(tools.substance_refusals, {STOPS, BESIDE})
+        note = substance_check(tools, self.raw(), 1.0)
+        self.assertIn("may read the wrong cells", note)
+        self.assertIn(f"{STOPS}:C6:sheet_1", note)
+
+    def test_no_refusal_without_time_for_the_repair(self) -> None:
+        tools = Mock()
+        tools.turn_deadline = 0.0
+        tools.writing_seconds = 30.0
+        note = substance_check(tools, self.raw(), 1.0)
+        self.assertIn("may read the wrong cells", note)
+
+    def test_a_correct_workbook_passes_silently(self) -> None:
+        tools = Mock()
+        self.assertEqual(
+            substance_check(tools, built({"1": correct(*SHAPES[2])}), 1.0), ""
+        )
+
+    def test_finding_reasons_are_machine_readable(self) -> None:
+        finding = Finding(MISALIGNED, "S", "B2", "M", "C9")
+        self.assertEqual(
+            finding.reason, f"{MISALIGNED}:B2:sheet_S:refers_to:C9:sheet_M"
+        )
+        # A built file stays loadable after the read (nothing is written).
+        raw = self.raw()
+        findings(raw)
+        load_workbook(BytesIO(raw)).close()
+
+
+if __name__ == "__main__":
+    unittest.main()
