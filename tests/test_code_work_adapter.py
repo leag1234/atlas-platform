@@ -15,6 +15,8 @@ class WorkAdapterTests(unittest.TestCase):
     def test_output_allowance_comes_from_validated_product_request(self) -> None:
         from agent_provider import AgentRequest
 
+        from services.orchestrator.app_turn import output_tokens
+
         request = ChatRequest.model_validate(
             dict(
                 model=code_profile(),
@@ -24,16 +26,30 @@ class WorkAdapterTests(unittest.TestCase):
         model = MagicMock()
         configure_work_model(model, request)
         profile, maximum = model.configure_quality.call_args.args
-        self.assertEqual(maximum, request.max_tokens)
+        # Work writes whole files: it gets the output room of a file turn, which
+        # the gateway accepts only for a call that declares it produces files.
+        self.assertEqual(maximum, output_tokens())
+        self.assertTrue(model.configure_quality.call_args.kwargs["produces_files"])
         AgentRequest.model_validate(
             dict(
                 profile=profile,
                 max_tokens=maximum,
+                produces_files=True,
                 messages=[dict(role="user", content="Fixture")],
                 tools=[],
                 timeout=30.0,
             )
         )
+        with self.assertRaises(ValueError):
+            AgentRequest.model_validate(
+                dict(
+                    profile=profile,
+                    max_tokens=maximum,
+                    messages=[dict(role="user", content="Fixture")],
+                    tools=[],
+                    timeout=30.0,
+                )
+            )
         with self.assertRaises(ValueError):
             ChatRequest.model_validate(
                 dict(

@@ -152,8 +152,22 @@ class CodeModel(GatewayModel):
 
 
 def configure_work_model(model: CodeModel, request: ChatRequest) -> None:
-    """One request configuration for public Work and its measurement adapter."""
-    model.configure_quality(request.model, request.max_tokens)
+    """One request configuration for public Work and its measurement adapter.
+
+    Work is the path that writes files, often a whole file as the argument of
+    one tool call: it gets the output room of a file turn, as an app does
+    (app_turn.output_tokens). With the chat's 6000 tokens, a workbook of
+    twelve detailed monthly sheets was cut inside its publish_document call,
+    rejected as a provider failure, and cut again on the retry (staging 366).
+    The Work turn's own per-call and turn budgets still bound every call.
+    """
+    from services.orchestrator.app_turn import output_tokens
+
+    model.configure_quality(
+        request.model,
+        max(request.max_tokens, output_tokens()),
+        produces_files=True,
+    )
 
 
 def code_deliverable_pending(
