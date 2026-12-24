@@ -484,6 +484,15 @@ async def build_and_publish(
         raise ValueError(
             f"script_error: {error}. Correct the script and call build_office_file again."
         )
+    if suffix == ".xlsx":
+        cell = await asyncio.to_thread(office_build.numbers_as_text, raw)
+        if cell is not None:
+            raise ValueError(
+                f"numbers_written_as_text: {cell} holds text that a formula computes "
+                "with, so its total is wrong. Write every amount as a JavaScript "
+                'number, SetValue(1200), never as text, SetValue("1200"), and '
+                "call build_office_file again."
+            )
     await tools.execution.check()
     left = max(1.0, timeout - (time.monotonic() - began))
     return await publish(
