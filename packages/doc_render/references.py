@@ -23,16 +23,19 @@ above it in its column (a range across a row is labelled by its columns).
 - formula_values and workbook_text: what each formula cell shows, as a person
   who opens the file sees it (the value cached in the file).
 - findings, each refused once at publication (project_document_tools.py):
-  aggregate_range_leaves_out_cells, a range in the formula's own column (or
-  row) that stops right above typed numbers lying between it and the formula,
-  or right below the first number of its block, when nothing else reads them;
-  reference_beside_total, a formula adding or subtracting only typed numbers
-  that each sit right beside the formula totalling their column;
-  parallel_reference_misaligned, formulas reading the same cell of several
-  sheets (one formula, or formulas of the same shape once sheet names are set
-  aside) where most sheets label that cell alike and one does not (a row was
-  added or removed there); parallel_range_misses_row, a range of such a group
-  that stops above a typed number on one sheet and not on most others;
+  aggregate_range_leaves_out_cells, a range whose own column (or row) holds
+  typed numbers in every cell between its end and the formula's row (or
+  column), wherever the formula is, or right above the first number of its
+  block, when nothing else reads them; reference_beside_total, a formula
+  adding or subtracting only typed numbers that each sit on the row beside a
+  formula totalling their column; reference_reads_other_line, a formula that
+  copies one cell whose own label (its line's or its column's) names exactly
+  one line of the sheet it reads, another line than the one it reads;
+  parallel_reference_misaligned, formulas of one column (or row) of a sheet,
+  of the same shape, each reading another sheet (or the references of one
+  sum), where most of the cells read share a label and one does not (a row
+  was added or removed there); parallel_range_misses_row, a range of such a
+  group that stops above a typed number on one sheet and not on most others;
   formula_reads_only_empty_cells, in a workbook that holds no typed number
   at all, a formula whose every input, followed through the formulas it
   reads, is empty (a calculation on its own row reads a row left to fill in,
@@ -56,6 +59,7 @@ BESIDE = "reference_beside_total"
 MISALIGNED = "parallel_reference_misaligned"
 SHORT = "parallel_range_misses_row"
 EMPTY = "formula_reads_only_empty_cells"
+LABEL = "reference_reads_other_line"
 # Larger workbooks are not read here: what they compute stays unmeasured.
 MAX_CELLS = 200_000
 # How far a formula's inputs are followed through other formulas, and how many
@@ -73,6 +77,7 @@ VIEW_CHARACTERS = 3500
 
 Key = tuple[int, int]
 Area = tuple[str, int, int, int, int]
+Parsed = tuple[list[Area | None], str, bool, str]
 
 
 @dataclass(frozen=True)
@@ -100,6 +105,11 @@ class Finding:
             return f"{where}:reads:{self.target}"
         if self.code == STOPS:
             return f"{where}:range:{target}:leaves_out:{self.found.replace(':', '_')}"
+        if self.code == LABEL:
+            return (
+                f"{where}:refers_to:{target}:sheet_{self.target_sheet}"
+                f":line_named_at:{self.suggestion}"
+            )
         if self.code == BESIDE:
             return (
                 f"{where}:refers_to:{target}:sheet_{self.target_sheet}"
@@ -114,9 +124,7 @@ class _Book:
     grids: dict[str, dict[Key, Any]] = field(default_factory=dict)
     texts: dict[str, dict[Key, str]] = field(default_factory=dict)
     formulas: dict[str, dict[Key, str]] = field(default_factory=dict)
-    parsed: dict[str, dict[Key, tuple[list[Area | None], str, bool]]] = field(
-        default_factory=dict
-    )
+    parsed: dict[str, dict[Key, Parsed]] = field(default_factory=dict)
 
 
 def _coordinate(row: int, column: int) -> str:
@@ -163,10 +171,10 @@ def _area(text: str, own: str) -> Area | None:
     return sheet, left, top, right, bottom
 
 
-def _operands(formula: str, own: str) -> tuple[list[Area | None], str, bool] | None:
+def _operands(formula: str, own: str) -> Parsed | None:
     """The references of a formula in order; its text with sheet names set
-    aside (two formulas of the same shape read the same cells of other
-    sheets); whether it only adds and subtracts."""
+    aside; whether it only adds and subtracts; its text with every reference
+    set aside ("@" copies one cell), which formulas of one region share."""
     try:
         tokens = Tokenizer(formula).items
     except Exception:  # noqa: BLE001 - a formula the tokenizer cannot read
@@ -174,18 +182,21 @@ def _operands(formula: str, own: str) -> tuple[list[Area | None], str, bool] | N
     areas: list[Area | None] = []
     shape: list[str] = []
     additive = True
+    abstract: list[str] = []
     for token in tokens:
         if token.type == "OPERAND" and token.subtype == "RANGE":
             areas.append(_area(token.value, own))
             address = token.value.rsplit("!", 1)[-1].replace("$", "")
             shape.append(("!" if "!" in token.value else "") + address)
+            abstract.append("@" if ":" not in address else "@:@")
             continue
         shape.append(token.value)
+        abstract.append(token.value)
         if token.type == "OPERATOR-INFIX":
             additive = additive and len(token.value) == 1 and token.value in "+-"
         elif token.type not in {"OPERATOR-PREFIX", "WHITE-SPACE"}:
             additive = False
-    return areas, "".join(shape), additive
+    return areas, "".join(shape), additive, "".join(abstract)
 
 
 def _read(raw: bytes) -> _Book | None:
@@ -206,7 +217,7 @@ def _read(raw: bytes) -> _Book | None:
                 grid: dict[Key, Any] = {}
                 texts: dict[Key, str] = {}
                 formulas: dict[Key, str] = {}
-                parsed: dict[Key, tuple[list[Area | None], str, bool]] = {}
+                parsed: dict[Key, Parsed] = {}
                 for row in sheet.iter_rows():
                     for cell in row:
                         if cell.value is None:
@@ -439,67 +450,79 @@ def _read_cells(book: _Book) -> set[tuple[str, int, int]] | None:
     return read
 
 
+def _kept(book: _Book, sheet: str, cell: Key, readers: list[Key]) -> bool:
+    """Whether one of these formula cells reads the cell."""
+    return any(
+        area is not None and _inside(area, sheet, cell)
+        for reader in readers
+        if (parsed := book.parsed[sheet].get(reader)) is not None
+        for area in parsed[0]
+    )
+
+
 def _stops_short(book: _Book) -> list[Finding]:
+    """Ranges that stop before typed numbers of their own column (or row).
+
+    The column is the range's, wherever the formula is: a total written in
+    the next column summed the section label and the first lines and left
+    out the line right above its own row (staging bench, 2026-12-24). The
+    numbers left out fill every cell between the range and the formula's row,
+    and neither this formula nor one written between them reads them.
+    """
     read = _read_cells(book)
     findings: list[Finding] = []
     for sheet in book.order:
-        parsed_cells = book.parsed[sheet]
-        for key, (areas, _, _) in parsed_cells.items():
+        grid = book.grids[sheet]
+        formulas_by_row: dict[int, list[Key]] = {}
+        for key in book.parsed[sheet]:
+            formulas_by_row.setdefault(key[0], []).append(key)
+        for key, parsed in book.parsed[sheet].items():
             row, column = key
-            for area in areas:
+            for area in parsed[0]:
                 if area is None or area[0] != sheet:
                     continue
                 _, left, top, right, bottom = area
-                if left == right == column and top < bottom < row:
-                    first, last, here = top, bottom, row
-
-                    def at(i: int, c: int = column) -> Key:
-                        return (i, c)
-
-                    vertical = True
-                elif top == bottom == row and left < right < column:
-                    first, last, here = left, right, column
-
-                    def at(i: int, c: int = row) -> Key:
-                        return (c, i)
-
-                    vertical = False
-                else:
-                    continue
-
-                def kept(cell: Key, start: int = last + 1, end: int = here) -> bool:
-                    # Read by this formula, or by a formula between the range
-                    # and this one (a sub-total).
-                    if any(a is not None and _inside(a, sheet, cell) for a in areas):
-                        return True
-                    return any(
-                        any(a is not None and _inside(a, sheet, cell) for a in found[0])
-                        for i in range(start, end)
-                        if (found := parsed_cells.get(at(i))) is not None
-                    )
-
                 left_out: list[Key] = []
-                i = last + 1
-                while i < here and _constant_number(book, sheet, at(i)):
-                    if kept(at(i)):
-                        break
-                    left_out.append(at(i))
-                    i += 1
-                if not left_out and vertical and read is not None and first > 2:
-                    # The first number of its block, under a label or an empty
-                    # cell, with a header above: read by nothing.
-                    above = at(first - 1)
-                    over = book.grids[sheet].get(at(first - 2))
-                    if (
-                        _constant_number(book, sheet, above)
-                        and not _number(over)
-                        and (sheet, *above) not in read
-                        and any(
-                            _text(book.grids[sheet].get(at(i)))
-                            for i in range(first - 2, 0, -1)
-                        )
+                if left == right and top < bottom < row:
+                    between = [(i, left) for i in range(bottom + 1, row)]
+                    readers = [key] + [
+                        k
+                        for i in range(bottom + 1, row)
+                        for k in formulas_by_row.get(i, [])
+                    ]
+                    if between and all(
+                        _constant_number(book, sheet, cell)
+                        and not _kept(book, sheet, cell, readers)
+                        for cell in between
                     ):
-                        left_out.append(above)
+                        left_out = between
+                    elif read is not None and top > 2:
+                        # The first number of its block, under a label or an
+                        # empty cell, with a header above: read by nothing.
+                        above = (top - 1, left)
+                        if (
+                            _constant_number(book, sheet, above)
+                            and not _number(grid.get((top - 2, left)))
+                            and (sheet, *above) not in read
+                            and any(
+                                _text(grid.get((i, left)))
+                                for i in range(top - 2, 0, -1)
+                            )
+                        ):
+                            left_out = [above]
+                elif top == bottom == row and left < right < column:
+                    between = [(row, j) for j in range(right + 1, column)]
+                    readers = [key] + [
+                        (row, j)
+                        for j in range(right + 1, column)
+                        if (row, j) in book.parsed[sheet]
+                    ]
+                    if between and all(
+                        _constant_number(book, sheet, cell)
+                        and not _kept(book, sheet, cell, readers)
+                        for cell in between
+                    ):
+                        left_out = between
                 if not left_out:
                     continue
                 found = _coordinate(*left_out[0])
@@ -520,14 +543,14 @@ def _stops_short(book: _Book) -> list[Finding]:
 
 
 def _total_beside(book: _Book, sheet: str, key: Key) -> Key | None:
-    """The formula right above or below a typed number that totals its column
-    over a range reaching it (or stopping right above it)."""
+    """A formula on the row right above or below a typed number, in any
+    column, that totals the number's column over a range reaching it (or
+    stopping right above it)."""
     if sheet not in book.grids or not _constant_number(book, sheet, key):
         return None
     row, column = key
-    for neighbour in ((row - 1, column), (row + 1, column)):
-        parsed = book.parsed[sheet].get(neighbour)
-        if parsed is None:
+    for neighbour, parsed in book.parsed[sheet].items():
+        if neighbour[0] not in (row - 1, row + 1):
             continue
         for area in parsed[0]:
             if (
@@ -536,7 +559,7 @@ def _total_beside(book: _Book, sheet: str, key: Key) -> Key | None:
                 and area[1] == area[3] == column
                 and area[2] < area[4]
                 and area[2] <= row <= area[4] + 1
-                and not area[2] <= neighbour[0] <= area[4]
+                and not (neighbour[1] == column and area[2] <= neighbour[0] <= area[4])
             ):
                 return neighbour
     return None
@@ -545,7 +568,7 @@ def _total_beside(book: _Book, sheet: str, key: Key) -> Key | None:
 def _beside_totals(book: _Book) -> list[Finding]:
     findings: list[Finding] = []
     for sheet in book.order:
-        for key, (areas, _, additive) in book.parsed[sheet].items():
+        for key, (areas, _, additive, _) in book.parsed[sheet].items():
             if not additive or len(areas) < 2:
                 continue
             singles = [a for a in areas if a is not None and a[1:3] == a[3:5]]
@@ -577,18 +600,29 @@ Member = tuple[str, Key, int, int, int, int]
 
 
 def _groups(book: _Book) -> list[dict[str, Member]]:
-    """Parallel references: per group, the first reference of each sheet read,
-    with the formula that reads it and the bounds it reads."""
+    """Parallel references, grouped by where the formulas are, never by the
+    address they read (sheets of different lengths keep a total at different
+    rows): formulas of one column (or one row) of a sheet with the same shape
+    once every reference is set aside, each reading the same position of its
+    shape on another sheet; and the references of one formula that only adds
+    and subtracts. Per group, the first reference of each sheet read, with
+    the formula that reads it and the bounds it reads."""
     groups: dict[tuple[Any, ...], dict[str, Member]] = {}
     for sheet in book.order:
-        for key, (areas, shape, _) in book.parsed[sheet].items():
+        for key, (areas, _, additive, abstract) in book.parsed[sheet].items():
+            row, column = key
             for position, area in enumerate(areas):
-                if area is None or area[0] not in book.grids:
+                if area is None or area[0] not in book.grids or area[0] == sheet:
                     continue
                 target, left, top, right, bottom = area
-                bounds = (left, top, right, bottom)
-                member = (sheet, key, *bounds)
-                for group in (("in", sheet, key, bounds), ("shape", shape, position)):
+                member = (sheet, key, left, top, right, bottom)
+                keys: list[tuple[Any, ...]] = [
+                    ("column", sheet, column, abstract, position),
+                    ("row", sheet, row, abstract, position),
+                ]
+                if additive and (left, top) == (right, bottom):
+                    keys.append(("in", sheet, key))
+                for group in keys:
                     groups.setdefault(group, {}).setdefault(target, member)
     return [found for found in groups.values() if len(found) >= MIN_SHEETS]
 
@@ -683,6 +717,88 @@ def _short_ranges(book: _Book, members: dict[str, Member]) -> list[Finding]:
     return findings
 
 
+def _left_label(grid: dict[Key, Any], row: int, column: int) -> str:
+    """The first text left of the cell in its row (its line's name)."""
+    for left in range(column - 1, 0, -1):
+        if _text(grid.get((row, left))):
+            return str(grid[(row, left)])
+    return ""
+
+
+def _line_names(book: _Book, sheet: str) -> dict[str, dict[int, list[int]]]:
+    """Per normalised line name of a sheet, the rows it names and the columns
+    of the values (typed numbers or formulas) on each."""
+    grid = book.grids[sheet]
+    names: dict[str, dict[int, list[int]]] = {}
+    for (row, column), value in sorted(grid.items()):
+        if not (_number(value) or (row, column) in book.formulas[sheet]):
+            continue
+        name = _normal(_left_label(grid, row, column))
+        if name:
+            names.setdefault(name, {}).setdefault(row, []).append(column)
+    return names
+
+
+def _other_labels(book: _Book) -> list[Finding]:
+    """A formula that copies one cell, whose own label (its line's name or its
+    column's) names exactly one line of the sheet it reads, while the cell it
+    reads is on a line of another name: a summary column "total" reading a
+    line beside the total. Two labels of the file compared, exactly."""
+    names: dict[str, dict[str, dict[int, list[int]]]] = {}
+    findings: list[Finding] = []
+    for sheet in book.order:
+        grid = book.grids[sheet]
+        for key, (areas, _, _, abstract) in book.parsed[sheet].items():
+            if len(areas) != 1 or areas[0] is None or abstract != "@":
+                continue
+            target, left, top, right, bottom = areas[0]
+            if (left, top) != (right, bottom) or target not in book.grids:
+                continue
+            found = _normal(_left_label(book.grids[target], top, left))
+            if not found:
+                continue
+            own = [
+                label
+                for label in (
+                    _left_label(grid, *key),
+                    _label(grid, key[0], key[1], across=True),
+                )
+                if label
+            ]
+            if any(_normal(label) == found for label in own):
+                continue
+            if target not in names:
+                names[target] = _line_names(book, target)
+            for label in own:
+                lines = names[target].get(_normal(label), {})
+                lines = {
+                    row: columns
+                    for row, columns in lines.items()
+                    if not (target == sheet and row == key[0])
+                }
+                if len(lines) != 1:
+                    continue
+                row, columns = next(iter(lines.items()))
+                if row == top:
+                    continue
+                column = left if left in columns else columns[0]
+                findings.append(
+                    Finding(
+                        LABEL,
+                        sheet,
+                        _coordinate(*key),
+                        target,
+                        _coordinate(top, left),
+                        _short(_left_label(book.grids[target], top, left)),
+                        _short(label),
+                        _coordinate(row, column),
+                        view=_line(book, sheet, key),
+                    )
+                )
+                break
+    return findings
+
+
 def _empty(
     book: _Book, sheet: str, key: Key, depth: int, visited: set[tuple[str, int, int]]
 ) -> bool | None:
@@ -731,7 +847,7 @@ def _empty_inputs(book: _Book) -> list[Finding]:
         return []
     findings: list[Finding] = []
     for sheet in book.order:
-        for key, (areas, _, _) in book.parsed[sheet].items():
+        for key, (areas, _, _, _) in book.parsed[sheet].items():
             if not areas or any(area is None for area in areas):
                 continue
             if all(
@@ -768,7 +884,8 @@ def findings(raw: bytes) -> list[Finding]:
     parallel: list[Finding] = []
     for members in _groups(book):
         parallel += _misaligned(book, members) + _short_ranges(book, members)
-    for finding in _stops_short(book) + _beside_totals(book) + parallel:
+    structural = _stops_short(book) + _beside_totals(book) + _other_labels(book)
+    for finding in structural + parallel:
         found.setdefault(
             (
                 finding.code,

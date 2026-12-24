@@ -131,13 +131,17 @@ a cell is the first text left of it in its row, else above it in its column),
 showing repeated sheets once; `formula_values` and `workbook_text` give what
 each formula cell shows, so models read values, never formula text.
 `findings` returns, with structural rules only: `aggregate_range_leaves_out_cells`
-(a range in the formula's own column or row stops before typed numbers lying
-between it and the formula, or below the first number of its block when
-nothing reads it), `reference_beside_total` (a formula adding or subtracting
-only typed lines that each sit right beside the formula totalling their
-column), `parallel_reference_misaligned` (formulas reading the same cell of at
-least three sheets, in one formula or in formulas of the same shape, where
-most sheets label that cell alike and one does not), `parallel_range_misses_row`
+(typed numbers fill the range's own column, or row, from its end to the
+formula's row, wherever the formula is, or sit right above the first number of
+its block when nothing reads them), `reference_beside_total` (a formula adding
+or subtracting only typed lines that each sit on the row beside a formula
+totalling their column), `reference_reads_other_line` (a formula copying one
+cell whose own label, its line's or its column's, is exactly the name of
+another single line of the sheet it reads), `parallel_reference_misaligned`
+(formulas of one column or row of a sheet, of the same shape, each reading
+another sheet, or the references of one sum, where most cells read share a
+label and one does not; never grouped by the address read, since sheets of
+different lengths keep their totals at different rows), `parallel_range_misses_row`
 (a range of such a group stops above a typed number on one sheet only) and,
 in a workbook without any typed number, `formula_reads_only_empty_cells`.
 Publication (`project_document_tools.substance_check`) refuses each kind once

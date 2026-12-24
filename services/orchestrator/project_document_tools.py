@@ -310,6 +310,10 @@ SUBSTANCE_HELP = {
         "{suggestion}, the formula that totals its column: the formula "
         "probably means {suggestion}"
     ),
+    "reference_reads_other_line": (
+        'it copies {target} of sheet {target_sheet}, on the line "{found}", '
+        'while its own label "{expected}" names the line of {suggestion} there'
+    ),
     "parallel_reference_misaligned": (
         "the same cell is read on {sheets} sheets, and row {row} of sheet "
         '{target_sheet} is "{found}" where the others are "{expected}": a row '
@@ -339,10 +343,23 @@ SUBSTANCE_NOTE = (
 SUBSTANCE_LISTED = 6
 
 
+def substance_listed(found: list[Any]) -> list[Any]:
+    """The findings to name, each kind first: twelve months repeat one kind
+    of finding, which hid the others from the writer."""
+    rank: dict[str, int] = {}
+    ordered = []
+    for index, item in enumerate(found):
+        rank[item.code] = rank.get(item.code, -1) + 1
+        ordered.append((rank[item.code], index, item))
+    return [item for _, _, item in sorted(ordered, key=lambda entry: entry[:2])][
+        :SUBSTANCE_LISTED
+    ]
+
+
 def substance_refusal(found: list[Any]) -> str:
     """The findings, each with its reason, what it means and what it reads."""
     parts = []
-    for item in found[:SUBSTANCE_LISTED]:
+    for item in substance_listed(found):
         there = (
             f'; "{item.expected}" is at {item.suggestion} there'
             if item.code == "parallel_reference_misaligned" and item.suggestion
@@ -406,7 +423,7 @@ def substance_check(tools: Any, raw: bytes, publication_seconds: float) -> str:
         )
         raise ValueError(substance_refusal(found))
     return SUBSTANCE_NOTE.format(
-        reasons="; ".join(item.reason for item in found[:SUBSTANCE_LISTED])
+        reasons="; ".join(item.reason for item in substance_listed(found))
     )
 
 
