@@ -67,8 +67,11 @@ def full_script(body: str, suffix: str) -> str:
     kind = suffix.lstrip(".")
     return (
         f'builder.OpenFile("empty/new.{kind}");\n'
+        # Through eval, a syntax error is caught as well: written inline, it
+        # stopped the whole script and the engine reported only its exit code
+        # (staging 369, five failed builds in a row with nothing to correct).
         "try {\n"
-        f"{body}\n"
+        f"eval({json.dumps(body)});\n"
         "} catch (error) {\n"
         f"{_caught(suffix)}\n"
         "}\n"
