@@ -159,15 +159,29 @@ DESCRIPTIONS["build_office_file"] = (
 )
 
 
+# The workspace form of a publication (workspace_call), said where it applies.
+WORKSPACE_FORM = (
+    " A file in the workspace is named by its workspace path (budget.xlsx or "
+    "/workspace/budget.xlsx). Without content, title and formulas do not "
+    "apply: the file is delivered as built, a workbook with the values its "
+    "formulas compute."
+)
+
+
 def declarations() -> list[dict[str, object]]:
-    from services.orchestrator import office_build
+    from services.orchestrator import office_build, use_evidence
 
     return [
         dict(
             type="function",
             function=dict(
                 name=name,
-                description=DESCRIPTIONS[name],
+                description=DESCRIPTIONS[name]
+                + (
+                    WORKSPACE_FORM
+                    if name == "publish_document" and use_evidence.enabled()
+                    else ""
+                ),
                 parameters=(
                     ModelPublish if name == "publish_document" else schema
                 ).model_json_schema(),
@@ -546,6 +560,10 @@ async def _execute(
     tools: Any, name: str, arguments: str, timeout: float
 ) -> dict[str, Any]:
     value = json.loads(arguments)
+    from services.orchestrator import use_evidence
+
+    if use_evidence.enabled() and isinstance(value, dict):
+        value = workspace_call(name, value)
     markdown_input = (
         name == "publish_document"
         and isinstance(value, dict)
@@ -624,6 +642,54 @@ async def _execute(
     result = await tools.workspace.invoke(name, payload, timeout)
     await tools.execution.check()
     return dict(result)
+
+
+# A path the publication cannot take, with the form it takes.
+INVALID_PATH = (
+    "invalid_deliverable_path: {path} is not a path the file can be published "
+    "under. Give its path inside the workspace, as the workspace names it "
+    "(report.xlsx, reports/report.xlsx or /workspace/report.xlsx; never ..), "
+    "ending in one of {formats}."
+)
+
+
+def workspace_call(name: str, value: dict[str, Any]) -> dict[str, Any]:
+    """The arguments of a call about a workspace file, in their one form.
+
+    After the agent used a file at /workspace/report.xlsx (use_file, a
+    command), it published that path and was refused as an invalid path, and
+    a file built in the workspace sent with the title or formulas of the
+    content form was refused as unknown fields, several times in a row
+    (staging 375). The same file under its other spellings is the workspace
+    path; without content, title and formulas have nothing to shape (the file
+    is delivered as built) and an empty content is no content.
+    """
+    if name not in {"publish_document", "build_office_file"}:
+        return value
+    from services.orchestrator import use_evidence
+
+    result = dict(value)
+    given = result.get("path")
+    if isinstance(given, str) and given.startswith(("/workspace/", "./")):
+        inside = use_evidence.relative(given)
+        if inside:
+            result["path"] = inside
+    if name != "publish_document":
+        return result
+    content = result.get("content")
+    if isinstance(content, str) and not content.strip():
+        result.pop("content")
+    if result.get("content") is None and result.get("slides") is None:
+        ignored = sorted(key for key in ("title", "formulas") if key in result)
+        for key in ignored:
+            result.pop(key)
+        if ignored:
+            logging.getLogger(__name__).info(
+                json.dumps(
+                    {"event": "workspace_file_fields_ignored", "fields": ignored}
+                )
+            )
+    return result
 
 
 async def build_and_publish(
@@ -887,6 +953,15 @@ async def publish(
         or "\\" in args["path"]
         or path.suffix not in PUBLISHED_SUFFIXES
     ):
+        from services.orchestrator import use_evidence
+
+        if use_evidence.enabled():
+            raise ValueError(
+                INVALID_PATH.format(
+                    path=json.dumps(str(args["path"])[:200]),
+                    formats=", ".join(PUBLISHED_SUFFIXES),
+                )
+            )
         raise ValueError("Invalid deliverable path or format")
     wanted = getattr(tools, "requested_suffix", None)
     if wanted and path.suffix != wanted and not tools.deliverables:
@@ -1019,6 +1094,10 @@ async def publish(
     from services.orchestrator import use_evidence
 
     used = ""
+    # The bytes the agent built and can use; a workbook is published with the
+    # values its formulas compute (spreadsheet_values.py), and its uses are
+    # those of the bytes built, so the recalculation never voids them.
+    made = bytes(document.content)
     if use_evidence.of(tools) is not None:
         used = (
             use_evidence.relative(args["path"])
@@ -1027,6 +1106,16 @@ async def publish(
                 tools, str(path), document.content, remaining()
             )
         )
+        if path.suffix == ".xlsx":
+            from services.orchestrator import spreadsheet_values
+
+            document = await spreadsheet_values.computed(
+                tools,
+                document,
+                from_workspace=from_workspace,
+                seconds=checks_end - time.monotonic(),
+            )
+            use_evidence.derived(tools, document.content, made)
     if (
         content is not None
         and path.suffix == ".xlsx"
@@ -1053,7 +1142,7 @@ async def publish(
     use_evidence.gate(
         tools,
         used,
-        document.content,
+        made,
         may_refuse=getattr(tools, "deliverable_refused", False) is not True
         and repair_fits(tools, time.monotonic() - began),
         exact=path.suffix not in TEXT_MIMES,
@@ -1383,6 +1472,8 @@ async def publish(
         )
     ]
     tools.deliverables.append(receipt)
+    # The workspace file this publication delivered (use_evidence.py).
+    use_evidence.delivered(tools, used, made)
     return dict(
         deliverable=receipt,
         text=links,
