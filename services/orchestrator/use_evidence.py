@@ -60,11 +60,15 @@ MATERIALIZE_BYTES = 16 * 1024 * 1024
 MATERIALIZE_SECONDS = 60.0
 
 USE_NOT_SHOWN = (
-    "use_not_shown: Before publishing, use this file the way the person will "
-    "use it (for example change an input and recompute, open and operate it, "
-    "render and count its pages), with use_file, use_app or run_command on "
-    "{path} in the workspace, then publish it."
+    "use_not_shown: Before publishing, use the file at {path} in the workspace "
+    "the way the person will use it (for example change an input and "
+    "recompute, open and operate it, render and count its pages), with "
+    "use_file, use_app or run_command. A use counts for the exact content it "
+    "used: if you change or rebuild the file afterwards, use it again before "
+    "publishing. Then publish it."
 )
+# Said when the file was used, but not in its current content.
+CHANGED = " This file changed since you last used it."
 # A file built in the workspace is published from there byte for byte; one
 # written from content is the same file when the same content is sent again.
 EXACT = (
@@ -105,6 +109,12 @@ class UseEvidence:
     placed: dict[str, str] = field(default_factory=dict)
     # The copy the current publication call wrote, named in its result.
     last_placed: str | None = None
+    # Workspace files a publication delivered (path -> sha256 of the bytes
+    # built): the agent's own file, delivered, is not saved again either.
+    delivered: dict[str, set[str]] = field(default_factory=dict)
+    # A published file derived from the bytes built (a recalculated
+    # workbook, spreadsheet_values.py): its sha256 -> that of the bytes built.
+    derived: dict[str, str] = field(default_factory=dict)
 
     def add(self, path: str, use: Use) -> None:
         kept = self.uses.setdefault(path, [])
@@ -379,7 +389,27 @@ def placed_copy(tools: Any, path: str, content: bytes) -> bool:
     evidence = of(tools)
     if evidence is None:
         return False
-    return evidence.placed.get(relative(path)) == hashlib.sha256(content).hexdigest()
+    key = relative(path)
+    found = hashlib.sha256(content).hexdigest()
+    return evidence.placed.get(key) == found or found in evidence.delivered.get(key, ())
+
+
+def derived(tools: Any, published: bytes, built: bytes) -> None:
+    """Record that a publication carries other bytes than those built."""
+    evidence = of(tools)
+    if evidence is None or published == built:
+        return
+    evidence.derived[hashlib.sha256(published).hexdigest()] = hashlib.sha256(
+        built
+    ).hexdigest()
+
+
+def delivered(tools: Any, path: str, built: bytes) -> None:
+    """Record the workspace file a publication delivered."""
+    evidence = of(tools)
+    if evidence is None or not path:
+        return
+    evidence.delivered.setdefault(path, set()).add(hashlib.sha256(built).hexdigest())
 
 
 def gate(
@@ -396,6 +426,8 @@ def gate(
     if evidence is None or not path:
         return
     found = hashlib.sha256(content).hexdigest()
+    # Uses of the bytes built count for a file derived from them.
+    found = evidence.derived.get(found, found)
     evidence.known[path] = found
     seen = evidence.summaries(path, found)
     tools.file_uses = seen
@@ -413,7 +445,9 @@ def gate(
             )
         )
         raise ValueError(
-            USE_NOT_SHOWN.format(path=path) + (EXACT.format(path=path) if exact else "")
+            USE_NOT_SHOWN.format(path=path)
+            + (CHANGED if evidence.uses.get(path) else "")
+            + (EXACT.format(path=path) if exact else "")
         )
     log.warning(
         json.dumps(

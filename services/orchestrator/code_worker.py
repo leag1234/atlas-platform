@@ -231,6 +231,8 @@ def perform(root: Path, action: str, args: dict[str, Any]) -> dict[str, Any]:
         return document_tool(root, action, args)
     if action == "use_file":
         return use_file_action(root, args)
+    if action == "recalculate":
+        return recalculate_action(args)
     if action == "import":
         count = extract(base64.b64decode(args["archive"], validate=True), root)
         git(root, "init")
@@ -1127,6 +1129,97 @@ def use_file_action(root: Path, args: dict[str, Any]) -> dict[str, Any]:
         if str(exc).startswith(("path_", "absolute_path_", "symlinks_")):
             return {"error": str(exc)}
         return {"error": "file_unreadable", "detail": type(exc).__name__}
+    except Exception as exc:  # noqa: BLE001 - corrupt files raise anything
+        return {"error": "file_unreadable", "detail": type(exc).__name__}
+
+
+# Two values of one formula cell are the same result (the engine and the
+# writer of the file may round the last digits differently).
+RECALC_TOLERANCE = 1e-9
+
+
+def recalc_same(before: Any, after: Any) -> bool:
+    import math
+
+    if before in (None, "") and after in (None, ""):
+        return True
+    numbers = (int, float)
+    if (
+        isinstance(before, numbers)
+        and isinstance(after, numbers)
+        and not isinstance(before, bool)
+        and not isinstance(after, bool)
+    ):
+        return math.isclose(
+            before, after, rel_tol=RECALC_TOLERANCE, abs_tol=RECALC_TOLERANCE
+        )
+    return bool(before == after)
+
+
+def recalculate(args: dict[str, Any]) -> dict[str, Any]:
+    """A workbook as the office engine computes it (use_file's recalculation).
+
+    The bytes come in the arguments; nothing in the workspace is read or
+    written. When every formula cell already holds the value the engine
+    computes, the workbook is kept as it is ("recalculated": false); otherwise
+    the engine's file is returned, once it is checked to keep the sheets and
+    the formulas of the workbook.
+    """
+    import hashlib
+    import shutil
+    import tempfile
+
+    import openpyxl
+
+    raw = base64.b64decode(str(args["content"]), validate=True)
+    if not 0 < len(raw) <= 16 * 1024 * 1024:
+        raise UseError("file_size_limit")
+    deadline = time.monotonic() + min(
+        USE_SECONDS, float(args.get("timeout_seconds") or USE_SECONDS)
+    )
+    work = Path(tempfile.mkdtemp(prefix="atlas-recalc-"))
+    try:
+        source = work / "file.xlsx"
+        source.write_bytes(raw)
+        book = openpyxl.load_workbook(source)
+        formulas, truncated = use_formulas(book)
+        keys = list(formulas)
+        if not keys:
+            return {"recalculated": False, "formula_cells": 0}
+        before = use_values(source, keys)
+        (converted,) = office_convert([source], "xlsx", work / "out", work, deadline)
+        after = use_values(converted, keys)
+        missing = sum(1 for key in keys if before[key] in (None, ""))
+        changed = sum(1 for key in keys if not recalc_same(before[key], after[key]))
+        counts = {
+            "formula_cells": len(keys),
+            "missing": missing,
+            "changed": changed,
+            "scan_truncated": truncated,
+        }
+        if not changed:
+            return {"recalculated": False, **counts}
+        again = openpyxl.load_workbook(converted)
+        kept, _ = use_formulas(again)
+        if again.sheetnames != book.sheetnames or len(kept) < len(keys):
+            raise UseError("recalculation_changed_the_workbook")
+        content = converted.read_bytes()
+        return {
+            "recalculated": True,
+            "content": base64.b64encode(content).decode(),
+            "sha256": hashlib.sha256(content).hexdigest(),
+            **counts,
+        }
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def recalculate_action(args: dict[str, Any]) -> dict[str, Any]:
+    """recalculate with every failure as a bounded error (use_file_action)."""
+    try:
+        return recalculate(args)
+    except UseError as exc:
+        return {"error": str(exc)[:600]}
     except Exception as exc:  # noqa: BLE001 - corrupt files raise anything
         return {"error": "file_unreadable", "detail": type(exc).__name__}
 
