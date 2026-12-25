@@ -38,6 +38,9 @@ class ProjectWorkTests(ProjectIsolationTests):
             {
                 "ATLAS_DATA_ROOT": temporary.name + "/blobs",
                 "ATLAS_CODE_STATE_DIR": temporary.name + "/state",
+                # The scripted turns publish without using their file: the
+                # use gate has its own tests (test_use_evidence.py).
+                "ATLAS_USE_GATE": "0",
             },
         )
         paths.start()

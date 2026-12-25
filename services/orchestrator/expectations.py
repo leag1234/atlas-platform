@@ -934,7 +934,11 @@ JUDGE_SYSTEM = (
     "the event happened. The facts, when given, were measured by code on the built "
     "file (its pages as printed, its slides, its words): they are true, and "
     "a length, a page count or a slide count is decided from them, never "
-    "from the text. A quantity stated per page, slide, sheet, card or "
+    "from the text. The facts' observed_uses, when given, are what was "
+    "executed on this exact file before delivery (a command or action and "
+    "its output, recorded by code): a requirement they show working or "
+    "failing is decided from them too. "
+    "A quantity stated per page, slide, sheet, card or "
     "section is checked on each unit, never on the file's total; the "
     "evidence gives that unit's measure. The facts' units, when given, list "
     "each slide or section of the built file in order, with its headings, "
@@ -1876,6 +1880,8 @@ class TurnLedger:
     failed_calls: list[str] = field(default_factory=list)
     # The checks of the latest file of the turn (documents: saved with it).
     last_results: list[Result] = field(default_factory=list)
+    # The uses of the file being checked (use_evidence.py), for the judge.
+    uses: list[str] = field(default_factory=list)
 
     @property
     def checks(self) -> bool:
@@ -2224,6 +2230,8 @@ class TurnLedger:
         }
         if code_failed and (units := unit_facts(view)) is not None:
             facts["units"] = units
+        if self.uses:
+            facts["observed_uses"] = list(self.uses)
         judged = await self.judge(
             to_judge,
             text,
@@ -2681,6 +2689,9 @@ async def document_check(
                 )
             )
         left = seconds - (time.monotonic() - started)
+    from services.orchestrator import use_evidence
+
+    turn.uses = use_evidence.current(tools)
     results = await turn.check_document(
         content, text, left, measures, PurePosixPath(name).name, view
     )

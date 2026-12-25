@@ -466,6 +466,7 @@ async def save_new_files(
 async def _export_and_save_new_files(
     execution: Any, workspace: Any, tools: Any, base: Any
 ) -> tuple[dict[str, Any], dict[str, bytes]]:
+    from services.orchestrator import use_evidence
     from services.orchestrator.terminal_client import ProjectPublisher, VerifiedDocument
     from services.retrieval.project_identity import ProjectError
 
@@ -484,9 +485,18 @@ async def _export_and_save_new_files(
         return report, {}
     bases = base_workspace_paths(base)
     new_paths, modified, binary = parse_patch(str(exported.get("patch") or ""))
-    report["modified"] = modified
     contents = archive_files(base64.b64decode(exported["archive"], validate=True))
     new_paths = nested_repository_files(new_paths, contents)
+    # A project file Atlas wrote over for a publication is that publication's,
+    # and the area the harness owns holds no project file (use_evidence.py).
+    report["modified"] = [
+        path
+        for path in modified
+        if not use_evidence.harness_file(path)
+        and not (
+            path in contents and use_evidence.placed_copy(tools, path, contents[path])
+        )
+    ]
     status, folders = await execution.broker.public("GET", "folders")
     if status != 200:
         report["error"] = "folders_unavailable"
@@ -504,6 +514,11 @@ async def _export_and_save_new_files(
         list(folders["items"])
     )
     for path in new_paths:
+        if use_evidence.harness_file(path):
+            # What the instruments wrote while the agent used a file (pages
+            # drawn, for example): the harness's, never a project file.
+            report["skipped"].append({"path": path, "reason": "harness_area"})
+            continue
         placed = place(path, set(folders_by_id), default)
         if placed is None:
             report["skipped"].append({"path": path, "reason": "unknown_folder"})
@@ -511,6 +526,11 @@ async def _export_and_save_new_files(
         relative = placed[1]
         folder_id = default or placed[0]
         if path in bases:
+            continue
+        if path in contents and use_evidence.placed_copy(tools, path, contents[path]):
+            # Atlas wrote it for the agent to use before publication: its
+            # publication delivered it, or refused it (use_evidence.py).
+            report["skipped"].append({"path": path, "reason": "publication_copy"})
             continue
         numbered = bool(getattr(tools, "numbered_copies", False))
         if numbered:

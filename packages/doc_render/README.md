@@ -146,7 +146,8 @@ different lengths keep their totals at different rows), `parallel_range_misses_r
 in a workbook without any typed number, `formula_reads_only_empty_cells`.
 Publication (`project_document_tools.substance_check`) refuses each kind once
 per turn, when the turn has time for the repair, with each formula as the
-view shows it; then the file is published with a note for the answer.
+view shows it; then the file is published and the findings are logged
+(`publish_kept_after_refusal`), with no note asking the person to check it.
 `ATLAS_FILE_SUBSTANCE=off` restores formula text and no check.
 
 A table has up to 60 columns in XLSX, where it is not laid out on pages, and up

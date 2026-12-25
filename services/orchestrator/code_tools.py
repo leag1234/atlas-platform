@@ -695,6 +695,15 @@ class WorkTools(CodeTools):
                 await self.sink({"project": persisted})
 
     async def execute(self, call: Call, timeout: float) -> Message:
+        # Every result is read for uses of a deliverable (use_evidence.py).
+        from services.orchestrator import use_evidence
+
+        use_evidence.of(self, create=True)
+        result = await self.execute_call(call, timeout)
+        await use_evidence.observe(self, call.name, call.arguments, result)
+        return result
+
+    async def execute_call(self, call: Call, timeout: float) -> Message:
         await self.execution.check()
         from services.orchestrator.api_key_edge import key_call
         from services.orchestrator.connectors import connector_call
