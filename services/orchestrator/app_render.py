@@ -69,6 +69,13 @@ MINIMUM_SECONDS = 6.0
 # The container's own hard limit: the longest check, plus a margin for the
 # browser's start and the worker's final report.
 CONTAINER_SECONDS = CHECK_SECONDS + ASSERT_SECONDS + MINIMUM_SECONDS
+# use(): the agent's own steps on the page (use_app), at most USE_STEPS, all
+# within USE_SECONDS (browser start included).
+USE_SECONDS = 25.0
+USE_STEPS = 30
+USE_CONTAINER_SECONDS = USE_SECONDS + MINIMUM_SECONDS
+# A container older than this is an orphan, whichever kind of run started it.
+REAP_AFTER_SECONDS = max(CONTAINER_SECONDS, USE_CONTAINER_SECONDS)
 LOAD_MS = 6000
 SETTLE_MS = 800
 CLICKS = 3
@@ -179,7 +186,9 @@ def served(document: str) -> bytes:
     return preview_body(document.encode("utf-8"))
 
 
-def _command(name: str, source: str, config: str) -> list[str]:
+def _command(
+    name: str, source: str, config: str, limit: float = CONTAINER_SECONDS
+) -> list[str]:
     if mode() == "local":
         return [sys.executable, "-I", "-c", source, config]
     return [
@@ -218,7 +227,7 @@ def _command(name: str, source: str, config: str) -> list[str]:
         "timeout",
         "-s",
         "KILL",
-        str(int(CONTAINER_SECONDS)),
+        str(int(limit)),
         "python",
         "-I",
         "-c",
@@ -276,7 +285,7 @@ async def reap_orphans() -> None:
             except ValueError:
                 continue
             age = (datetime.now(timezone.utc) - created_at).total_seconds()
-            if age <= CONTAINER_SECONDS:
+            if age <= REAP_AFTER_SECONDS:
                 continue
             log.warning("app_render_orphan_removed name=%s age=%s", identifier, age)
             await _remove(identifier)
@@ -297,6 +306,7 @@ async def _run(
     document: bytes,
     seconds: float,
     config: dict[str, object] | None = None,
+    limit: float = CONTAINER_SECONDS,
 ) -> tuple[list[str], dict[str, Any] | None]:
     """The stages seen and the worker's result (None when it gave none)."""
     name = "atlas-app-render-" + uuid.uuid4().hex[:12]
@@ -304,6 +314,7 @@ async def _run(
         name,
         WORKER.read_text(encoding="utf-8"),
         json.dumps(config if config is not None else settings()),
+        limit,
     )
     local = mode() == "local"
     process = await asyncio.create_subprocess_exec(
@@ -463,6 +474,66 @@ async def check(
         report.ms,
     )
     return report
+
+
+def use_settings(steps: list[dict[str, Any]], read: list[str]) -> dict[str, object]:
+    """The worker's settings for use(): the agent's steps and what to report."""
+    return {
+        "use": {
+            "steps": list(steps)[:USE_STEPS],
+            "read": list(read),
+            # Steps stop here; the browser start and the final report fit in
+            # the rest of USE_SECONDS.
+            "budget_ms": int((USE_SECONDS - MINIMUM_SECONDS) * 1000),
+        },
+        "load_ms": LOAD_MS,
+    }
+
+
+async def use(
+    document: bytes,
+    steps: list[dict[str, Any]],
+    read: list[str],
+    seconds: float = USE_SECONDS,
+) -> dict[str, Any]:
+    """Use the page as the person will: open the file itself (not the side
+    view's sandboxed copy, so storage is real and survives a reload), run the
+    agent's steps (click, set, key, reload, wait) and return the state after
+    each, with page errors, blocked requests and dialogs. Same container and
+    isolation as check(); never remembered, each call is a fresh browser."""
+    if mode() == "off":
+        return {"error": "app_runtime_unavailable", "reason": "off"}
+    seconds = min(seconds, USE_SECONDS)
+    if seconds < MINIMUM_SECONDS:
+        return {"error": "app_runtime_unavailable", "reason": "deadline"}
+    started = time.monotonic()
+    try:
+        async with asyncio.timeout(seconds):
+            await _gate().acquire()
+    except TimeoutError:
+        return {"error": "app_runtime_unavailable", "reason": "busy"}
+    try:
+        left = seconds - (time.monotonic() - started)
+        stages, result = await _run(
+            document, left, use_settings(steps, read), USE_CONTAINER_SECONDS
+        )
+    except OSError as error:
+        log.warning("app_use_unavailable error=%s", type(error).__name__)
+        return {"error": "app_runtime_unavailable", "reason": "runtime"}
+    finally:
+        _gate().release()
+    if result is None:
+        if "loaded" in stages:
+            # The page loaded, then a step never returned (an endless loop).
+            return {
+                "error": "app_not_responding",
+                "ms": int(_ms(started)),
+                "limit_seconds": seconds,
+            }
+        log.warning("app_use_unavailable stages=%s", ",".join(stages) or "-")
+        return {"error": "app_runtime_unavailable", "reason": "runtime"}
+    log.info("app_use steps=%d ms=%d", len(steps), _ms(started))
+    return result
 
 
 def _ms(started: float) -> float:

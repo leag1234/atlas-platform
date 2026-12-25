@@ -198,6 +198,10 @@ def declarations(*, scoped: bool = False) -> list[dict[str, object]]:
 
         if work_pictures.enabled():
             result.append(work_pictures.declaration())
+        from services.orchestrator import use_tools
+
+        if use_tools.enabled():
+            result.extend(use_tools.declarations())
     return result + (project_document_tools.declarations() if scoped else [])
 
 
@@ -864,6 +868,29 @@ class WorkTools(CodeTools):
                 result = dict(exc.body)
             except (ValueError, OSError, RuntimeError, TimeoutError) as exc:
                 result = {"error": redact(str(exc)) or "document_tool_timeout"}
+            await self.emit(
+                "tool",
+                tool=call.name,
+                label=call.name,
+                status="failed" if result.get("error") else "completed",
+                output=result,
+            )
+            return dict(trust="untrusted", **result)
+        from services.orchestrator import use_tools
+
+        if call.name in use_tools.NAMES and use_tools.enabled():
+            await self.emit(
+                "tool", tool=call.name, label=call.name, status="running", output={}
+            )
+            try:
+                async with asyncio.timeout(timeout):
+                    result = redact(
+                        await use_tools.execute(
+                            self, call.name, call.arguments, timeout
+                        )
+                    )
+            except (ValueError, OSError, RuntimeError, TimeoutError) as exc:
+                result = {"error": redact(str(exc)) or "use_tool_timeout"}
             await self.emit(
                 "tool",
                 tool=call.name,

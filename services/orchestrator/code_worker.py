@@ -229,6 +229,8 @@ def command(root: Path, text: str, timeout: float, memory_mb: int) -> dict[str, 
 def perform(root: Path, action: str, args: dict[str, Any]) -> dict[str, Any]:
     if action in {"read_document", "convert_document", "compare_documents"}:
         return document_tool(root, action, args)
+    if action == "use_file":
+        return use_file_action(root, args)
     if action == "import":
         count = extract(base64.b64decode(args["archive"], validate=True), root)
         git(root, "init")
@@ -689,6 +691,444 @@ def document_convert(root: Path, args: dict[str, Any]) -> dict[str, Any]:
         validation=dict(readable=True, fidelity="text", published=False),
         warnings=warnings[:20],
     )
+
+
+# use_file: open a workspace file as the person will, without changing it. A
+# spreadsheet is recalculated by the office engine (after optional edits on a
+# copy); a document or deck is laid out into pages. Everything runs on copies
+# in a temporary folder; rendered pages go to out/use/ in the workspace.
+USE_SECONDS = 60.0
+USE_FORMULAS = 150
+USE_READ_CELLS = 500
+USE_TEXT = 4000
+USE_PAGE_TEXT = 600
+USE_PAGES = 20
+USE_SCAN_CELLS = 400000
+USE_KINDS = {
+    ".xlsx": "spreadsheet",
+    ".xlsm": "spreadsheet",
+    ".ods": "spreadsheet",
+    ".docx": "pages",
+    ".odt": "pages",
+    ".pptx": "pages",
+    ".odp": "pages",
+    ".pdf": "pages",
+}
+# The office engine recalculates every formula when it loads a file (0 =
+# always), never trusting the values cached in it.
+RECALC_PROFILE = """<?xml version="1.0" encoding="UTF-8"?>
+<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<item oor:path="/org.openoffice.Office.Calc/Formula/Load"><prop oor:name="OOXMLRecalcMode" oor:op="fuse"><value>0</value></prop></item>
+<item oor:path="/org.openoffice.Office.Calc/Formula/Load"><prop oor:name="ODFRecalcMode" oor:op="fuse"><value>0</value></prop></item>
+</oor:items>
+"""
+
+
+class UseError(ValueError):
+    """A bounded, model-readable reason use_file could not open the file."""
+
+
+def use_bounded(argv: list[str], seconds: float, cwd: Path) -> None:
+    """Run a helper program in its own process group, killed at the deadline."""
+    if seconds <= 1:
+        raise UseError("use_file_timeout")
+    process = subprocess.Popen(
+        argv,
+        cwd=cwd,
+        env={
+            "PATH": "/usr/local/bin:/usr/bin:/bin",
+            "HOME": str(cwd),
+            "LANG": "C.UTF-8",
+        },
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        process.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        raise UseError("use_file_timeout") from None
+    finally:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
+
+
+def office_convert(
+    sources: list[Path], to: str, outdir: Path, work: Path, deadline: float
+) -> list[Path]:
+    """Open each file in the office engine (formulas recalculated) and save it
+    as `to` in outdir. Returns the converted files, in the order given."""
+    import shutil
+
+    program = shutil.which("soffice") or shutil.which("libreoffice")
+    if program is None:
+        raise UseError("office_engine_unavailable")
+    profile = work / "profile"
+    user = profile / "user"
+    user.mkdir(parents=True, exist_ok=True)
+    (user / "registrymodifications.xcu").write_text(RECALC_PROFILE)
+    outdir.mkdir(parents=True, exist_ok=True)
+    use_bounded(
+        [
+            program,
+            "-env:UserInstallation=" + profile.as_uri(),
+            "--headless",
+            "--norestore",
+            "--nolockcheck",
+            "--convert-to",
+            to,
+            "--outdir",
+            str(outdir),
+            *[str(source) for source in sources],
+        ],
+        deadline - time.monotonic(),
+        work,
+    )
+    results = [outdir / (source.stem + "." + to.split(":", 1)[0]) for source in sources]
+    if not all(result.is_file() and result.stat().st_size for result in results):
+        raise UseError("office_conversion_failed")
+    return results
+
+
+def use_plain(value: Any) -> Any:
+    """A cell value as JSON: dates as ISO text, non-finite numbers as text."""
+    import math
+
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else str(value)
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return str(value)
+
+
+def use_formula_text(value: Any) -> str | None:
+    """The formula a cell holds (openpyxl, not data_only), else None."""
+    text = getattr(value, "text", None)  # array formulas
+    if isinstance(text, str):
+        return text if text.startswith("=") else "=" + text
+    if isinstance(value, str) and value.startswith("="):
+        return value
+    return None
+
+
+def use_formulas(book: Any) -> tuple[dict[str, str], bool]:
+    """Every formula cell by "Sheet!A1", and whether the scan stopped early."""
+    found: dict[str, str] = {}
+    scanned = 0
+    for sheet in book.worksheets:
+        for row in sheet.iter_rows():
+            for cell in row:
+                scanned += 1
+                if scanned > USE_SCAN_CELLS:
+                    return found, True
+                formula = use_formula_text(cell.value)
+                if formula is not None:
+                    found[sheet.title + "!" + cell.coordinate] = formula
+    return found, False
+
+
+def use_sheet(book: Any, name: str | None) -> Any:
+    if name is None or name == "":
+        return book.active
+    if name not in book.sheetnames:
+        raise UseError(
+            "unknown_sheet: " + name + "; sheets: " + ", ".join(book.sheetnames)[:500]
+        )
+    return book[name]
+
+
+def use_split(book: Any, reference: str) -> tuple[Any, str]:
+    """ "Sheet!A1:B4", "'My sheet'!C3" or "A1" (active sheet)."""
+    sheet_name, mark, cells = reference.rpartition("!")
+    if not mark:
+        return book.active, reference
+    if len(sheet_name) > 1 and sheet_name[0] == sheet_name[-1] == "'":
+        sheet_name = sheet_name[1:-1].replace("''", "'")
+    return use_sheet(book, sheet_name), cells
+
+
+def use_read(book: Any, references: list[str]) -> tuple[dict[str, Any], bool]:
+    from openpyxl.utils.cell import range_boundaries
+
+    values: dict[str, Any] = {}
+    count = 0
+    for reference in references:
+        sheet, cells = use_split(book, reference)
+        try:
+            low_col, low_row, high_col, high_row = range_boundaries(cells.upper())
+        except ValueError:
+            raise UseError("invalid_cell_reference: " + reference[:100]) from None
+        if None in (low_col, low_row, high_col, high_row):
+            raise UseError("invalid_cell_reference: " + reference[:100])
+        for row in sheet.iter_rows(
+            min_row=low_row, max_row=high_row, min_col=low_col, max_col=high_col
+        ):
+            for cell in row:
+                count += 1
+                if count > USE_READ_CELLS:
+                    return values, True
+                values[sheet.title + "!" + cell.coordinate] = use_plain(cell.value)
+    return values, False
+
+
+def use_values(path: Path, keys: list[str]) -> dict[str, Any]:
+    import openpyxl
+
+    book = openpyxl.load_workbook(path, data_only=True, read_only=False)
+    values: dict[str, Any] = {}
+    for key in keys:
+        sheet_name, _, coordinate = key.rpartition("!")
+        values[key] = (
+            use_plain(book[sheet_name][coordinate].value)
+            if sheet_name in book.sheetnames
+            else None
+        )
+    return values
+
+
+def use_spreadsheet(
+    source: Path, args: dict[str, Any], work: Path, deadline: float
+) -> tuple[dict[str, Any], Path]:
+    """Recalculate the file, and a copy with the edits applied, then compare."""
+    import openpyxl
+    from openpyxl.cell.cell import ERROR_CODES
+
+    inputs = work / "in"
+    inputs.mkdir()
+    if source.suffix.lower() == ".ods":
+        # openpyxl reads the Office Open XML form only.
+        (base,) = office_convert([source], "xlsx", work / "ods", work, deadline)
+    else:
+        base = source
+    before = inputs / "before.xlsx"
+    shutil_copy(base, before)
+    book = openpyxl.load_workbook(before)
+    formulas, scan_truncated = use_formulas(book)
+    edits = args.get("edits") or []
+    applied: list[dict[str, Any]] = []
+    paths = [before]
+    if edits:
+        for edit in edits:
+            sheet = use_sheet(book, edit.get("sheet"))
+            cell = sheet[str(edit["cell"]).upper()]
+            applied.append(
+                {
+                    "cell": sheet.title + "!" + cell.coordinate,
+                    "before": use_plain(cell.value),
+                    "after": use_plain(edit.get("value")),
+                }
+            )
+            cell.value = edit.get("value")
+        after = inputs / "after.xlsx"
+        book.save(after)
+        paths.append(after)
+        # A formula an edit wrote is a formula cell of the edited file.
+        formulas, scan_truncated = use_formulas(book)
+    converted = office_convert(paths, "xlsx", work / "out", work, deadline)
+    keys = list(formulas)
+    before_values = use_values(converted[0], keys)
+    after_values = use_values(converted[-1], keys)
+    result: dict[str, Any] = {
+        "kind": "spreadsheet",
+        "recalculated": True,
+        "sheets": book.sheetnames[:50],
+        "formula_cells": len(formulas),
+    }
+    listing = [
+        {"cell": key, "formula": formulas[key][:120], "value": after_values[key]}
+        for key in keys[:USE_FORMULAS]
+    ]
+    result["formulas"] = listing
+    result["formulas_truncated"] = len(keys) > USE_FORMULAS or scan_truncated
+    errors = [
+        {"cell": key, "value": after_values[key]}
+        for key in keys
+        if isinstance(after_values[key], str) and after_values[key] in ERROR_CODES
+    ]
+    result["formula_errors"] = errors[:USE_FORMULAS]
+    if edits:
+        result["edits"] = applied
+        changed = [
+            {"cell": key, "before": before_values[key], "after": after_values[key]}
+            for key in keys
+            if before_values[key] != after_values[key]
+        ]
+        result["changed"] = changed[:USE_FORMULAS]
+        result["changed_count"] = len(changed)
+        result["unchanged_count"] = len(keys) - len(changed)
+    references = args.get("read") or []
+    if references:
+        read_book = openpyxl.load_workbook(converted[-1], data_only=True)
+        result["read"], result["read_truncated"] = use_read(read_book, references)
+        if edits:
+            result["read_before"], _ = use_read(
+                openpyxl.load_workbook(converted[0], data_only=True), references
+            )
+    return result, converted[-1]
+
+
+def shutil_copy(source: Path, destination: Path) -> None:
+    import shutil
+
+    shutil.copyfile(source, destination)
+
+
+def use_pages(source: Path, work: Path, deadline: float) -> tuple[dict[str, Any], Path]:
+    """Lay the file out as pages (the office engine), count and read them."""
+    from pypdf import PdfReader
+
+    suffix = source.suffix.lower()
+    if suffix == ".pdf":
+        pdf = source
+    else:
+        (pdf,) = office_convert([source], "pdf", work / "pdf", work, deadline)
+    reader = PdfReader(str(pdf))
+    pages = []
+    total = 0
+    for number, page in enumerate(reader.pages[:USE_PAGES], 1):
+        try:
+            text = " ".join((page.extract_text() or "").split())
+        except Exception:  # noqa: BLE001 - a page without readable text
+            text = ""
+        excerpt = text[: max(0, min(USE_PAGE_TEXT, USE_TEXT - total))]
+        total += len(excerpt)
+        pages.append({"page": number, "chars": len(text), "text": excerpt})
+    result: dict[str, Any] = {
+        "kind": "pages",
+        "page_count": len(reader.pages),
+        "pages": pages,
+        "pages_truncated": len(reader.pages) > USE_PAGES,
+        "empty_pages": [item["page"] for item in pages if not item["chars"]],
+    }
+    if suffix == ".pptx":
+        from pptx import Presentation
+
+        deck = Presentation(str(source))
+        hidden = sum(1 for slide in deck.slides if slide._element.get("show") == "0")
+        result["slide_count"] = len(deck.slides)
+        result["hidden_slides"] = hidden
+    return result, pdf
+
+
+def use_render(
+    root: Path, pdf: Path, stem: str, digest: str, work: Path, deadline: float
+) -> dict[str, Any]:
+    """Draw the pages as PNG images under out/use/ (at most USE_PAGES)."""
+    import shutil
+
+    program = shutil.which("pdftoppm")
+    if program is None:
+        return {"render_error": "renderer_unavailable"}
+    frames = work / "frames"
+    frames.mkdir()
+    use_bounded(
+        [
+            program,
+            "-png",
+            "-r",
+            "60",
+            "-f",
+            "1",
+            "-l",
+            str(USE_PAGES),
+            str(pdf),
+            str(frames / "p"),
+        ],
+        deadline - time.monotonic(),
+        work,
+    )
+    images = []
+    for number, frame in enumerate(sorted(frames.glob("p*.png")), 1):
+        name = "out/use/" + stem[:60] + "-" + digest[:8] + "-" + str(number) + ".png"
+        destination = target(root, name)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(frame, destination)
+        images.append("/workspace/" + name)
+    return {"rendered": images}
+
+
+def use_file(root: Path, args: dict[str, Any]) -> dict[str, Any]:
+    import hashlib
+    import shutil
+    import tempfile
+
+    source = target(root, args["path"])
+    if not source.is_file():
+        raise UseError("file_not_found: " + str(args["path"])[:200])
+    kind = USE_KINDS.get(source.suffix.lower())
+    if kind is None:
+        raise UseError(
+            "unsupported_file_type: "
+            + source.suffix.lower()[:20]
+            + "; supported: "
+            + ", ".join(USE_KINDS)
+            + "; an HTML app is opened with use_app"
+        )
+    if source.stat().st_size > 64 * 1024 * 1024:
+        raise UseError("file_size_limit")
+    original = source.read_bytes()
+    digest = hashlib.sha256(original).hexdigest()
+    deadline = time.monotonic() + min(
+        USE_SECONDS, float(args.get("timeout_seconds") or USE_SECONDS)
+    )
+    work = Path(tempfile.mkdtemp(prefix="atlas-use-"))
+    try:
+        # The tools never see the original: a copy keeps its name for the
+        # office engine, which names its output after the input.
+        copy = work / ("file" + source.suffix.lower())
+        copy.write_bytes(original)
+        if kind == "spreadsheet":
+            result, laid_out = use_spreadsheet(copy, args, work, deadline)
+            if args.get("render"):
+                (pdf,) = office_convert(
+                    [laid_out], "pdf", work / "render", work, deadline
+                )
+                result.update(
+                    use_render(root, pdf, source.stem, digest, work, deadline)
+                )
+                result["rendered_state"] = (
+                    "after_edits" if args.get("edits") else "file"
+                )
+        else:
+            if args.get("edits"):
+                raise UseError("edits_apply_to_spreadsheets_only")
+            result, pdf = use_pages(copy, work, deadline)
+            if args.get("render"):
+                result.update(
+                    use_render(root, pdf, source.stem, digest, work, deadline)
+                )
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    unchanged = hashlib.sha256(source.read_bytes()).hexdigest() == digest
+    return {
+        "path": str(source.relative_to(root)),
+        "sha256": digest,
+        "size_bytes": len(original),
+        "original_unchanged": unchanged,
+        **result,
+    }
+
+
+def use_file_action(root: Path, args: dict[str, Any]) -> dict[str, Any]:
+    """use_file with every failure as a bounded error the model can act on.
+    Third-party parser messages can contain file bytes: only the class name of
+    an unexpected failure is returned."""
+    try:
+        return use_file(root, args)
+    except UseError as exc:
+        return {"error": str(exc)[:600], "path": str(args.get("path", ""))[:1000]}
+    except ValueError as exc:
+        if str(exc).startswith(("path_", "absolute_path_", "symlinks_")):
+            return {"error": str(exc)}
+        return {"error": "file_unreadable", "detail": type(exc).__name__}
+    except Exception as exc:  # noqa: BLE001 - corrupt files raise anything
+        return {"error": "file_unreadable", "detail": type(exc).__name__}
 
 
 if __name__ == "__main__":
