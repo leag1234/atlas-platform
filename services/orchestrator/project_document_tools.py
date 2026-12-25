@@ -334,11 +334,6 @@ SUBSTANCE_REPAIR = (
     "for the person to fill in, publish the same file again: it is then "
     "accepted as it is. Never invent values to fill empty cells."
 )
-SUBSTANCE_NOTE = (
-    "Formulas of this workbook may read the wrong cells ({reasons}): the "
-    "answer must not give the figures that depend on them as exact, and says "
-    "plainly which totals need checking."
-)
 # Findings named in one refusal or note.
 SUBSTANCE_LISTED = 6
 
@@ -394,8 +389,10 @@ def substance_check(tools: Any, raw: bytes, publication_seconds: float) -> str:
     reading another line of one month), and the file was delivered with
     wrong totals (independent recomputation, 2026-12-24). Each kind of
     finding is refused once per turn, and only while the turn has time for
-    the repair (repair_fits); then the file is published with a note for
-    the answer, like calculation_check.
+    the repair (repair_fits); then the file is published and the findings
+    are logged (publish_kept_after_refusal). No note reaches the answer: it
+    handed the verification back to the person, who asked for a file that
+    works (owner direction 2026-12-25).
     """
     from packages.doc_render import references
 
@@ -422,9 +419,18 @@ def substance_check(tools: Any, raw: bytes, publication_seconds: float) -> str:
             )
         )
         raise ValueError(substance_refusal(found))
-    return SUBSTANCE_NOTE.format(
-        reasons="; ".join(item.reason for item in substance_listed(found))
+    logging.getLogger(__name__).warning(
+        json.dumps(
+            {
+                "event": "publish_kept_after_refusal",
+                "check": "substance",
+                "codes": sorted(codes),
+                "findings": len(found),
+                "refused_before": codes <= refused,
+            }
+        )
     )
+    return ""
 
 
 def reference(value: dict[str, Any]) -> tuple[str, str]:
@@ -514,6 +520,29 @@ async def resolve(
 
 
 async def execute(
+    tools: Any, name: str, arguments: str, timeout: float
+) -> dict[str, Any]:
+    """A document tool call. A file Atlas wrote into the workspace for its
+    publication is named in the result, refused or not (use_evidence.py)."""
+    from services.orchestrator import use_evidence
+
+    evidence = use_evidence.of(tools)
+    if evidence is not None:
+        evidence.last_placed = None
+    try:
+        result = await _execute(tools, name, arguments, timeout)
+    except ValueError as error:
+        named = use_evidence.located(tools, error)
+        if named is error:
+            raise
+        raise named from error
+    finally:
+        if evidence is not None:
+            tools.file_uses = None
+    return use_evidence.with_place(tools, result)
+
+
+async def _execute(
     tools: Any, name: str, arguments: str, timeout: float
 ) -> dict[str, Any]:
     value = json.loads(arguments)
@@ -925,6 +954,8 @@ async def publish(
         versions.append(resolved["version"])
 
     pictures: dict[str, bytes] = {}
+    # A file read from the workspace is already where the agent can use it.
+    from_workspace = False
     if path.suffix in TEXT_MIMES:
         document = text_document(args["content"], path.suffix)
         content = None
@@ -937,6 +968,7 @@ async def publish(
             if read.get("error"):
                 raise ValueError(str(read["error"]))
             raw = base64.b64decode(read["content"], validate=True)
+            from_workspace = True
         if not 0 < len(raw) <= 16 * 1024 * 1024:
             raise ValueError("file_size_limit")
         text = reopen_artifact(raw, path.suffix)
@@ -981,6 +1013,20 @@ async def publish(
             pictures=pictures,
             compact=kept_compact(tools, path) if path.suffix == ".docx" else 0,
         )
+    # Used as the person will use it before it is checked and published: a
+    # file built elsewhere is written into the workspace first, where every
+    # refusal names it (use_evidence.py).
+    from services.orchestrator import use_evidence
+
+    used = ""
+    if use_evidence.of(tools) is not None:
+        used = (
+            use_evidence.relative(args["path"])
+            if from_workspace
+            else await use_evidence.materialize(
+                tools, str(path), document.content, remaining()
+            )
+        )
     if (
         content is not None
         and path.suffix == ".xlsx"
@@ -997,12 +1043,20 @@ async def publish(
     # the office engine), before any model check is spent on it.
     from services.orchestrator import current_file, deliverable_check
 
-    substance = (
+    if path.suffix == ".xlsx" and deliverable_check.substance_enabled():
         await asyncio.to_thread(
             substance_check, tools, document.content, time.monotonic() - began
         )
-        if path.suffix == ".xlsx" and deliverable_check.substance_enabled()
-        else ""
+    # After the checks code makes alone, before those that read the file
+    # with a model: a file with no use of this content is refused once, and
+    # the uses found go to those checks.
+    use_evidence.gate(
+        tools,
+        used,
+        document.content,
+        may_refuse=getattr(tools, "deliverable_refused", False) is not True
+        and repair_fits(tools, time.monotonic() - began),
+        exact=path.suffix not in TEXT_MIMES,
     )
     # The built file against the request, before it is published and claimed
     # (deliverable_check.py): the first gaps of a turn are refused once for a
@@ -1268,8 +1322,6 @@ async def publish(
             )
     if calculated:
         note["note"] = " ".join(filter(None, (note.get("note"), calculated)))
-    if substance:
-        note["note"] = " ".join(filter(None, (note.get("note"), substance)))
     if lacking:
         note["note"] = " ".join(filter(None, (note.get("note"), lacking)))
     if ignored:

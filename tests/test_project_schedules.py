@@ -23,7 +23,11 @@ class ScheduledTaskTests(ProjectIsolationTests):
 
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
-        environment = patch.dict(os.environ, {"ATLAS_DATA_ROOT": root.name})
+        # The stub model publishes without using its file: the use gate has
+        # its own tests (test_use_evidence.py).
+        environment = patch.dict(
+            os.environ, {"ATLAS_DATA_ROOT": root.name, "ATLAS_USE_GATE": "0"}
+        )
         environment.start()
         self.addCleanup(environment.stop)
         super().setUp()

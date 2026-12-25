@@ -280,6 +280,26 @@ class WorkToolSelection:
                 and t["function"]["name"] in {"web_search", "web_fetch"}
             }
         )
+        from services.orchestrator import use_evidence
+
+        # A deliverable is used the way the person will before it is published
+        # (use_evidence.py): every group that makes files offers the
+        # instruments that use one and the commands, kept in the declarations
+        # while the file is pending (names).
+        self.use_names: tuple[str, ...] = ()
+        if use_evidence.enabled():
+            self.use_names = (*use_evidence.USE_TOOLS, "run_command")
+            for name in list(self.groups):
+                if self.builds_files(name):
+                    tools = self.groups[name]
+                    self.groups[name] = (
+                        *tools,
+                        *(
+                            tool
+                            for tool in self.use_names
+                            if tool not in tools and tool in self.catalog
+                        ),
+                    )
         switch_schema = Switch.model_json_schema()
         switch_schema["properties"]["group"]["enum"] = [
             g for g in self.groups if g not in {"remote", "research"}
@@ -406,6 +426,17 @@ class WorkToolSelection:
         selected_group = (
             group if self.group in {"code", "remote"} else group[: 5 - len(extra)]
         )
+        if self.deliverable_pending is not None and self.deliverable_pending():
+            # The tools that use the file are how its publication is accepted
+            # (use_evidence.py): never cut while it is pending.
+            selected_group = (
+                *selected_group,
+                *(
+                    name
+                    for name in self.use_names
+                    if name in group and name not in selected_group
+                ),
+            )
         # The remote group with a connected computer has twelve tools: the
         # extras that do not fit leave first (reopen_result stays longest).
         while len(CORE) + len(extra) + len(selected_group) > 16 and extra:

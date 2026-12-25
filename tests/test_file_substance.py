@@ -479,7 +479,7 @@ class PublicationTests(unittest.TestCase):
     def raw(self) -> bytes:
         return built({"1": off_by_one(*SHAPES[1])})
 
-    def test_refused_once_then_published_with_a_note(self) -> None:
+    def test_refused_once_then_published_without_a_note(self) -> None:
         tools = Mock()
         tools.turn_deadline = None
         with self.assertRaises(ValueError) as caught:
@@ -493,16 +493,25 @@ class PublicationTests(unittest.TestCase):
         self.assertIn(f"{BESIDE}:", message)
         self.assertIn("Never invent values", message)
         self.assertEqual(tools.substance_refusals, {STOPS, BESIDE})
-        note = substance_check(tools, self.raw(), 1.0)
-        self.assertIn("may read the wrong cells", note)
-        self.assertIn(f"{STOPS}:C6:sheet_1", note)
+        # Kept after its refusal: logged, never handed to the person to check.
+        with self.assertLogs(
+            "services.orchestrator.project_document_tools", "WARNING"
+        ) as logged:
+            note = substance_check(tools, self.raw(), 1.0)
+        self.assertEqual(note, "")
+        self.assertIn("publish_kept_after_refusal", logged.output[0])
+        self.assertIn('"refused_before": true', logged.output[0])
 
     def test_no_refusal_without_time_for_the_repair(self) -> None:
         tools = Mock()
         tools.turn_deadline = 0.0
         tools.writing_seconds = 30.0
-        note = substance_check(tools, self.raw(), 1.0)
-        self.assertIn("may read the wrong cells", note)
+        with self.assertLogs(
+            "services.orchestrator.project_document_tools", "WARNING"
+        ) as logged:
+            note = substance_check(tools, self.raw(), 1.0)
+        self.assertEqual(note, "")
+        self.assertIn('"refused_before": false', logged.output[0])
 
     def test_a_correct_workbook_passes_silently(self) -> None:
         tools = Mock()

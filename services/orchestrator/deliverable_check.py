@@ -89,6 +89,9 @@ SYSTEM = (
     "the conversation, which may add to it or correct it), facts that code "
     "measured on the produced file, the file's text, and sometimes a picture of "
     "its first page. Facts measured by code are true: trust them over the text. "
+    "facts.observed_uses, when given, are what was executed on this exact file "
+    "before delivery (a command or action and its output, recorded by code): "
+    "what they show the file doing or failing to do is evidence too. "
     "Judge whether the file does what the person wants, as a careful person "
     "would read the request, not only its words. A purpose the person gives "
     "(a deck to present to a board, a letter to send) is met by a file made "
@@ -1549,6 +1552,12 @@ async def review(
     given = documents_given()
     if given is not None:
         measured["person_gave_documents"] = given
+    from services.orchestrator import use_evidence
+
+    uses = use_evidence.current(tools)
+    if uses:
+        # The file as it was used before delivery (use_evidence.py).
+        measured["observed_uses"] = uses
     if revision is not None:
         measured["changes_from_previous_version"] = revision
     if getattr(tools, "picture_plan_failed", False) is True:

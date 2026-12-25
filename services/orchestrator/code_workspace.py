@@ -1,6 +1,7 @@
 """Docker isolation and persistent state for owner Code mode workspaces."""
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
@@ -169,6 +170,32 @@ class Audit:
         with os.fdopen(descriptor, "a") as handle:
             handle.write(json.dumps(event, ensure_ascii=False) + "\n")
         return dict(event)
+
+
+# Writes one file into the session workspace (Workspace.write_bytes), under
+# the rules of code_worker.target: relative or under /workspace, no "..", no
+# link on the way, never Git metadata; written aside, then moved in place.
+WRITE_BYTES_SCRIPT = (
+    "import base64, json, os, sys\n"
+    "from pathlib import Path, PurePosixPath\n"
+    "payload = json.load(sys.stdin)\n"
+    "name = PurePosixPath(payload['path'])\n"
+    "if name.is_absolute():\n"
+    "    name = name.relative_to('/workspace')\n"
+    "root = Path('/workspace')\n"
+    "if not name.parts or name.is_absolute() or '..' in name.parts or '.git' in name.parts:\n"
+    "    raise SystemExit('path_must_be_relative_and_inside_workspace')\n"
+    "path = root / str(name)\n"
+    "if any(p.is_symlink() for p in [path, *path.parents] if p != root):\n"
+    "    raise SystemExit('symlinks_are_not_supported')\n"
+    "if not path.resolve().is_relative_to(root.resolve()):\n"
+    "    raise SystemExit('path_leaves_workspace')\n"
+    "path.parent.mkdir(parents=True, exist_ok=True)\n"
+    "part = path.with_name('.' + path.name + '.atlas-part')\n"
+    "part.write_bytes(base64.b64decode(payload['content']))\n"
+    "os.replace(part, path)\n"
+    "print(json.dumps({'size': path.stat().st_size}))\n"
+)
 
 
 class Workspace:
@@ -494,14 +521,7 @@ class Workspace:
                 'if __name__ == "__main__":', overrides + '\nif __name__ == "__main__":'
             )
         raw = await self._docker(
-            [
-                "--user",
-                "1000:1000",
-                "--mount",
-                f"type=volume,src={volume()},dst=/workspace,volume-subpath={self.key}",
-                "--mount",
-                f"type=volume,src={volume()},dst=/home/atlas,volume-subpath={self.key}.home",
-            ],
+            self.session_mounts(),
             source,
             json.dumps({"action": action, "args": args}).encode(),
             timeout,
@@ -510,6 +530,43 @@ class Workspace:
         if not isinstance(result, dict):
             raise ValueError("invalid_code_worker_result")
         return result
+
+    def session_mounts(self) -> list[str]:
+        """The worker's view: the session workspace and its home, as uid 1000."""
+        return [
+            "--user",
+            "1000:1000",
+            "--mount",
+            f"type=volume,src={volume()},dst=/workspace,volume-subpath={self.key}",
+            "--mount",
+            f"type=volume,src={volume()},dst=/home/atlas,volume-subpath={self.key}.home",
+        ]
+
+    async def write_bytes(self, path: str, content: bytes, timeout: float) -> int:
+        """Write a file Atlas built into the workspace; return its size.
+
+        A file the office engine built or a publication rendered never
+        reached the workspace, so the agent could not use it as the person
+        will before delivering it (use_evidence.py). The bytes go through
+        stdin, like every worker payload; the path follows the worker's own
+        rules (inside the workspace, no link, no Git metadata).
+        """
+        if not self.available():
+            raise ValueError("code_mode_disabled")
+        if self.authorize is not None:
+            await self.authorize()
+        raw = await self._docker(
+            self.session_mounts(),
+            WRITE_BYTES_SCRIPT,
+            json.dumps(
+                {"path": path, "content": base64.b64encode(content).decode()}
+            ).encode(),
+            timeout,
+        )
+        result = json.loads(raw)
+        if not isinstance(result, dict) or not isinstance(result.get("size"), int):
+            raise ValueError("invalid_code_worker_result")
+        return int(result["size"])
 
     async def _docker(
         self, mount: list[str], source: str, payload: bytes, timeout: float
