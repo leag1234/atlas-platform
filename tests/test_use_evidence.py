@@ -371,7 +371,7 @@ class Saving(unittest.IsolatedAsyncioTestCase):
     """What the harness writes in the workspace never becomes a project file."""
 
     async def test_instrument_output_and_atlas_copies_are_not_saved(self) -> None:
-        from tests import test_work_save as saving
+        import test_work_save as saving
         from services.orchestrator import terminal_client, work_save
 
         raw = workbook()
