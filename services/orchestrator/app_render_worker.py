@@ -445,9 +445,323 @@ def run_assertion(
     return entry
 
 
+# use_app: the agent uses the delivered page as the person will, opened from
+# the file itself (no side-view sandbox, so its storage is real and survives a
+# reload). Each step is an action the agent chose; after each one the worker
+# reports what the page shows, stores and throws.
+USE_STEP_TEXT = 800
+USE_FINAL_TEXT = 4000
+USE_FIELDS = 30
+USE_STORAGE_VALUE = 400
+USE_STORAGE_KEYS = 50
+USE_WAIT_MS = 5000
+USE_SETTLE_MS = 250
+OBSERVE = r"""
+(limits) => {
+  const body = document.body;
+  const out = { title: String(document.title || '').slice(0, 200) };
+  if (limits.text) {
+    out.text = body ? body.innerText.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, limits.text) : '';
+    const fields = [];
+    for (const el of document.querySelectorAll('input,select,textarea,output,[contenteditable=true]')) {
+      if (fields.length >= limits.fields) break;
+      const type = String(el.type || '').toLowerCase();
+      if (type === 'hidden' || type === 'password') continue;
+      const name = el.id || el.getAttribute('name') || el.getAttribute('aria-label')
+        || el.getAttribute('placeholder') || el.tagName.toLowerCase();
+      let value;
+      if (type === 'checkbox' || type === 'radio') value = !!el.checked;
+      else if (el.tagName === 'OUTPUT' || el.isContentEditable) value = String(el.textContent || '').slice(0, 200);
+      else value = String(el.value == null ? '' : el.value).slice(0, 200);
+      fields.push({ name: String(name).slice(0, 60), value });
+    }
+    out.fields = fields;
+  }
+  if (limits.storage) {
+    out.storage = {};
+    for (const n of ['localStorage', 'sessionStorage']) {
+      try {
+        const area = window[n];
+        const items = {};
+        for (let i = 0; i < area.length && i < limits.keys; i++) {
+          const k = area.key(i);
+          items[k] = String(area.getItem(k)).slice(0, limits.value);
+        }
+        out.storage[n] = items;
+      } catch (e) {
+        out.storage[n] = null;
+      }
+    }
+  }
+  return out;
+}
+"""
+
+
+def use_locator(page: Any, target: str, action: str) -> tuple[Any, str]:
+    """The element a step names: a CSS selector, else by accessible name,
+    label, placeholder or visible text (exact before partial). Returns the
+    locator and how it was found, or (None, "")."""
+    from playwright.sync_api import Error
+
+    def role(name: str, exact: bool) -> Any:
+        return lambda: page.get_by_role(name, name=target, exact=exact)
+
+    def typing() -> Any:
+        yield "label", lambda: page.get_by_label(target, exact=True)
+        yield "placeholder", lambda: page.get_by_placeholder(target, exact=True)
+        for name in ("textbox", "spinbutton", "combobox", "slider"):
+            yield name, role(name, True)
+        yield "label_partial", lambda: page.get_by_label(target)
+        yield "placeholder_partial", lambda: page.get_by_placeholder(target)
+
+    def pressing() -> Any:
+        for name in ("button", "link", "checkbox", "radio", "tab"):
+            yield name, role(name, True)
+        yield "text", lambda: page.get_by_text(target, exact=True)
+        yield "button_partial", role("button", False)
+        yield "text_partial", lambda: page.get_by_text(target)
+
+    def ways() -> Any:
+        yield "selector", lambda: page.locator(target)
+        for group in (typing, pressing) if action == "set" else (pressing, typing):
+            yield from group()
+
+    for how, make in ways():
+        try:
+            locator = make()
+            count = locator.count()
+        except Error:
+            continue
+        if not count:
+            continue
+        for index in range(min(count, 5)):
+            candidate = locator.nth(index)
+            try:
+                if candidate.is_visible():
+                    return candidate, how
+            except Error:
+                continue
+        return locator.first, how
+    return None, ""
+
+
+SET_ANY = r"""
+(el, value) => {
+  el.value = String(value);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  return String(el.value);
+}
+"""
+DESCRIBE = "(el) => [el.tagName.toLowerCase(), String(el.type || '').toLowerCase(), !!el.isContentEditable]"
+
+
+def use_set(locator: Any, value: Any) -> None:
+    tag, kind, editable = locator.evaluate(DESCRIBE)
+    if tag == "select":
+        try:
+            locator.select_option(label=str(value), timeout=2000)
+        except Exception:  # noqa: BLE001 - not a label: try the option value
+            locator.select_option(value=str(value), timeout=2000)
+    elif kind in ("checkbox", "radio"):
+        locator.set_checked(value if isinstance(value, bool) else True, timeout=2000)
+    elif (tag == "textarea" or editable or tag == "input") and kind not in (
+        "range",
+        "color",
+        "date",
+        "time",
+        "datetime-local",
+        "month",
+        "week",
+    ):
+        locator.fill("" if value is None else str(value), timeout=2000)
+        # A person leaves the field: the page's change handlers run.
+        locator.dispatch_event("change")
+    else:
+        locator.evaluate(SET_ANY, "" if value is None else value)
+
+
+def use_main(settings: dict[str, Any], document: bytes) -> int:
+    """Open the page, run the agent's steps, report the state after each."""
+    from playwright.sync_api import ConsoleMessage, Error, Route, sync_playwright
+
+    use = settings["use"]
+    read = [str(item) for item in use.get("read") or []]
+    steps = [step for step in use.get("steps") or [] if isinstance(step, dict)]
+    load_ms = int(settings.get("load_ms", 6000))
+    budget = time.monotonic() + int(use.get("budget_ms", 20000)) / 1000
+    headers = {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}
+    errors: list[dict[str, Any]] = []
+    console_lines: list[dict[str, Any]] = []
+    blocked: list[str] = []
+    dialogs: list[dict[str, Any]] = []
+    at = {"step": 0}
+    started = time.monotonic()
+
+    def limits(final: bool) -> dict[str, Any]:
+        return {
+            "text": (USE_FINAL_TEXT if final else USE_STEP_TEXT)
+            if "text" in read
+            else 0,
+            "fields": USE_FIELDS,
+            "storage": "storage" in read,
+            "keys": USE_STORAGE_KEYS,
+            "value": USE_STORAGE_VALUE,
+        }
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            headless=True,
+            args=[
+                "--no-sandbox",
+                "--disable-gpu",
+                "--disable-dev-shm-usage",
+                "--mute-audio",
+                "--js-flags=--max-old-space-size=192",
+            ],
+        )
+        emit({"stage": "launched"})
+        context = browser.new_context(viewport={"width": 1024, "height": 768})
+        page = context.new_page()
+        page.set_default_timeout(2000)
+
+        def route(request_route: Route) -> None:
+            url = request_route.request.url
+            if url == APP_URL:
+                request_route.fulfill(status=200, headers=headers, body=document)
+                return
+            if len(blocked) < MAX_ITEMS:
+                blocked.append(short(url)[:120])
+            request_route.abort()
+
+        def console(message: ConsoleMessage) -> None:
+            if message.type in ("error", "warning") and len(console_lines) < 20:
+                console_lines.append(
+                    {
+                        "step": at["step"],
+                        "type": message.type,
+                        "text": short(message.text),
+                    }
+                )
+
+        def dialog(opened: Any) -> None:
+            if len(dialogs) < MAX_ITEMS:
+                dialogs.append(
+                    {
+                        "step": at["step"],
+                        "type": opened.type,
+                        "message": short(opened.message),
+                    }
+                )
+            # A person answers an alert or a confirmation with OK.
+            opened.accept()
+
+        page.route("**/*", route)
+        page.on(
+            "pageerror",
+            lambda error: errors.append({"step": at["step"], "message": short(error)})
+            if len(errors) < 20
+            else None,
+        )
+        page.on("console", console)
+        page.on("dialog", dialog)
+
+        def observe(final: bool = False) -> dict[str, Any]:
+            try:
+                return dict(page.evaluate(OBSERVE, limits(final)))
+            except Error as error:
+                return {"error": short(error)}
+
+        loaded = True
+        try:
+            page.goto(APP_URL, wait_until="load", timeout=load_ms)
+            page.wait_for_timeout(USE_SETTLE_MS)
+        except Error as error:
+            loaded = False
+            errors.append({"step": 0, "message": "not_loaded: " + short(error)})
+        emit({"stage": "loaded"})
+        reports: list[dict[str, Any]] = [
+            {"step": 0, "action": "open", "ok": loaded, "state": observe()}
+        ]
+        for number, step in enumerate(steps, 1):
+            at["step"] = number
+            action = str(step.get("action") or "")
+            target = str(step.get("target") or "")
+            value = step.get("value")
+            entry: dict[str, Any] = {"step": number, "action": action}
+            if target:
+                entry["target"] = target[:200]
+            if not loaded or time.monotonic() > budget:
+                entry.update(ok=False, error="not_run")
+                reports.append(entry)
+                continue
+            before = len(errors)
+            try:
+                if action == "reload":
+                    page.reload(wait_until="load", timeout=load_ms)
+                elif action == "wait":
+                    if target:
+                        page.get_by_text(target).first.wait_for(
+                            state="visible", timeout=USE_WAIT_MS
+                        )
+                    else:
+                        page.wait_for_timeout(
+                            max(0, min(USE_WAIT_MS, int(float(value or 500))))
+                        )
+                else:
+                    locator = None
+                    if target:
+                        locator, how = use_locator(page, target, action)
+                        if locator is None:
+                            raise LookupError("target_not_found")
+                        entry["found_by"] = how
+                    if action == "click":
+                        if locator is None:
+                            raise LookupError("click_needs_a_target")
+                        locator.click(timeout=2000)
+                    elif action == "set":
+                        if locator is None:
+                            raise LookupError("set_needs_a_target")
+                        use_set(locator, value)
+                    elif action == "key":
+                        if locator is not None:
+                            locator.focus(timeout=2000)
+                        page.keyboard.press(str(value or "Enter"))
+                    else:
+                        raise LookupError("unknown_action")
+                page.wait_for_timeout(USE_SETTLE_MS)
+                entry["ok"] = True
+            except LookupError as error:
+                entry.update(ok=False, error=str(error))
+            except (Error, ValueError) as error:
+                entry.update(ok=False, error=short(error))
+            entry["state"] = observe()
+            if len(errors) > before:
+                entry["page_errors"] = [item["message"] for item in errors[before:]]
+            reports.append(entry)
+        final = observe(final=True)
+        browser.close()
+    result: dict[str, Any] = {
+        "loaded": loaded,
+        "steps": reports,
+        "final": final,
+        "page_errors": errors,
+        "blocked_requests": blocked,
+        "dialogs": dialogs,
+        "ms": int((time.monotonic() - started) * 1000),
+    }
+    if "console" in read:
+        result["console"] = console_lines
+    emit({"result": result})
+    return 0
+
+
 def main() -> int:
     settings: dict[str, Any] = json.loads(sys.argv[1]) if len(sys.argv) > 1 else {}
     document = sys.stdin.buffer.read()
+    if isinstance(settings.get("use"), dict):
+        return use_main(settings, document)
     headers = {
         "Content-Type": "text/html; charset=utf-8",
         "Content-Security-Policy": str(settings.get("csp", "")),
