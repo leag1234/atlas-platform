@@ -401,18 +401,25 @@ def substance_refusal(found: list[Any]) -> str:
     )
 
 
+# Refusals per kind of substance finding and turn (substance_check).
+SUBSTANCE_REFUSALS = 3
+
+
 def substance_check(tools: Any, raw: bytes, publication_seconds: float) -> str:
-    """Refuse once a built workbook whose formulas do not read what they name.
+    """Refuse a built workbook whose formulas do not read what they name.
 
     The evaluator proved cached values equal what each formula computes; the
     formulas themselves read the wrong lines (a total one row off, a summary
     reading another line of one month), and the file was delivered with
-    wrong totals (independent recomputation, 2026-12-24). Each kind of
-    finding is refused once per turn, and only while the turn has time for
-    the repair (repair_fits); then the file is published and the findings
-    are logged (publish_kept_after_refusal). No note reaches the answer: it
-    handed the verification back to the person, who asked for a file that
-    works (owner direction 2026-12-25).
+    wrong totals (independent recomputation, 2026-12-24). A finding is
+    refused while the turn has time for the repair (repair_fits), up to
+    SUBSTANCE_REFUSALS times per kind and turn, and never twice for the same
+    bytes: refused once per kind, the model republished a wrong file on the
+    next try and it was kept (staging 379, 4 of 4 kept files wrong). Then
+    the file is published and the findings are logged
+    (publish_kept_after_refusal). No note reaches the answer: it handed the
+    verification back to the person, who asked for a file that works (owner
+    direction 2026-12-25).
     """
     from packages.doc_render import references
 
@@ -423,12 +430,17 @@ def substance_check(tools: Any, raw: bytes, publication_seconds: float) -> str:
     if not found:
         return ""
     refused = getattr(tools, "substance_refusals", None)
-    if not isinstance(refused, set):
-        refused = set()
+    if not isinstance(refused, dict):
+        refused = {}
         tools.substance_refusals = refused
     codes = {item.code for item in found}
-    if not codes <= refused and repair_fits(tools, publication_seconds):
-        refused.update(codes)
+    digest = hashlib.sha256(raw).hexdigest()
+    seen = refused.setdefault("_bytes", set())
+    open_codes = {code for code in codes if refused.get(code, 0) < SUBSTANCE_REFUSALS}
+    if open_codes and digest not in seen and repair_fits(tools, publication_seconds):
+        seen.add(digest)
+        for code in codes:
+            refused[code] = refused.get(code, 0) + 1
         logging.getLogger(__name__).info(
             json.dumps(
                 {
@@ -446,7 +458,7 @@ def substance_check(tools: Any, raw: bytes, publication_seconds: float) -> str:
                 "check": "substance",
                 "codes": sorted(codes),
                 "findings": len(found),
-                "refused_before": codes <= refused,
+                "refused_before": any(refused.get(code, 0) for code in codes),
             }
         )
     )

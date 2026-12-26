@@ -479,7 +479,7 @@ class PublicationTests(unittest.TestCase):
     def raw(self) -> bytes:
         return built({"1": off_by_one(*SHAPES[1])})
 
-    def test_refused_once_then_published_without_a_note(self) -> None:
+    def test_same_bytes_refused_once_then_published_without_a_note(self) -> None:
         tools = Mock()
         tools.turn_deadline = None
         with self.assertRaises(ValueError) as caught:
@@ -492,8 +492,9 @@ class PublicationTests(unittest.TestCase):
         self.assertIn("Einnahmen (empty)", message)
         self.assertIn(f"{BESIDE}:", message)
         self.assertIn("Never invent values", message)
-        self.assertEqual(tools.substance_refusals, {STOPS, BESIDE})
-        # Kept after its refusal: logged, never handed to the person to check.
+        self.assertEqual(tools.substance_refusals[STOPS], 1)
+        self.assertEqual(tools.substance_refusals[BESIDE], 1)
+        # The same bytes again are kept: logged, never handed to the person.
         with self.assertLogs(
             "services.orchestrator.project_document_tools", "WARNING"
         ) as logged:
@@ -501,6 +502,28 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(note, "")
         self.assertIn("publish_kept_after_refusal", logged.output[0])
         self.assertIn('"refused_before": true', logged.output[0])
+
+    def test_a_new_wrong_file_is_refused_again_up_to_the_bound(self) -> None:
+        # Refused once per kind, the model republished another wrong file and it
+        # was kept (staging 379): each new wrong file is refused while time fits.
+        from services.orchestrator.project_document_tools import SUBSTANCE_REFUSALS
+
+        lines, _, _, names = MONTH_CASES[0]
+        tools = Mock()
+        tools.turn_deadline = None
+        for month in range(SUBSTANCE_REFUSALS):
+            with self.assertRaises(ValueError):
+                substance_check(
+                    tools, built(shifted(lines, names, extra_month=month + 1)), 1.0
+                )
+        with self.assertLogs(
+            "services.orchestrator.project_document_tools", "WARNING"
+        ) as logged:
+            note = substance_check(
+                tools, built(shifted(lines, names, extra_month=9)), 1.0
+            )
+        self.assertEqual(note, "")
+        self.assertIn("publish_kept_after_refusal", logged.output[0])
 
     def test_no_refusal_without_time_for_the_repair(self) -> None:
         tools = Mock()
