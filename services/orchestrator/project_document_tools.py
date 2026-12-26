@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import io
 import json
+import os
 import logging
 from pathlib import PurePosixPath
 import time
@@ -286,6 +287,11 @@ def calculation_note(found: Finding) -> str:
         f'{kind} {found.where} "{found.name[:60]}" of sheet {found.sheet} holds no '
         "formula: the answer must not say that it is calculated."
     )
+
+
+def spreadsheet_recalc_enabled() -> bool:
+    """ATLAS_SPREADSHEET_RECALC (default on): published workbooks carry computed values."""
+    return os.environ.get("ATLAS_SPREADSHEET_RECALC", "1") != "0"
 
 
 def calculation_check(tools: Any, content: Content) -> str:
@@ -1106,15 +1112,19 @@ async def publish(
                 tools, str(path), document.content, remaining()
             )
         )
-        if path.suffix == ".xlsx":
-            from services.orchestrator import spreadsheet_values
+    # A workbook opens with its values whether or not the use gate is on: the
+    # recalculation is a property of the delivered file, not of the gate (staging
+    # 378, gate off: a script-built workbook was published with empty formulas).
+    if path.suffix == ".xlsx" and spreadsheet_recalc_enabled():
+        from services.orchestrator import spreadsheet_values
 
-            document = await spreadsheet_values.computed(
-                tools,
-                document,
-                from_workspace=from_workspace,
-                seconds=checks_end - time.monotonic(),
-            )
+        document = await spreadsheet_values.computed(
+            tools,
+            document,
+            from_workspace=from_workspace,
+            seconds=checks_end - time.monotonic(),
+        )
+        if use_evidence.of(tools) is not None:
             use_evidence.derived(tools, document.content, made)
     if (
         content is not None
