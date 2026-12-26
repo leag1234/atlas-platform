@@ -270,9 +270,13 @@ class WorkToolSelection:
         from services.orchestrator import office_build
 
         if office_build.enabled():
-            # The office engine builds a file from a script (office_build.py),
-            # offered right after publish_document so the shortened list keeps it.
-            for name in ("documents", "spreadsheets", "presentations"):
+            # The office engine builds a file from a script (office_build.py). It
+            # serves workbooks (computed values cached at build); decks and
+            # documents are published from content, the route the model uses
+            # reliably. Declared in every office group (#371), it drew presentation
+            # turns into dozens of script errors and no file (staging 382: 2 of 3
+            # decks from a project file failed), so it stays with spreadsheets.
+            for name in ("spreadsheets",):
                 tools = self.groups[name]
                 at = tools.index("publish_document") + 1
                 self.groups[name] = (*tools[:at], "build_office_file", *tools[at:])
