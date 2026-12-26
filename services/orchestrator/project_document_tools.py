@@ -170,7 +170,7 @@ WORKSPACE_FORM = (
 
 
 def declarations() -> list[dict[str, object]]:
-    from services.orchestrator import office_build, use_evidence
+    from services.orchestrator import office_build
 
     return [
         dict(
@@ -178,11 +178,7 @@ def declarations() -> list[dict[str, object]]:
             function=dict(
                 name=name,
                 description=DESCRIPTIONS[name]
-                + (
-                    WORKSPACE_FORM
-                    if name == "publish_document" and use_evidence.enabled()
-                    else ""
-                ),
+                + (WORKSPACE_FORM if name == "publish_document" else ""),
                 parameters=(
                     ModelPublish if name == "publish_document" else schema
                 ).model_json_schema(),
@@ -566,9 +562,11 @@ async def _execute(
     tools: Any, name: str, arguments: str, timeout: float
 ) -> dict[str, Any]:
     value = json.loads(arguments)
-    from services.orchestrator import use_evidence
 
-    if use_evidence.enabled() and isinstance(value, dict):
+    # The argument contract (workspace path spellings, fields the path form
+    # ignores) holds with or without the use gate: with the gate off (staging 378)
+    # a "/workspace/<file>" path was refused seven times until the turn stopped.
+    if isinstance(value, dict):
         value = workspace_call(name, value)
     markdown_input = (
         name == "publish_document"
@@ -959,16 +957,12 @@ async def publish(
         or "\\" in args["path"]
         or path.suffix not in PUBLISHED_SUFFIXES
     ):
-        from services.orchestrator import use_evidence
-
-        if use_evidence.enabled():
-            raise ValueError(
-                INVALID_PATH.format(
-                    path=json.dumps(str(args["path"])[:200]),
-                    formats=", ".join(PUBLISHED_SUFFIXES),
-                )
+        raise ValueError(
+            INVALID_PATH.format(
+                path=json.dumps(str(args["path"])[:200]),
+                formats=", ".join(PUBLISHED_SUFFIXES),
             )
-        raise ValueError("Invalid deliverable path or format")
+        )
     wanted = getattr(tools, "requested_suffix", None)
     if wanted and path.suffix != wanted and not tools.deliverables:
         # The request names one office format: the first file delivered is that one.
