@@ -3,9 +3,11 @@
 Behind ATLAS_CHAT_WORK=1 (default off), a coding request in a chat without a
 project creates a hidden personal "Chats" scratch project (once per user) and a
 Work session bound to the conversation, then runs the turn through process_work,
-streaming its events into the chat like the project UI does. The Work wall clock
-limit applies, not the chat 120 s limit, but it ends before the chat stream's own
-deadline: the turn then closes with its explanation instead of a cut stream.
+streaming its events into the chat like the project UI does. The turn gets the
+same Work time as in a project (ATLAS_CHAT_WORK_FULL_TIME, default on): the chat
+stream's deadline moves to the Work limit plus the time the chat needs to close
+the turn, and Work ends before it, so the turn closes with its answer or its
+explanation instead of a cut stream.
 """
 
 from __future__ import annotations
@@ -36,13 +38,53 @@ CHAT_ANSWER_SECONDS = 25.0
 PROVIDER_RETRY_SECONDS = 90.0
 
 
+def full_time_enabled() -> bool:
+    """A file or a run asked in a chat gets the Work time of a project.
+
+    With the chat's 300 s allowance, Work behind a chat had about 273 s where a
+    project turn has its session ceiling (900 s on staging): under load each
+    tool call took 6 to 17 s, and decks stopped on the time limit with three of
+    five planned steps done (staging 2026-12-26). Off: the 300 s allowance.
+    """
+    return os.environ.get("ATLAS_CHAT_WORK_FULL_TIME", "1") != "0"
+
+
+def work_allowance(routed: Any) -> tuple[float, float | None]:
+    """The chat deadline of a turn Work answers behind the chat, and the routed
+    skill's own Work time (None: the skill sets no limit of its own).
+
+    The deadline holds the Work limit (ATLAS_CODE_WALL_SECONDS, which the
+    session ceiling may lower) and the time the chat keeps to close the turn.
+    A skill that names no time imposes none: reading its missing time as 0 s
+    gave every spreadsheet asked in a chat a 0 s Work turn that stopped at
+    once (staging 2026-12-26, four of four).
+    """
+    # Work's own limit, as code_mode.settings reads it (without building and
+    # checking the whole set of limits, which needs the Work gate).
+    work_seconds = float(os.environ.get("ATLAS_CODE_WALL_SECONDS", "1200"))
+    total = (
+        max(ROUTED_SECONDS, work_seconds + CHAT_ANSWER_SECONDS)
+        if full_time_enabled()
+        else ROUTED_SECONDS
+    )
+    skill_seconds: float | None = None
+    if routed is not None and routed.skill is not None:
+        from packages.skills import builtin_by_name
+
+        skill = builtin_by_name(routed.skill)
+        if skill is not None and skill.runs == "work" and skill.max_seconds:
+            skill_seconds = float(skill.max_seconds)
+            total = max(total, ROUTED_SECONDS + skill_seconds)
+    return total, skill_seconds
+
+
 def work_time_limit() -> float | None:
     """The Work time limit of a turn run behind the chat, or None without a deadline.
 
-    The chat stream has its own deadline (300 s for a routed Work turn), far below
-    Work's (ATLAS_CODE_WALL_SECONDS). Work stopped by the chat deadline never
-    reached its own limit, and the person got a timeout and no answer (staging
-    2026-11-12, a Go function with tests on a runner without Go).
+    The chat stream has its own deadline (work_allowance), set when the turn is
+    handed to Work. Work stopped by the chat deadline never reached its own
+    limit, and the person got a timeout and no answer (staging 2026-11-12, a Go
+    function with tests on a runner without Go): Work ends this margin before it.
     """
     from services.orchestrator.deadline import remaining
 
@@ -63,6 +105,38 @@ WORK_STOPPED = (
     "missing in this session, or that you cannot create, send or attach files "
     "or run code: the assistant can, this run did not finish."
 )
+
+
+# Set on the Work request by process_work (code_mode.py): the files the turn
+# has published so far, the same list as it grows.
+DELIVERABLES_KEY = "work_deliverables"
+
+
+def published_links(scoped: ChatRequest, org: str, project: str) -> str:
+    """The links of the files a Work turn published, whatever ended it.
+
+    The turn's own answer carries them when it ends normally; a turn stopped by
+    the time limit, the budget or an exception after a publication lost them,
+    and the person was told the work did not complete with no link to a file
+    that was saved.
+    """
+    from uuid import UUID
+
+    from services.orchestrator.file_results import project_deliverable_links
+
+    receipts = scoped.__dict__.get(DELIVERABLES_KEY) or []
+    links: list[str] = []
+    for receipt in receipts:
+        try:
+            links.append(
+                project_deliverable_links(
+                    receipt, str(UUID(org)), str(UUID(project)), scoped.lang
+                )
+            )
+        except (KeyError, ValueError):
+            # Only verified routes of this project reach the answer.
+            continue
+    return "\n\n".join(dict.fromkeys(link for link in links if link))
 
 
 def work_stopped_instruction(request: Any) -> str:
@@ -664,20 +738,12 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
     from services.orchestrator.request_router import decision as routed_decision
 
     routed = routed_decision(scoped)
-    skill_seconds = ROUTED_SECONDS
-    routed_skill_seconds: float | None = None
-    if routed is not None and routed.skill is not None:
-        from packages.skills import builtin_by_name
-
-        skill = builtin_by_name(routed.skill)
-        if skill is not None and skill.runs == "work":
-            skill_seconds = ROUTED_SECONDS + (skill.max_seconds or 0)
-            routed_skill_seconds = float(skill.max_seconds or 0)
+    allowance, routed_skill_seconds = work_allowance(routed)
 
     # The request may still read as a plain answer (about 120 s): a turn Work
-    # answers behind the chat gets the routed Work allowance (staging -205, a
-    # deck change cut at 132 s with an empty answer).
-    extend_for_path(request, total=skill_seconds)
+    # answers behind the chat gets the Work allowance (staging -205, a deck
+    # change cut at 132 s with an empty answer).
+    extend_for_path(request, total=allowance)
     scoped._project_subject = subject
     scoped.__dict__["approvals_unattended"] = True
     # The project is shared by all of this person's chats: a name another
@@ -720,6 +786,7 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
             attempt == 0
             and code not in PROVIDER_LIMIT_CODES
             and "/deliverables/" not in item.reponse
+            and not scoped.__dict__.get(DELIVERABLES_KEY)
             and (left is None or left >= PROVIDER_RETRY_SECONDS)
         )
 
@@ -806,6 +873,7 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
                 and isinstance(exc, (aiohttp.ClientError, OSError))
                 and item.state == before[0]
                 and not item.reponse
+                and not scoped.__dict__.get(DELIVERABLES_KEY)
             ):
                 logger.warning(
                     "chat_work_retry conversation=%s error=%s",
@@ -843,13 +911,15 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
             )
 
         produced = str(item.work_failure.get("answer", ""))
-        if (
-            item.work_failure.get("category") == "tool_error"
-            and "/deliverables/" in produced
+        published = published_links(scoped, org, project)
+        if item.work_failure.get("category") == "tool_error" and (
+            "/deliverables/" in produced or published
         ):
             # The file exists and its links are in the answer: a tool error left
             # open on the way (a refused read, a refused switch) does not turn a
             # delivered file into a failure, in the chat (staging 2026-11-10).
+            if "/deliverables/" not in produced:
+                produced = "\n\n".join(p for p in (produced.strip(), published) if p)
             item.reponse, item.task_type, item.state = produced, "work", "done"
             item.erreurs, item.work_failure = before[1], {}
             incomplete("file_delivered")
@@ -863,7 +933,11 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
             error in {"time_limit", "wall_clock"}
             for error in item.erreurs[len(before[1]) :]
         )
-        needs_work = reason in {"remote", "run"} or setup or timed_out
+        # A file already published is never left to the chat alone either: the
+        # chat cannot link it, and would make it again or say it failed.
+        needs_work = (
+            reason in {"remote", "run"} or setup or timed_out or bool(published)
+        )
         if needs_work and reply is None:
             # Never hand a run or a machine task to the chat alone, even without a
             # known failure reason: on staging the tool-less chat answered a Go
@@ -872,6 +946,10 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
             from services.orchestrator.code_mode import stopped_work_reply
 
             reply = stopped_work_reply(item, scoped.lang)
+        if reply is not None and published and "/deliverables/" not in reply:
+            # The turn stopped after a publication (time, budget, an exception):
+            # the delivered files lead the answer, then why the rest stopped.
+            reply = published + "\n\n" + reply
         if reply is not None and (
             item.work_failure.get("category") != "tool_error" or needs_work
         ):
@@ -879,7 +957,7 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
             # with what was produced, is the finished answer of this turn.
             item.reponse, item.task_type, item.state = reply, "work", "done"
             item.work_failure = {}
-            incomplete("explained")
+            incomplete("file_delivered_then_stopped" if published else "explained")
             request.__dict__[_PLAN_OUTCOME_KEY] = False
             return True
         # Anything else: the chat answers by itself, as it did before Work existed
