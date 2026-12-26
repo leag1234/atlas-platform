@@ -113,9 +113,22 @@ def _after_last_stop(text: str) -> int:
 _DETACHED: set[asyncio.Task[None]] = set()
 
 
-def outlives_stream(payload: ChatRequest, cancel_id: str | None) -> bool:
+def outlives_stream(
+    payload: ChatRequest, cancel_id: str | None, handed_to_work: bool = False
+) -> bool:
+    """Whether the turn carries on when its stream's client leaves.
+
+    A chat turn handed to Work runs as long as a project's: when its stream is
+    lost (a proxy, a restarted interface, an API client that left), the turn
+    still finishes and its files and answer stay in the Work session bound to
+    the conversation, which the next message of that chat reaches. It needs a
+    cancel identifier: without one, the end of the stream is the only Stop the
+    person has.
+    """
     if cancelled_by_user(cancel_id):
         return False
+    if handed_to_work and cancel_id is not None:
+        return True
     return payload.project_action == "work" or bool(payload.code_mode)
 
 
@@ -194,9 +207,24 @@ def response(
     # once, reduced to its deliverable (only_request.py).
     only_turn = asks_only(payload.user_text)
 
+    # Set when the chat hands this turn to Work (chat_work announces it) and
+    # cleared when the chat answers it after all.
+    handed_to_work = [False]
+
+    def stream_deadline() -> float:
+        """The deadline of this stream: a turn handed to Work gets its allowance."""
+        if not handed_to_work[0]:
+            return payload.timeout_seconds
+        from services.orchestrator.chat_work import work_allowance
+
+        return max(payload.timeout_seconds, work_allowance(decision(payload))[0])
+
     def routed_deadline() -> float:
         # Only a routed plain chat turn (never code mode or a Work action) reads
-        # its deadline again: the decision can make it a 300 s turn.
+        # its deadline again: the decision can make it a 300 s turn, and a hand
+        # over to Work a turn as long as a project's.
+        if handed_to_work[0] and not payload.code_mode:
+            return stream_deadline()
         if decision(payload) is None or payload.code_mode:
             return display_deadline
         return payload.timeout_seconds
@@ -625,6 +653,11 @@ def response(
                     )
                 return
             announced = event.get("work_step")
+            if isinstance(announced, dict) and "phase" in announced:
+                if announced["phase"] == "preparing":
+                    handed_to_work[0] = True
+                elif announced["phase"] == "declined":
+                    handed_to_work[0] = False
             if isinstance(announced, dict):
                 # A Work tool call starting, or the hand-over to Work (a phase):
                 # status only, never persisted or shown as a step.
@@ -947,7 +980,7 @@ def response(
             language; a normal end of stream, not an error event.
             """
             nonlocal pending
-            limit = payload.timeout_seconds + item.startup_seconds
+            limit = stream_deadline() + item.startup_seconds
             elapsed = time.monotonic() - started
             item.state = "error"
             if not time_cut.by_time(item.erreurs):
@@ -1330,7 +1363,7 @@ def response(
                         "The request did not complete because of an unexpected failure "
                         f"({type(exc).__name__}), which is not a budget or deadline refusal. "
                         f"Elapsed {time.monotonic() - started:.3f}s "
-                        f"(limit {payload.timeout_seconds:.0f}s); "
+                        f"(limit {stream_deadline():.0f}s); "
                         f"reserved cost {item.cout_eur:.6f} EUR (limit {ceiling} EUR)."
                     )
                 item.rejection = {"code": "stream_error", "message": detail}
@@ -1553,7 +1586,9 @@ def response(
                 yield "data: " + json.dumps(output) + "\n\n"
             yield "data: [DONE]\n\n"
         finally:
-            if not task.done() and outlives_stream(payload, cancel_id):
+            if not task.done() and outlives_stream(
+                payload, cancel_id, handed_to_work[0]
+            ):
                 # Nothing is awaited here: in a stream its client left, every
                 # await is cancelled again, which also cut the turn's own cleanup.
                 follow_detached(task, queue, cancel_id, item, started)

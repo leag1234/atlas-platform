@@ -1217,11 +1217,15 @@ async def process_work(
             limits, wall_clock=max(0.0, min(limits.wall_clock, wall_clock))
         )
     granted_reason = "session ceiling"
-    if skill_wall_clock is not None:
+    if skill_wall_clock is not None and skill_wall_clock > 0:
+        # A routed skill's own time adds to the turn's, never takes from it:
+        # a skill that names no time has none (chat_work.work_allowance), and
+        # a missing time read as 0 s stopped every spreadsheet asked in a chat
+        # at once (staging 2026-12-26).
         limits = replace(
             limits,
             wall_clock=max(
-                0.0,
+                limits.wall_clock,
                 min(
                     skill_wall_clock,
                     ceiling["wall_seconds"],
@@ -1243,6 +1247,10 @@ async def process_work(
                     ),
                 ),
             )
+    # The files this turn publishes, the same list as it grows: the chat that
+    # runs Work behind it still delivers their links when the turn then stops
+    # by an exception (chat_work.DELIVERABLES_KEY).
+    request.__dict__["work_deliverables"] = tools.deliverables
     logging.getLogger(__name__).warning(
         json.dumps(
             {

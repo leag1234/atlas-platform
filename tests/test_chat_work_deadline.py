@@ -262,22 +262,20 @@ class OwnDeadlineCutTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(left >= ROUTED_SECONDS - 0.5)
 
     async def test_the_work_handoff_asks_for_the_routed_allowance(self) -> None:
-        import inspect
+        from services.orchestrator.chat_schema import ROUTED_SECONDS
+        from services.orchestrator.chat_work import work_allowance
 
-        from services.orchestrator import chat_work
-
-        source = inspect.getsource(chat_work._escalate)
-        self.assertIn("extend_for_path(request, total=skill_seconds)", source)
+        with patch.dict(os.environ, {"ATLAS_CHAT_WORK_FULL_TIME": "0"}):
+            self.assertEqual(work_allowance(None), (ROUTED_SECONDS, None))
 
     async def test_the_work_handoff_asks_for_a_work_skill_allowance(self) -> None:
-        import inspect
+        from services.orchestrator.chat_schema import ROUTED_SECONDS
+        from services.orchestrator.chat_work import work_allowance
+        from services.orchestrator.request_router import Decision
 
-        from services.orchestrator import chat_work
-
-        source = inspect.getsource(chat_work._escalate)
-        self.assertIn(
-            "skill_seconds = ROUTED_SECONDS + (skill.max_seconds or 0)", source
-        )
+        routed = Decision(kind="drawing", skill="graphic-exploration", skill_work=True)
+        with patch.dict(os.environ, {"ATLAS_CHAT_WORK_FULL_TIME": "0"}):
+            self.assertEqual(work_allowance(routed), (ROUTED_SECONDS + 900.0, 900.0))
 
     async def test_late_handoff_never_shortens_deadline(self) -> None:
         from services.orchestrator.deadline import extend_for_path
@@ -306,10 +304,13 @@ class ChatWorkTimeLimitTests(unittest.IsolatedAsyncioTestCase):
             seen.append(kwargs.get("wall_clock"))
             i.state, i.reponse = "done", "Tests pass."
 
-        async with request_deadline(300):
-            handed, _ = await escalate(
-                request("Write a Python script that sorts a list and run it"), work
-            )
+        # Without the full Work time: the chat's 300 s allowance.
+        with patch.dict(os.environ, {"ATLAS_CHAT_WORK_FULL_TIME": "0"}):
+            async with request_deadline(300):
+                handed, _ = await escalate(
+                    request("Write a Python script that sorts a list and run it"),
+                    work,
+                )
         self.assertTrue(handed)
         self.assertEqual(len(seen), 1)
         self.assertTrue(
