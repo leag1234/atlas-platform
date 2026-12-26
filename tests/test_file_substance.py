@@ -480,10 +480,12 @@ class PublicationTests(unittest.TestCase):
         return built({"1": off_by_one(*SHAPES[1])})
 
     def test_same_bytes_refused_once_then_published_without_a_note(self) -> None:
+        # Built once: a file built again a second later has other bytes.
+        raw = self.raw()
         tools = Mock()
         tools.turn_deadline = None
         with self.assertRaises(ValueError) as caught:
-            substance_check(tools, self.raw(), 1.0)
+            substance_check(tools, raw, 1.0)
         message = str(caught.exception)
         self.assertTrue(
             message.startswith(f"{STOPS}:C6:sheet_1:range:C2_C4:leaves_out:C5: ")
@@ -498,7 +500,7 @@ class PublicationTests(unittest.TestCase):
         with self.assertLogs(
             "services.orchestrator.project_document_tools", "WARNING"
         ) as logged:
-            note = substance_check(tools, self.raw(), 1.0)
+            note = substance_check(tools, raw, 1.0)
         self.assertEqual(note, "")
         self.assertIn("publish_kept_after_refusal", logged.output[0])
         self.assertIn('"refused_before": true', logged.output[0])
