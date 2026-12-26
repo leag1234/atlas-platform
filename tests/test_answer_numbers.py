@@ -305,6 +305,288 @@ class WorkSendBack(unittest.TestCase):
         self.assertEqual(len(model.seen), 1)
 
 
+def plain_book(sheets: dict[str, list[list[object]]]) -> bytes:
+    """A workbook of typed values and uncached formulas, one sheet per entry."""
+    from openpyxl import Workbook
+
+    book = Workbook()
+    book.remove(book.worksheets[0])
+    for title, rows in sheets.items():
+        sheet = book.create_sheet(title)
+        for row in rows:
+            sheet.append(row)
+    buffer = io.BytesIO()
+    book.save(buffer)
+    return buffer.getvalue()
+
+
+def deck(texts: list[str]) -> bytes:
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    presentation = Presentation()
+    for text in texts:
+        slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+        box = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(6), Inches(2))
+        box.text_frame.text = text
+    buffer = io.BytesIO()
+    presentation.save(buffer)
+    return buffer.getvalue()
+
+
+def file_tracker(*files: tuple[bytes, str], request: str) -> Provenance:
+    tracker = Provenance(request=request)
+    for raw, name in files:
+        found = answer_numbers.values_of(raw, name[name.rfind(".") :], name)
+        assert found is not None
+        tracker.add_file(found)
+    return tracker
+
+
+MONTHS_FR = [
+    "Janvier",
+    "Fevrier",
+    "Mars",
+    "Avril",
+    "Mai",
+    "Juin",
+    "Juillet",
+    "Aout",
+    "Septembre",
+    "Octobre",
+    "Novembre",
+    "Decembre",
+]
+BUDGET_FR = (
+    "Prépare un classeur de budget 2027 pour nous 3, une feuille par mois sur "
+    "12 mois : loyer 1 140 €, courses 415,80 €, électricité 96 €, "
+    "assurance habitation 27 € et abonnement transport 75,40 €. Ajoute une "
+    "prime unique de 480 € en mars, versée le 15/03."
+)
+
+
+def monthly(categories: list[tuple[str, float]], bonus: dict[str, float]) -> bytes:
+    sheets = {}
+    for month in MONTHS_FR:
+        rows: list[list[object]] = [["Poste", "Montant"]]
+        rows += [[label, -amount] for label, amount in categories]
+        if month in bonus:
+            rows.append(["Prime", bonus[month]])
+        rows.append(["Solde", f"=SUM(B2:B{len(rows)})"])
+        sheets[month] = rows
+    return plain_book(sheets)
+
+
+EXPENSES = [
+    ("Loyer", 1140),
+    ("Courses", 415.8),
+    ("Electricite", 96),
+    ("Assurance habitation", 27),
+    ("Transport", 75.4),
+]
+
+
+class GivenValues(unittest.TestCase):
+    def values(self, request: str) -> list[Decimal]:
+        return [given.value for given in number_provenance.given_values(request)]
+
+    def test_amounts_are_read_counts_years_and_dates_are_not(self) -> None:
+        self.assertEqual(
+            self.values(BUDGET_FR),
+            [Decimal(v) for v in ("1140", "415.80", "96", "27", "75.40", "480")],
+        )
+
+    def test_english_formats_signs_and_percentages(self) -> None:
+        request = (
+            "Make a 5-slide deck for the 2026 review of our 4 stores: revenue "
+            "$1,284,500.75, refunds -€3,200, a 12.5% margin, and a target of "
+            "€2,000 per store. Meeting on 2026-02-14 at 10:30, 1920x1080."
+        )
+        self.assertEqual(
+            self.values(request),
+            [Decimal(v) for v in ("1284500.75", "3200", "12.5", "2000")],
+        )
+
+    def test_attached_documents_are_not_the_request(self) -> None:
+        request = (
+            "Turn this into a workbook.\n<attached_files>\nInvoice 4471: "
+            "8 920,00 €\n</attached_files>"
+        )
+        self.assertEqual(self.values(request), [])
+
+    def test_context_quotes_the_request_words(self) -> None:
+        given = number_provenance.given_values(BUDGET_FR)[-1]
+        self.assertEqual(given.context, "prime unique de 480 € en mars,")
+
+
+class GivenDataInFiles(unittest.TestCase):
+    def test_a_missing_category_is_a_gap_with_its_context(self) -> None:
+        raw = monthly(
+            [item for item in EXPENSES if item[0] != "Assurance habitation"],
+            {"Mars": 480},
+        )
+        tracker = file_tracker((raw, "budget.xlsx"), request=BUDGET_FR)
+        given, gaps = tracker.given_gaps(BUDGET_FR)
+        self.assertEqual(given, 6)
+        self.assertEqual([gap.token for gap in gaps], ["27"])
+        self.assertTrue(gaps[0].given)
+        self.assertIn(
+            "27 (… €, assurance habitation 27 € et abonnement …)", gaps[0].reason
+        )
+        self.assertIn("not found in the delivered file", gaps[0].reason)
+
+    def test_a_missing_one_off_amount_is_a_gap(self) -> None:
+        raw = monthly(EXPENSES, {})
+        tracker = file_tracker((raw, "budget.xlsx"), request=BUDGET_FR)
+        _, gaps = tracker.given_gaps(BUDGET_FR)
+        self.assertEqual([gap.token for gap in gaps], ["480"])
+
+    def test_every_given_amount_present_signed_or_in_formulas(self) -> None:
+        raw = monthly(EXPENSES, {"Mars": 480})
+        tracker = file_tracker((raw, "budget.xlsx"), request=BUDGET_FR)
+        self.assertEqual(tracker.given_gaps(BUDGET_FR)[1], [])
+        request = (
+            "Build a cash-flow sheet for 3 months: payroll 18,400 per month and a "
+            "one-off equipment purchase of €6,250 in May; VAT 20 %."
+        )
+        raw = plain_book(
+            {
+                "Flow": [
+                    ["Month", "Payroll", "Equipment", "VAT rate"],
+                    ["April", "=-18400", 0, 0.2],
+                    ["May", "=-18400", "=-6250*1", 0.2],
+                    ["June", "=-18400", 0, 0.2],
+                ]
+            }
+        )
+        tracker = file_tracker((raw, "flow.xlsx"), request=request)
+        self.assertEqual(tracker.given_gaps(request), (3, []))
+
+    def test_counts_of_the_file_structure_are_satisfied(self) -> None:
+        request = "Fill 120 rows with sample orders of 35,90 € each."
+        rows: list[list[object]] = [["Order", "Price"]]
+        rows += [[index, 35.9] for index in range(1, 121)]
+        tracker = file_tracker(
+            (plain_book({"Orders": rows}), "orders.xlsx"), request=request
+        )
+        self.assertEqual(tracker.given_gaps(request), (2, []))
+
+    def test_amounts_in_a_deck_text_are_present(self) -> None:
+        request = (
+            "Six slides for the board: turnover 2,48 M€ (up from 1 975 000 €), "
+            "churn 4,2 %, and the 350 000 € hiring plan."
+        )
+        raw = deck(
+            [
+                "Turnover 2 480 000 €",
+                "Last year 1 975 000 €",
+                "Churn 4,2 %",
+                "Hiring plan 350 000 €",
+                "Risks",
+                "Next steps",
+            ]
+        )
+        tracker = file_tracker((raw, "board.pptx"), request=request)
+        self.assertEqual(tracker.given_gaps(request), (4, []))
+        tracker = file_tracker(
+            (deck(["Turnover 2 480 000 €", "Churn 4,2 %"]), "board.pptx"),
+            request=request,
+        )
+        self.assertEqual(
+            [gap.token for gap in tracker.given_gaps(request)[1]],
+            ["1 975 000", "350 000"],
+        )
+
+    def test_no_delivered_file_no_gap(self) -> None:
+        self.assertEqual(Provenance().given_gaps(BUDGET_FR), (6, []))
+
+    def test_instruction_names_the_missing_values_apart(self) -> None:
+        gap = number_provenance.Gap(
+            0, "480", "480 (… prime unique de 480 € en …): not found", given=True
+        )
+        text = number_provenance.instruction([gap], work=True)
+        self.assertIn("gave in the request", text)
+        self.assertIn("- 480 (… prime unique de 480 € en …)", text)
+        self.assertNotIn("contradict", text)
+
+
+class FileTools(NoTools):
+    def __init__(self, raw: bytes, name: str) -> None:
+        import hashlib
+
+        digest = hashlib.sha256(raw).hexdigest()
+
+        class Broker:
+            async def public(
+                self, method: str, tail: str
+            ) -> tuple[int, dict[str, Any]]:
+                item = {"id": "f-1", "version_id": "v-1", "sha256": digest}
+                return 200, {"items": [item]}
+
+            async def content(self, file_id: str, version: str, limit: int) -> bytes:
+                return raw
+
+        class Execution:
+            broker = Broker()
+
+        self.execution = Execution()
+        self.deliverables = [{"relative_path": name, "file_version_id": "v-1"}]
+
+
+class GivenDataSendBack(unittest.TestCase):
+    def play(self, flag: str, raw: bytes) -> tuple[Any, Scripted, dict[str, Any]]:
+        model = Scripted(
+            [Turn("Le classeur est prêt."), Turn("Le classeur est corrigé.")]
+        )
+        tools = FileTools(raw, "out/budget.xlsx")
+        with (
+            patch.dict(os.environ, {"ATLAS_NUMBER_PROVENANCE": flag}),
+            self.assertLogs(number_provenance.LOGGER, "INFO") as logs,
+        ):
+            number_provenance.LOGGER.info("start")
+            result = asyncio.run(
+                answer_numbers.tracked(
+                    run(
+                        Query(question=BUDGET_FR, lang="fr"),
+                        model,
+                        tools,  # type: ignore[arg-type]
+                        "",
+                        work_limits(),
+                        final_only=True,
+                    ),
+                    tools,
+                    [BUDGET_FR],
+                )
+            )
+        line = next(line for line in logs.output if "number_provenance " in line)
+        return result, model, json.loads(line.split("number_provenance ", 1)[1])
+
+    def test_revise_sends_a_missing_given_value_back_once(self) -> None:
+        result, model, fields = self.play("revise", monthly(EXPENSES, {}))
+        self.assertEqual(len(model.seen), 2)
+        instruction = str(model.seen[-1][-1]["content"])
+        self.assertIn("480 (… prime unique de 480 € en mars, …)", instruction)
+        self.assertIn("publish the file again", instruction)
+        self.assertEqual(result.text, "Le classeur est corrigé.")
+        self.assertEqual(
+            (fields["revised"], fields["given"], fields["missing"]), (True, 6, 1)
+        )
+        self.assertEqual(fields["missing_after"], 1)
+
+    def test_log_mode_only_counts(self) -> None:
+        result, model, fields = self.play("log", monthly(EXPENSES, {}))
+        self.assertEqual(len(model.seen), 1)
+        self.assertEqual(result.text, "Le classeur est prêt.")
+        self.assertEqual(
+            (fields["revised"], fields["given"], fields["missing"]), (False, 6, 1)
+        )
+
+    def test_a_complete_file_is_not_sent_back(self) -> None:
+        _, model, fields = self.play("revise", monthly(EXPENSES, {"Mars": 480}))
+        self.assertEqual(len(model.seen), 1)
+        self.assertEqual((fields["missing"], fields["revised"]), (0, False))
+
+
 class ChatRewrite(unittest.IsolatedAsyncioTestCase):
     async def run_turn(
         self, flag: str, answer: str, rewrite: str

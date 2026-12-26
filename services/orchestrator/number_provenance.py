@@ -13,6 +13,12 @@ the amounts the answer lists just before it, and a number stated with a label of
 a delivered workbook that is none of that label's values. A number merely absent
 from the evidence is counted, never a gap.
 
+The other direction (given_values, Provenance.given_gaps): a value the person
+gives as data in the request of a Work turn should be in the files the turn
+delivers. A given value found in none of them is a gap too; the structural
+guards that keep counts, years, dates and small numbers out are documented at
+given_values.
+
 ATLAS_NUMBER_PROVENANCE: "off" (default); "log" counts and logs; "revise" also
 sends an answer with gaps back to the model once with the exact gaps
 (answer_numbers.py), then logs.
@@ -30,6 +36,7 @@ import os
 import re
 import unicodedata
 
+from packages import attached_blocks
 from packages.limits import LimitError
 from services.orchestrator.calculator import calculate
 
@@ -119,6 +126,22 @@ MIN_REMAINING_SECONDS = 40.0
 LABEL_REACH = 120
 # A label shorter than this many letters names too many things to be matched.
 LABEL_LETTERS = 3
+# Given values (given_values): a whole number below GIVEN_MIN is never data for
+# the check; a whole number written bare (no currency or percent sign, no
+# decimal part, no grouping) below BARE_MIN is as often a day, an age, a
+# duration or a count as an amount, and is left out.
+GIVEN_MIN = Decimal(10)
+BARE_MIN = Decimal(100)
+# A bare four-digit whole number in this range is a year.
+YEAR_RANGE = (Decimal(1900), Decimal(2100))
+# Characters joining two numbers into one date, time, range, ratio or size
+# ("15/03", "12:30", "10-15", "1920x1080"): such numbers are not values.
+JOINERS = "/-:x×–"
+# Words of the request quoted on each side of a missing value.
+CONTEXT_WORDS = 3
+# Powers of a thousand a given value may be written at ("1,2" with a scale word
+# for 1 200 000 in the file).
+SCALES = 4
 
 
 def mode() -> str:
@@ -339,11 +362,121 @@ def candidates(answer: str) -> list[Candidate]:
 
 @dataclass(frozen=True)
 class Gap:
-    """A result number the turn's own values contradict, with the exact reason."""
+    """A result number the turn's own values contradict, with the exact reason.
+
+    given: a value of the request missing from the delivered files (start is
+    then its offset in the request).
+    """
 
     start: int
     token: str
     reason: str
+    given: bool = False
+
+
+@dataclass(frozen=True)
+class Given:
+    """A value the person gives in the request, with the words around it."""
+
+    start: int
+    token: str
+    value: Decimal
+    context: str
+
+
+def _space(character: str) -> bool:
+    return character.isspace()
+
+
+def _marked(text: str, start: int, end: int) -> bool:
+    """A currency or percent sign next to the number, one space run allowed."""
+    after = end
+    while after < len(text) and _space(text[after]) and after - end < 2:
+        after += 1
+    if after < len(text) and (
+        text[after] in "%‰" or unicodedata.category(text[after]) == "Sc"
+    ):
+        return True
+    before = start - 1
+    while before >= 0 and _space(text[before]) and start - before < 3:
+        before -= 1
+    return before >= 0 and unicodedata.category(text[before]) == "Sc"
+
+
+def _joined(text: str, start: int, end: int) -> bool:
+    """Part of a date, time, range, ratio or size: joined to another number."""
+    before = text[start - 1] if start > 0 else ""
+    after = text[end] if end < len(text) else ""
+    return bool(
+        (before and before in JOINERS and start >= 2 and text[start - 2].isdigit())
+        or (after and after in JOINERS and text[end + 1 : end + 2].isdigit())
+    )
+
+
+def _context(text: str, start: int, end: int) -> str:
+    """The request's own words around a value, CONTEXT_WORDS on each side."""
+    begin = start
+    for _ in range(CONTEXT_WORDS):
+        while begin > 0 and _space(text[begin - 1]):
+            begin -= 1
+        while begin > 0 and not _space(text[begin - 1]):
+            begin -= 1
+    finish = end
+    for _ in range(CONTEXT_WORDS):
+        while finish < len(text) and _space(text[finish]):
+            finish += 1
+        while finish < len(text) and not _space(text[finish]):
+            finish += 1
+    return " ".join(text[begin:finish].split())
+
+
+def _decimals(token: str, value: Decimal) -> int:
+    exponent = value.normalize().as_tuple().exponent
+    written = -exponent if isinstance(exponent, int) and exponent < 0 else 0
+    return max(places(token), written)
+
+
+def given_values(request: str) -> list[Given]:
+    """The numbers the person presents as data in a request, first one per value.
+
+    Read with the answer's number reader (NUMBER, number) from the request's
+    visible text: attached documents, code, links and inline code are left out.
+    Structural guards, never a word list:
+
+    - a number joined to another one by "/", "-", ":", "x" (a date, a time, a
+      range, a size) is no value;
+    - a whole number below GIVEN_MIN is never kept;
+    - a bare whole number (no currency or percent sign, no decimal part, no
+      grouping) below BARE_MIN is left out: as often a day, an age, a duration
+      or a count as an amount;
+    - a bare four-digit whole number between 1900 and 2100 is a year;
+    - the sign is dropped: an expense given as 700 may be -700 in the file.
+
+    Counts the file's structure already satisfies (sheets, rows, columns,
+    slides) are left out at the check (Provenance.given_gaps).
+    """
+    text = scanned(attached_blocks.TAGS.sub(" ", request))
+    found: dict[Decimal, Given] = {}
+    for match in NUMBER.finditer(text):
+        token = match[0]
+        value = number(token)
+        if value is None:
+            continue
+        value = abs(value)
+        start, end = match.span()
+        if _joined(text, start, end):
+            continue
+        whole = value == value.to_integral_value()
+        if whole and value < GIVEN_MIN:
+            continue
+        bare = whole and token.isdigit() and not _marked(text, start, end)
+        if bare and value < BARE_MIN:
+            continue
+        if bare and len(token) == 4 and YEAR_RANGE[0] <= value <= YEAR_RANGE[1]:
+            continue
+        if value not in found:
+            found[value] = Given(start, token, value, _context(text, start, end))
+    return list(found.values())
 
 
 @dataclass(frozen=True)
@@ -368,6 +501,11 @@ class FileValues:
     name: str
     values: set[Decimal] = field(default_factory=set)
     labeled: list[Labeled] = field(default_factory=list)
+    # Numbers written in text cells and formulas ("=850*12"): present in the
+    # file for the given values, never evidence of a result.
+    written: set[Decimal] = field(default_factory=set)
+    # Sizes of the file's structure: sheets, rows, columns, slides.
+    counts: set[Decimal] = field(default_factory=set)
 
 
 def shown(value: Decimal, token: str = "") -> str:
@@ -571,6 +709,10 @@ class Provenance:
     # Whether the answer was sent back for its gaps, and how many it had then.
     revised: bool = False
     first_gaps: int | None = None
+    # The person's request of the turn (loop.py) and the given values missing
+    # from the files when the answer was first checked.
+    request: str | None = None
+    first_missing: int | None = None
 
     def add_file(self, found: FileValues) -> None:
         """A delivered file's values: evidence, and labels the answer may quote.
@@ -681,6 +823,54 @@ class Provenance:
         for gap in self._label_gaps(text, held, said):
             found.setdefault(gap.start, gap)
         return [found[key] for key in sorted(found)][:MAX_GAPS]
+
+    def given_gaps(self, request: str) -> tuple[int, list[Gap]]:
+        """The request's given values, counted, and those in no delivered file.
+
+        Presence is the criterion: a value given once, even with a period word,
+        cannot be placed structurally. A file value matches when, rounded as the
+        request wrote the value, it equals it, whatever its sign; or as a
+        percentage (0.2 for 20 %); or at a power of a thousand (1 200 000 for a
+        "1,2" written with a scale word). A value equal to a size of the file's
+        structure is a count it already satisfies. No delivered file read, no
+        gap.
+        """
+        given = given_values(request)
+        if not self.files:
+            return len(given), []
+        counts: set[Decimal] = set()
+        present: set[Decimal] = set()
+        for item in self.files:
+            counts |= item.counts
+            present |= {abs(value) for value in item.values | item.written}
+        pool = Pool(present)
+        gaps = []
+        for value in given:
+            if value.value in counts or self._present(value, pool):
+                continue
+            gaps.append(
+                Gap(
+                    value.start,
+                    value.token,
+                    f"{value.token} (… {value.context} …): not found in the "
+                    f"delivered file{'s' if len(self.files) > 1 else ''}",
+                    given=True,
+                )
+            )
+        return len(given), gaps
+
+    @staticmethod
+    def _present(given: Given, pool: "Pool") -> bool:
+        decimals = _decimals(given.token, given.value)
+        for power in range(SCALES):
+            stated = given.value.scaleb(3 * power)
+            places_at = decimals - 3 * power
+            if any(
+                matches(stated, places_at, value, Decimal(0))
+                for value in pool.near(stated, places_at, Decimal(0))
+            ):
+                return True
+        return False
 
     def _sum_gap(
         self,
@@ -803,21 +993,42 @@ def _same_order(value: Decimal, reference: Decimal) -> bool:
 
 
 def instruction(gaps: list[Gap], *, work: bool = False) -> str:
-    """What the model must correct, each gap with the value code computed."""
-    listed = "\n".join("- " + gap.reason for gap in gaps)
-    redo = (
-        " If the delivered file is what is wrong, correct it and publish it again."
-        if work
-        else ""
-    )
+    """What the model must correct, each gap with the value code computed.
+
+    Given values missing from the delivered files come in their own part: the
+    file gets them, and the answer follows the corrected file.
+    """
+    stated = [gap for gap in gaps if not gap.given]
+    given = [gap for gap in gaps if gap.given]
+    parts = []
+    if stated:
+        redo = (
+            " If the delivered file is what is wrong, correct it and publish it again."
+            if work
+            else ""
+        )
+        parts.append(
+            "Some numbers in your answer contradict what this turn computed or "
+            "delivered:\n"
+            + "\n".join("- " + gap.reason for gap in stated)
+            + "\nCorrect each of these numbers and every statement that depends "
+            "on them (a total, a remainder, a comparison with a budget or a "
+            "limit, a conclusion), doing the arithmetic on the values above." + redo
+        )
+    if given:
+        parts.append(
+            "Some values the person gave in the request are in none of the files "
+            "this turn delivered:\n"
+            + "\n".join("- " + gap.reason for gap in given)
+            + "\nAdd each one to the file where it belongs, with every value "
+            "that depends on it (a total, a balance, each period it applies "
+            "to), and publish the file again. Leave the file as it is only for "
+            "a value that does not belong in it (a value to remove or replace, a "
+            "date, a count). Make every number of your answer match the "
+            "delivered file."
+        )
     return (
-        "Some numbers in your answer contradict what this turn computed or "
-        "delivered:\n"
-        + listed
-        + "\nCorrect each of these numbers and every statement that depends on "
-        "them (a total, a remainder, a comparison with a budget or a limit, a "
-        "conclusion), doing the arithmetic on the values above."
-        + redo
+        "\n\n".join(parts)
         + " Then give the complete corrected answer, in the same language and "
         "form, without mentioning this check."
     )
@@ -862,11 +1073,14 @@ def record(
     """Log one turn's counts; a detector failure never affects the answer.
 
     gaps: the gaps of the answer as first checked (before a revision);
-    gaps_after: those of the answer sent.
+    gaps_after: those of the answer sent. given: the values the request gives;
+    missing: those in no delivered file when first checked; missing_after:
+    those still missing from the files sent.
     """
     try:
         report = tracker.report(answer, conversation)
         remaining = len(tracker.gaps(answer, conversation))
+        given, left = tracker.given_gaps(tracker.request or "")
     except (ArithmeticError, ValueError, RecursionError, IndexError):
         LOGGER.warning("number_provenance_failed")
         return
@@ -879,4 +1093,7 @@ def record(
         gaps=remaining if tracker.first_gaps is None else tracker.first_gaps,
         gaps_after=remaining,
         files=len(tracker.files),
+        given=given,
+        missing=len(left) if tracker.first_missing is None else tracker.first_missing,
+        missing_after=len(left),
     )

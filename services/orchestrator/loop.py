@@ -574,10 +574,14 @@ async def run(
         return text
 
     async def number_gaps(answer: str) -> list[Gap]:
-        """Work, revise mode: the answer's proven number gaps, else none."""
+        """Work, revise mode: the answer's proven number gaps and the request's
+        given values missing from the delivered files, else none."""
         from services.orchestrator import answer_numbers, number_provenance
 
         tracker = number_provenance.current.get()
+        if tracker is not None and tracker.request is None:
+            # Kept for the log in every mode (number_provenance.record).
+            tracker.request = query.question
         if (
             tracker is None
             or tracker.revised
@@ -590,9 +594,11 @@ async def run(
         )
         conversation = [str(m.get("content", "")) for m in history or []]
         gaps = answer_numbers.checked(tracker, answer, [*conversation, query.question])
-        if gaps:
+        missing = answer_numbers.missing(tracker)
+        if gaps or missing:
             tracker.revised, tracker.first_gaps = True, len(gaps)
-        return gaps
+            tracker.first_missing = len(missing)
+        return [*gaps, *missing[: number_provenance.MAX_GAPS]]
 
     async def close_after_stop(reason: str) -> bool:
         """Chat: a stop of the tool loop ends with an answer, never its summary.
