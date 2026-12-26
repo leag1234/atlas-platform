@@ -25,6 +25,11 @@ not evaluate too: a reference to a note under the table or beyond its last row
 is a miscount, refused with formula_reference_outside_table and the cell that
 holds the formula. Cells are named as they are in the file, which is how the
 author of the table wrote them.
+
+A sheet prefix follows Excel's grammar: it is read quoted or not and without
+case, and written quoted exactly when Excel needs it (needs_quotes,
+resolve_sheets). A prefix that names no sheet is refused with that name, the
+cell of the formula and the sheets that exist (unknown_sheet_reason).
 """
 
 from __future__ import annotations
@@ -41,7 +46,7 @@ from xml.etree import ElementTree as ET
 
 from openpyxl import load_workbook
 from openpyxl.formula import Tokenizer
-from openpyxl.utils.cell import range_boundaries
+from openpyxl.utils.cell import column_index_from_string, range_boundaries
 
 from .cells import numeric_looking
 
@@ -61,6 +66,8 @@ FUNCTIONS = (
     "OR",
     "NOT",
     "IFERROR",
+    "MATCH",
+    "INDEX",
 )
 # Excel precedence, lowest first. Prefix minus binds tighter than ^ (-2^2 = 4).
 BINARY = (
@@ -93,6 +100,171 @@ def refuse(*values: Any) -> None:
 
 OUTSIDE = "formula_reference_outside_table"
 
+# Excel's grid ends at column XFD and row 1048576.
+LAST_COLUMN = 16384
+LAST_ROW = 1048576
+DIGITS = "0123456789"
+
+
+def _cell_like(name: str) -> bool:
+    """Letters then digits that Excel would read as a cell (T1, Q4, ABC12)."""
+    letters = name.rstrip(DIGITS)
+    digits = name[len(letters) :]
+    if not digits or not 1 <= len(letters) <= 3:
+        return False
+    if not (letters.isascii() and letters.isalpha()):
+        return False
+    return (
+        column_index_from_string(letters.upper()) <= LAST_COLUMN
+        and 1 <= int(digits) <= LAST_ROW
+    )
+
+
+def _r1c1_like(name: str) -> bool:
+    """R, C, R2, C3, RC or R1C1: a reference in Excel's other notation."""
+    rest = name.upper()
+    if rest[:1] == "R":
+        rest = rest[1:].lstrip(DIGITS)
+    if rest[:1] == "C":
+        rest = rest[1:].lstrip(DIGITS)
+    return bool(name) and not rest
+
+
+def needs_quotes(name: str) -> bool:
+    """Whether a formula must write this sheet name between apostrophes.
+
+    Excel's grammar: a sheet name is written bare only when it starts with a
+    letter or an underscore, holds only letters, digits, underscores and
+    periods, and cannot be read as something else: a cell (T1, Q4), a
+    reference in R1C1 notation (R2C3) or a logical value (TRUE). Anything else
+    (a space, a hyphen, an apostrophe, a leading digit as in 2025) is quoted.
+    Letters outside ASCII are quoted too: quoting is always valid, so in doubt
+    the name is quoted.
+    """
+    if not name:
+        return True
+    first = name[0]
+    if not (first.isascii() and (first.isalpha() or first == "_")):
+        return True
+    if any(not (c.isascii() and (c.isalnum() or c in "._")) for c in name):
+        return True
+    if name.upper() in ("TRUE", "FALSE"):
+        return True
+    return _cell_like(name) or _r1c1_like(name)
+
+
+def quote_sheet(name: str) -> str:
+    """The sheet name as a formula writes it before the "!"."""
+    if not needs_quotes(name):
+        return name
+    return "'" + name.replace("'", "''") + "'"
+
+
+def split_sheet(reference: str) -> tuple[str | None, str]:
+    """The sheet a reference names (None for its own sheet) and its address.
+
+    'Sales EU'!B2 and 'O''Brien'!B2 name Sales EU and O'Brien; T1!C8 names T1.
+    """
+    if "!" not in reference:
+        return None, reference
+    prefix, address = reference.rsplit("!", 1)
+    if len(prefix) >= 2 and prefix[0] == prefix[-1] == "'":
+        return prefix[1:-1].replace("''", "'"), address
+    return prefix, address
+
+
+class UnknownSheet(ValueError):
+    """A sheet prefix that names no sheet of the workbook."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__("unknown_formula_sheet")
+        self.name = name
+
+
+def resolve_sheets(formula: str, names: dict[str, str]) -> str:
+    """The formula with every sheet prefix written as the sheet's own name.
+
+    names maps each name a sheet is known by, folded with str.casefold (Excel
+    compares sheet names without case), to the sheet's title. A prefix is
+    read quoted or not (T1!C8, 't1'!C8 and 'T1'!C8 are the same cell) and
+    written back quoted exactly when Excel's grammar needs it (needs_quotes):
+    a bare T1!C8 is a reference Excel itself refuses. A prefix that names no
+    sheet raises UnknownSheet with that name. A formula the tokenizer cannot
+    read is returned as it is, for the evaluator to refuse with its reason.
+    """
+    try:
+        tokens = Tokenizer(formula).items
+    except Exception:  # noqa: BLE001 - malformed formulas are refused later
+        return formula
+    changed = False
+    for token in tokens:
+        if token.type != "OPERAND" or token.subtype != "RANGE":
+            continue
+        sheet, address = split_sheet(token.value)
+        if sheet is None:
+            continue
+        title = names.get(sheet.casefold())
+        if title is None:
+            if not token.value.startswith("'") and ":" in sheet:
+                # Sheet1:Sheet3!A1 spans sheets, which the evaluator does not.
+                raise ValueError("unsupported_formula_reference")
+            raise UnknownSheet(sheet)
+        written = quote_sheet(title) + "!" + address
+        if written != token.value:
+            token.value = written
+            changed = True
+    if not changed:
+        return formula
+    return "=" + "".join(token.value for token in tokens)
+
+
+def _segment(text: str, limit: int = 40) -> str:
+    """Text as one part of a reason code: ASCII letters, digits and _."""
+    safe = "".join(c if c.isascii() and c.isalnum() else "_" for c in text)
+    return safe[:limit] or "blank"
+
+
+def _listing(label: str, names: list[str]) -> str:
+    """label_A_B_C when every name fits a reason code as it is, else ""."""
+    if not names or any(not (n.isascii() and n.isalnum()) for n in names):
+        return ""
+    joined = label + "_" + "_".join(names)
+    return joined if len(joined) <= 40 else ""
+
+
+def unknown_sheet_reason(
+    name: str,
+    cell: str,
+    sheet: str,
+    titles: list[str],
+    headings: list[str] | None = None,
+) -> str:
+    """unknown_formula_sheet with the name, the cell, its sheet and the sheets.
+
+    The parts are those a reason code carries (letters, digits and _), so the
+    writer reads which name is unknown, in which formula, and which names
+    exist: sheets_1_to_4 for numbered sheets, the titles themselves when they
+    fit, else their count; headings_... lists the headings that also name a
+    sheet when they fit.
+    """
+    numbered = [str(index) for index in range(1, len(titles) + 1)]
+    existing = (
+        f"sheets_1_to_{len(titles)}"
+        if titles == numbered and len(titles) > 1
+        else _listing("sheets", titles) or f"sheet_count_{len(titles)}"
+    )
+    parts = [
+        "unknown_formula_sheet",
+        _segment(name),
+        "cell_" + _segment(cell, 34),
+        "sheet_" + _segment(sheet, 34),
+        existing,
+    ]
+    named = _listing("headings", headings or [])
+    if named:
+        parts.append(named)
+    return ":".join(parts)
+
 
 def cache_formulas(
     path: Path,
@@ -110,6 +282,8 @@ def cache_formulas(
     table is refused, on a sheet without a table too.
     """
     book = load_workbook(path, data_only=False)
+    # Excel compares sheet names without case.
+    folded = {title.casefold(): title for title in book.sheetnames}
     values: dict[tuple[str, str], Any] = {}
     active: set[tuple[str, str]] = set()
 
@@ -194,6 +368,12 @@ def cache_formulas(
             active.add(key)
             try:
                 values[key] = evaluate(sheet, cell.value)
+            except UnknownSheet as error:
+                raise ValueError(
+                    unknown_sheet_reason(
+                        error.name, coordinate, sheet.title, book.sheetnames
+                    )
+                ) from None
             except ValueError as error:
                 if str(error).startswith(OUTSIDE):
                     # Named with the cell that holds the formula to correct,
@@ -218,12 +398,11 @@ def cache_formulas(
 
     def area(sheet: Any, text: str) -> tuple[Any, int, int, int, int]:
         """The sheet a reference names and its bounds: left, top, right, bottom."""
-        if "!" in text:
-            title, text = text.rsplit("!", 1)
-            title = title.strip("'").replace("''", "'")
-            if title not in book.sheetnames:
-                raise ValueError("unknown_formula_sheet")
-            sheet = book[title]
+        title, text = split_sheet(text)
+        if title is not None:
+            if title.casefold() not in folded:
+                raise UnknownSheet(title)
+            sheet = book[folded[title.casefold()]]
         if not re.fullmatch(
             r"\$?[A-Z]{1,3}\$?[1-9][0-9]{0,4}(?::\$?[A-Z]{1,3}\$?[1-9][0-9]{0,4})?",
             text,
@@ -341,7 +520,8 @@ def cache_formulas(
             if token.type == "FUNC" and token.subtype == "OPEN":
                 name = token.value[:-1].upper()
                 if name not in FUNCTIONS:
-                    raise ValueError("unsupported_formula_function")
+                    # Named, so the writer knows which function to replace.
+                    raise ValueError("unsupported_formula_function:" + _segment(name))
                 args: list[tuple[Any, ...]] = []
                 closing = peek()
                 if not (
@@ -486,6 +666,10 @@ def cache_formulas(
             # Half away from zero, as in Excel (Python's round is half to even).
             step = Decimal(1).scaleb(-int(digits))
             return float(Decimal(repr(value)).quantize(step, rounding=ROUND_HALF_UP))
+        if name == "MATCH":
+            return position_of(sheet, args)
+        if name == "INDEX":
+            return cell_of(sheet, args)
         if name == "SUMIF":
             if len(args) not in (2, 3):
                 raise ValueError("formula_argument_count")
@@ -532,6 +716,76 @@ def cache_formulas(
         if name == "MIN":
             return min(found, default=0.0)
         return max(found, default=0.0)
+
+    def lookup_range(sheet: Any, node: tuple[Any, ...]) -> tuple[int, int]:
+        """The width and height of the range a lookup reads."""
+        if node[0] != "range":
+            raise ValueError("formula_lookup_needs_range")
+        _, left, top, right, bottom = area(sheet, node[1])
+        return right - left + 1, bottom - top + 1
+
+    def position_of(sheet: Any, args: tuple[tuple[Any, ...], ...]) -> float:
+        """MATCH(value, range, 0): the position of the first equal cell.
+
+        Only exact matching (match_type 0) is computed: the other types assume
+        a sorted range, which nothing here proves. Text is compared without
+        case and without wildcards, a number with numbers; a value absent from
+        the range is #N/A, which IFERROR catches.
+        """
+        if not 2 <= len(args) <= 3:
+            raise ValueError("formula_argument_count")
+        if len(args) == 2 or arithmetic(scalar(sheet, args[2])) != 0:
+            raise ValueError("unsupported_formula_match_type")
+        width, height = lookup_range(sheet, args[1])
+        if width > 1 and height > 1:
+            raise ValueError("formula_lookup_needs_one_row_or_column")
+        wanted = scalar(sheet, args[0])
+        if isinstance(wanted, str) and any(c in wanted for c in "*?~"):
+            raise ValueError("unsupported_formula_wildcard")
+        for position, value in enumerate(reference(sheet, args[1][1]), 1):
+            if wanted is None or value is None:
+                continue
+            if isinstance(wanted, bool) or isinstance(value, bool):
+                if isinstance(wanted, bool) and isinstance(value, bool):
+                    if wanted == value:
+                        return float(position)
+                continue
+            if isinstance(wanted, str) and isinstance(value, str):
+                if wanted.casefold() == value.casefold():
+                    return float(position)
+                continue
+            if isinstance(wanted, str) or isinstance(value, str):
+                # A number looked up among text that begins like a number.
+                refuse(wanted, value)
+                continue
+            if float(wanted) == float(value):
+                return float(position)
+        raise CellError("formula_value_not_found")
+
+    def cell_of(sheet: Any, args: tuple[tuple[Any, ...], ...]) -> Any:
+        """INDEX(range, row, column): the value of one cell of the range.
+
+        On a range of one row, INDEX(range, n) is its nth cell, as in Excel.
+        A row or column 0 (a whole line) is not a single value and is refused;
+        a position outside the range is #REF!, which IFERROR catches.
+        """
+        if not 2 <= len(args) <= 3:
+            raise ValueError("formula_argument_count")
+        width, height = lookup_range(sheet, args[0])
+        positions = [arithmetic(scalar(sheet, arg)) for arg in args[1:]]
+        if not all(math.isfinite(p) for p in positions):
+            raise CellError("nonfinite_formula")
+        if len(positions) == 1:
+            if width > 1 and height > 1:
+                raise ValueError("formula_index_needs_column")
+            positions = [1.0, positions[0]] if height == 1 else [positions[0], 1.0]
+        row, column = (int(p) for p in positions)
+        if row == 0 or column == 0:
+            raise ValueError("unsupported_formula_index")
+        if not (1 <= row <= height and 1 <= column <= width):
+            raise CellError("formula_index_out_of_range")
+        cells = reference(sheet, args[0][1])
+        return cells[(row - 1) * width + column - 1]
 
     def evaluate(sheet: Any, formula: str) -> Any:
         tree = parse(formula)

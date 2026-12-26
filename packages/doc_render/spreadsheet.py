@@ -156,8 +156,91 @@ def total_findings(raw: bytes, areas: dict[str, tuple[int, int]]) -> list[str]:
         book.close()
 
 
+def sheet_names(sections: list[dict[str, Any]]) -> dict[str, str]:
+    """Every name a sheet of the workbook is known by, folded, to its tab.
+
+    A section's sheet is named by its number (renderer.build_workbook), while
+    the writer sees each section by its heading: a formula that names a
+    heading (=Q1!C8, ='North region'!B2) means that section's sheet, as a
+    person who wrote both expects. Names are folded with str.casefold, as
+    Excel compares sheet names without case. A heading shared by several
+    sections names the one whose table formulas may read, when only one has
+    a table; a heading that is another sheet's number, or still ambiguous,
+    names no sheet.
+    """
+    from .cells import shown
+
+    names = {str(index): str(index) for index in range(1, len(sections) + 1)}
+    known: dict[str, set[int]] = {}
+    for index, section in enumerate(sections, 1):
+        for text in (section.get("heading"), section.get("subheading")):
+            name = shown(text).strip().casefold() if text else ""
+            if name:
+                known.setdefault(name, set()).add(index)
+    for name, indexes in known.items():
+        if name in names:
+            continue
+        if len(indexes) > 1:
+            indexes = {i for i in indexes if sections[i - 1].get("tables")}
+        if len(indexes) == 1:
+            names[name] = str(indexes.pop())
+    return names
+
+
+def bind_sheet_names(sections: list[dict[str, Any]]) -> None:
+    """Write every sheet prefix of every formula as its sheet's tab, quoted
+    when Excel needs it (formulas.resolve_sheets), in place.
+
+    The file then holds references Excel reads (='2'!B2, never 2!B2, and
+    ='1'!C8 for =Q1!C8 when Q1 is the heading of section 1), and the formula
+    the verifier expects is the one written. A prefix that names no sheet is
+    refused with that name, the cell, its sheet and the names that exist.
+    """
+    from .cells import shown
+    from .formulas import UnknownSheet, resolve_sheets, unknown_sheet_reason
+
+    names = sheet_names(sections)
+    for index, section in enumerate(sections, 1):
+        # Formulas live in the first table of a section (see table_areas).
+        for table in section["tables"][:1]:
+            rows = []
+            for row_index, row in enumerate(table["rows"], 2):
+                cells = []
+                for column, cell in enumerate(row, 1):
+                    if cell.startswith("="):
+                        try:
+                            cell = resolve_sheets(cell, names)
+                        except UnknownSheet as error:
+                            # The headings that name a sheet, once each.
+                            headings = list(
+                                dict.fromkeys(
+                                    name
+                                    for tab, other in enumerate(sections, 1)
+                                    if (
+                                        name := shown(
+                                            other.get("heading") or ""
+                                        ).strip()
+                                    )
+                                    and names.get(name.casefold()) == str(tab) != name
+                                )
+                            )
+                            raise ValueError(
+                                unknown_sheet_reason(
+                                    error.name,
+                                    f"{get_column_letter(column)}{row_index}",
+                                    str(index),
+                                    [str(i) for i in range(1, len(sections) + 1)],
+                                    headings,
+                                )
+                            ) from None
+                    cells.append(cell)
+                rows.append(tuple(cells))
+            table["rows"] = tuple(rows)
+
+
 def bind_summaries(content: Content) -> Content:
     value = content.model_dump()
+    bind_sheet_names(value["sections"])
     for section in value["sections"]:
         # Formulas live in the first table of a section, which starts at A1:
         # its data rows start at row 2 (see table_areas).

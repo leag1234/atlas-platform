@@ -238,7 +238,7 @@ class OffByOneTests(unittest.TestCase):
         raw = built(months)
         view = formula_view(raw)
         self.assertIn("Summary!B2", view)
-        self.assertIn("reads 1!B4 [Salaire Rui] 110", view)
+        self.assertIn("reads '1'!B4 [Salaire Rui] 110", view)
         # Repeated sheets are shown once, then by their values.
         self.assertIn("2: 3 formulas as on sheet 1", view)
         self.assertNotIn("2!B5 ", view)
@@ -306,7 +306,7 @@ class ReaderTests(unittest.TestCase):
         self.assertIn("Total | 1560.5", text)
         self.assertNotIn("=SUM", text)
         self.assertIn(
-            "1!B4 [Total] = 1560.5 (=SUM(B2:B3)) reads B2:B3: Miel, Cire",
+            "'1'!B4 [Total] = 1560.5 (=SUM(B2:B3)) reads B2:B3: Miel, Cire",
             formula_view(raw),
         )
 
@@ -488,7 +488,7 @@ class PublicationTests(unittest.TestCase):
         self.assertTrue(
             message.startswith(f"{STOPS}:C6:sheet_1:range:C2_C4:leaves_out:C5: ")
         )
-        self.assertIn("Now: 1!C6 [Total] = 210 (=SUM(C2:C4))", message)
+        self.assertIn("Now: '1'!C6 [Total] = 210 (=SUM(C2:C4))", message)
         self.assertIn("Einnahmen (empty)", message)
         self.assertIn(f"{BESIDE}:", message)
         self.assertIn("Never invent values", message)

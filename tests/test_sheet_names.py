@@ -1,0 +1,279 @@
+"""Sheet names in workbook formulas follow Excel's grammar.
+
+Staging, 2026-12-25: quarterly workbooks named their sections by quarter and
+their yearly sheet summed the quarters with bare prefixes (a quarter's total
+read as <quarter>!C8). A quarter's name looks like a cell, so Excel needs it
+quoted, and the renderer's sheets are numbered: every such workbook was
+refused with a bare unknown_formula_sheet that named nothing, and the writer
+could not repair it. A sheet prefix now resolves against the names a sheet is
+known by (its title, or its section's heading in a rendered workbook),
+without case, is written back quoted exactly when Excel needs it, and an
+unknown one is refused with its name, its cell and the names that exist.
+
+The sheet names below are invented.
+"""
+
+from pathlib import Path
+import tempfile
+import unittest
+
+from openpyxl import Workbook, load_workbook
+from packages.doc_render import render
+from packages.doc_render.formulas import (
+    cache_formulas,
+    needs_quotes,
+    quote_sheet,
+    resolve_sheets,
+    split_sheet,
+)
+from packages.doc_render.schema import Content
+from services.orchestrator.presentation_delivery import build_project_document
+from services.orchestrator.project_document_input import normalize
+
+
+def content(markdown: str) -> Content:
+    value = normalize(dict(path="book.xlsx", formulas=True, content=markdown))
+    return Content.model_validate(value["content"])
+
+
+def period(heading: str, first: int, second: int) -> str:
+    return (
+        f"## {heading}\n| Line | Amount |\n| --- | --- |\n"
+        f"| Seeds | {first} |\n| Tools | {second} |\n| Total | =SUM(B2:B3) |\n"
+    )
+
+
+def rendered(
+    markdown: str,
+) -> tuple[dict[str, dict[str, object]], dict[str, dict[str, object]]]:
+    """Per sheet and cell, the formula text and the cached value."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "book.xlsx"
+        render(content(markdown), path, image_root=path.parent)
+        return read(path)
+
+
+def read(
+    path: Path,
+) -> tuple[dict[str, dict[str, object]], dict[str, dict[str, object]]]:
+    formulas = load_workbook(path, data_only=False)
+    values = load_workbook(path, data_only=True)
+    try:
+        return (
+            {s.title: {c.coordinate: c.value for r in s for c in r} for s in formulas},
+            {s.title: {c.coordinate: c.value for r in s for c in r} for s in values},
+        )
+    finally:
+        formulas.close()
+        values.close()
+
+
+class GrammarTests(unittest.TestCase):
+    def test_names_that_excel_quotes(self) -> None:
+        for name in (
+            "T1",
+            "q4",
+            "ABC12",
+            "XFD1048576",
+            "R1C1",
+            "R",
+            "c",
+            "RC",
+            "R12",
+            "2025",
+            "3rd",
+            "Sales EU",
+            "North-East",
+            "O'Brien",
+            "TRUE",
+            "Ventes été",
+            ".hidden",
+            "",
+        ):
+            with self.subTest(name=name):
+                self.assertTrue(needs_quotes(name))
+        for name in (
+            "Data",
+            "Summary",
+            "Sales_2025",
+            "_draft",
+            "v2.final",
+            "XFE1",
+            "ABCD1",
+            "Rates",
+            "Crops",
+        ):
+            with self.subTest(name=name):
+                self.assertFalse(needs_quotes(name))
+
+    def test_quoting_doubles_inner_apostrophes(self) -> None:
+        self.assertEqual(quote_sheet("O'Brien"), "'O''Brien'")
+        self.assertEqual(quote_sheet("Data"), "Data")
+        self.assertEqual(quote_sheet("7"), "'7'")
+        self.assertEqual(split_sheet("'O''Brien'!B2"), ("O'Brien", "B2"))
+        self.assertEqual(split_sheet("T1!$C$8"), ("T1", "$C$8"))
+        self.assertEqual(split_sheet("C8"), (None, "C8"))
+
+    def test_prefixes_are_resolved_without_case_and_written_as_excel_reads_them(
+        self,
+    ) -> None:
+        names = {"t1": "T1", "sales eu": "Sales EU", "data": "Data"}
+        self.assertEqual(
+            resolve_sheets("=t1!C8+'Sales EU'!B2*DATA!A1", names),
+            "='T1'!C8+'Sales EU'!B2*Data!A1",
+        )
+        # A formula without a sheet prefix is returned unchanged.
+        self.assertEqual(resolve_sheets("=SUM(B2:B5) * 2", names), "=SUM(B2:B5) * 2")
+
+
+class EvaluatorTests(unittest.TestCase):
+    """A workbook written by other code (the office engine) names its sheets."""
+
+    def book(self, titles: list[str], summary: str) -> Path:
+        workbook = Workbook()
+        workbook.remove(workbook.worksheets[0])
+        for number, title in enumerate(titles, 1):
+            sheet = workbook.create_sheet(title)
+            sheet.append(["Line", "Amount"])
+            sheet.append(["Seeds", number * 10])
+            sheet.append(["Total", "=SUM(B2:B2)"])
+        workbook.create_sheet("Year").append(["Total", summary])
+        path = Path(self.directory.name) / "book.xlsx"
+        workbook.save(path)
+        return path
+
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+
+    def test_cross_sheet_formulas_compute_with_any_spelling_of_the_name(self) -> None:
+        for titles, summary in (
+            (["T1", "T2", "T3", "T4"], "=T1!B3+t2!B3+'T3'!B3+'t4'!$B$3"),
+            (["Q1", "Q2"], "=SUM(Q1!B2:B2)+q2!B3"),
+            (["2025", "Sales EU"], "='2025'!B3+'sales eu'!B3"),
+            (["O'Brien", "Plain"], "='O''Brien'!B3+PLAIN!B3"),
+        ):
+            with self.subTest(titles=titles):
+                path = self.book(titles, summary)
+                cache_formulas(path)
+                _, values = read(path)
+                expected = sum(number * 10 for number in range(1, len(titles) + 1))
+                self.assertEqual(values["Year"]["B1"], expected)
+
+    def test_an_unknown_sheet_is_named_with_its_cell_and_the_sheets(self) -> None:
+        path = self.book(["T1", "T2"], "=T1!B3+T5!B3")
+        with self.assertRaisesRegex(
+            ValueError,
+            "^unknown_formula_sheet:T5:cell_B1:sheet_Year:sheets_T1_T2_Year$",
+        ):
+            cache_formulas(path)
+
+
+class RenderedWorkbookTests(unittest.TestCase):
+    """The renderer numbers its sheets; a section's heading names its sheet too."""
+
+    QUARTERS = "".join(
+        period(f"Q{number}", number * 10, number) for number in range(1, 5)
+    )
+
+    def test_a_summary_naming_the_sections_by_heading(self) -> None:
+        markdown = (
+            "# Garden accounts\n"
+            + self.QUARTERS
+            + "## Year\n| Line | Amount |\n| --- | --- |\n"
+            "| All | =Q1!B4+q2!B4+'Q3'!B4+Q4!$B$4 |\n"
+            "| First | =2*1!B4 |\n"
+        )
+        formulas, values = rendered(markdown)
+        self.assertEqual(formulas["5"]["B2"], "='1'!B4+'2'!B4+'3'!B4+'4'!$B$4")
+        self.assertEqual(formulas["5"]["B3"], "=2*'1'!B4")
+        self.assertEqual(values["5"]["B2"], 110)
+        self.assertEqual(values["5"]["B3"], 22)
+        # Formulas of one sheet are written as they were.
+        self.assertEqual(formulas["1"]["B4"], "=SUM(B2:B3)")
+
+    def test_headings_with_spaces_and_apostrophes_are_quoted(self) -> None:
+        markdown = (
+            "# Orchard\n"
+            + period("North field", 4, 6)
+            + period("Ana's plot", 1, 2)
+            + "## Both\n| Line | Amount |\n| --- | --- |\n"
+            "| Sum | ='north field'!B4+'Ana''s plot'!B4 |\n"
+        )
+        formulas, values = rendered(markdown)
+        self.assertEqual(formulas["3"]["B2"], "='1'!B4+'2'!B4")
+        self.assertEqual(values["3"]["B2"], 13)
+
+    def test_an_unknown_sheet_names_what_exists(self) -> None:
+        markdown = (
+            "# Garden accounts\n"
+            + self.QUARTERS
+            + "## Year\n| Line | Amount |\n| --- | --- |\n| All | =Q1!B4+Q5!B4 |\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "book.xlsx"
+            with self.assertRaisesRegex(
+                ValueError,
+                "^unknown_formula_sheet:Q5:cell_B2:sheet_5:sheets_1_to_5"
+                ":headings_Q1_Q2_Q3_Q4_Year$",
+            ):
+                render(content(markdown), path, image_root=path.parent)
+
+    def test_the_agent_reads_the_unknown_name(self) -> None:
+        markdown = (
+            "# Garden accounts\n"
+            + self.QUARTERS
+            + "## Year\n| Line | Amount |\n| --- | --- |\n| All | =Q7!B4 |\n"
+        )
+        with self.assertRaisesRegex(
+            ValueError,
+            "unknown_formula_sheet:Q7:cell_B2:sheet_5:sheets_1_to_5"
+            r":headings_Q1_Q2_Q3_Q4_Year \(formulas support",
+        ):
+            build_project_document(
+                content(markdown), ".xlsx", [], max_bytes=16777216, timeout=60
+            )
+
+
+class LookupTests(unittest.TestCase):
+    TABLE = (
+        "# Stock\n## Fruit\n| Fruit | Crates | Price |\n| --- | --- | --- |\n"
+        "| Apples | 4 | 2.5 |\n| Pears | 7 | 3 |\n| Plums | 2 | 4 |\n"
+    )
+
+    def value(self, formula: str) -> object:
+        _, values = rendered(self.TABLE + f"| Lookup | {formula} | |\n")
+        return values["1"]["B5"]
+
+    def test_exact_match_and_index(self) -> None:
+        cases = {
+            '=MATCH("pears",A2:A4,0)': 2,
+            "=MATCH(2,B2:B4,0)": 3,
+            '=INDEX(C2:C4,MATCH("Plums",A2:A4,0))': 4,
+            "=INDEX(A2:C4,2,3)": 3,
+            "=INDEX(A3:C3,2)": 7,
+            '=IFERROR(MATCH("Figs",A2:A4,0),"none")': "none",
+            '=IFERROR(INDEX(C2:C4,9),"none")': "none",
+        }
+        for formula, expected in cases.items():
+            with self.subTest(formula=formula):
+                self.assertEqual(self.value(formula), expected)
+
+    def test_lookups_outside_what_is_computed_are_named(self) -> None:
+        for formula, reason in (
+            ('=MATCH("Pears",A2:A4)', "unsupported_formula_match_type"),
+            ('=MATCH("Pears",A2:A4,1)', "unsupported_formula_match_type"),
+            ('=MATCH("P*",A2:A4,0)', "unsupported_formula_wildcard"),
+            ('=MATCH("Pears",A2:C4,0)', "formula_lookup_needs_one_row_or_column"),
+            ("=INDEX(A2:C4,2)", "formula_index_needs_column"),
+            ("=INDEX(C2:C4,0)", "unsupported_formula_index"),
+            ("=INDEX(5,1)", "formula_lookup_needs_range"),
+            ("=VLOOKUP(2,B2:C4,2,FALSE)", "unsupported_formula_function:VLOOKUP"),
+        ):
+            with self.subTest(formula=formula):
+                with self.assertRaisesRegex(ValueError, "^" + reason + "$"):
+                    self.value(formula)
+
+
+if __name__ == "__main__":
+    unittest.main()

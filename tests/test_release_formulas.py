@@ -194,7 +194,10 @@ class ImpliedFormulaTests(unittest.TestCase):
     def test_the_refusals_are_those_of_a_flagged_table(self) -> None:
         apostrophe = r".*a leading = as text starts with an apostrophe, as in '=A1\)"
         for extra, reason in (
-            ("| Total | =UNKNOWN(B2:B3) | |\n", "unsupported_formula_function"),
+            (
+                "| Total | =UNKNOWN(B2:B3) | |\n",
+                "unsupported_formula_function:UNKNOWN",
+            ),
             ("| Total | =SUM(B2:B3 | |\n", "unsupported_formula"),
             # A text that only starts like a formula is named, with the way
             # to keep it a text.
@@ -686,7 +689,7 @@ class ComputedColumnTests(unittest.TestCase):
         for formula, reason in (
             ("=C2/0", "formula_division_by_zero"),
             ("=A2/B2", "formula_requires_numeric_cells"),
-            ("=FOO(B2)", "unsupported_formula_function"),
+            ("=FOO(B2)", "unsupported_formula_function:FOO"),
             ("=B2:B3*2", "formula_range_needs_single_cell"),
             ("=ROUND(B2)", "formula_argument_count"),
         ):
