@@ -90,6 +90,11 @@ class RecordedTools(CodeTools):
 
 class ProjectContextRecordingTests(unittest.IsolatedAsyncioTestCase):
     async def test_live_work_context_bound_and_lossless_reopen(self) -> None:
+        # The cassette recorded the five-slot declarations of that time: the
+        # replay compares each model request with it byte for byte.
+        self.enterContext(
+            patch.dict(os.environ, {"ATLAS_DELIVERY_TOOLS_DECLARED": "0"})
+        )
         path = Path(os.environ.get("ATLAS_CONTEXT_CASSETTE", str(ARCHIVE)))
         evidence = json.loads(gzip.decompress(path.read_bytes()))
         self.assertEqual(evidence["mode"], "live")

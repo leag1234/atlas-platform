@@ -1,13 +1,22 @@
 """REQ-PROJ-05: deterministic, per-turn Work declarations within gateway capacity.
 
 Three tools are always available: plan, exact approval, and group switching.
-Each group adds at most five tools. Documents cover reading/comparing/converting
-and publishing; spreadsheets/presentations include command-based inspection;
-code covers repository scratch edits/tests; files covers discovery/organization.
+Documents cover reading/comparing/converting and publishing;
+spreadsheets/presentations include command-based inspection; code covers
+repository scratch edits/tests; files covers discovery/organization.
 Switching only changes discovery on the next model step; it grants no authority.
 All execution still passes the scoped broker and worker checks.
+
+The declarations follow what the turn must call to deliver: in a group that
+builds files, the delivery tools are always declared (and the tools that use the
+file while it is pending); the rest of the group and the extras fill the
+gateway's capacity, and yield their slots first when the list would not fit.
+What is declared is what may run: a tool the model was not shown is refused with
+the declared tools of its group (ATLAS_DELIVERY_TOOLS_DECLARED=0 restores the
+earlier five-slot cut, where any tool of the current group could run).
 """
 
+import os
 import re
 from collections.abc import Callable
 from typing import Any, Literal
@@ -26,6 +35,18 @@ Group = Literal[
     "remote",
 ]
 CORE = ("update_plan", "request_approval", "switch_tool_group")
+# The gateway accepts at most this many tool declarations per step
+# (model-gateway agent_provider.AgentRequest.tools).
+GATEWAY_CAPACITY = 16
+# The tools that hand the person their file: never yielded in a group that
+# builds files.
+DELIVERY = ("publish_document", "build_office_file")
+# The extra of a scheduled run, which publishes its file: never yielded either.
+SCHEDULED_DELIVERY = "publish_scheduled_file"
+# Group tools that help without delivering: the first to yield a slot once the
+# extras have yielded theirs. The other group tools then yield from the end of
+# the group, whose order lists the essential tools first.
+YIELD_FIRST = ("compare_documents", "convert_document")
 GROUPS: dict[str, tuple[str, ...]] = {
     # The user's own machines are set up in the conversation, so their tools sit
     # with the commands that use them (owner decision 2026-11-11).
@@ -116,6 +137,17 @@ SOURCE_SUFFIXES = {
     "sh",
 }
 OFFICE_FORMATS = {"pptx", "pdf", "docx", "xlsx"}
+
+
+def delivery_tools_declared() -> bool:
+    """Whether the declarations keep the delivery tools and coincide with what
+    may run. In the documents, spreadsheets and presentations groups the
+    five-slot cut left publish_document and build_office_file undeclared while
+    a tool of the current group could still run: the model called them blind,
+    with the fields of the other tool, and the harness told it to call a tool it
+    had never been shown (staging 2026-12-26: 141 refused publications against
+    119 accepted)."""
+    return os.environ.get("ATLAS_DELIVERY_TOOLS_DECLARED", "1") != "0"
 
 
 class ToolSelectionError(ValueError):
@@ -265,6 +297,9 @@ class WorkToolSelection:
         self.skills_enabled = False
         self.schedules_enabled = False
         self.scheduled_publication = False
+        # The names of the last declarations: a call issued in that step may run
+        # even when the state changed before it executes.
+        self.shown: tuple[str, ...] = ()
         self.catalog = {
             str(t["function"]["name"]): t
             for t in declarations(scoped=True)
@@ -318,6 +353,14 @@ class WorkToolSelection:
                 parameters=switch_schema,
             ),
         )
+        if delivery_tools_declared():
+            switch = self.catalog["switch_tool_group"]["function"]
+            if isinstance(switch, dict):
+                switch["description"] = switch["description"].replace(
+                    "to bring it into the four available group slots",
+                    "to keep it declared when the list is full",
+                    1,
+                )
         if "connectors" in self.groups:
             switch = self.catalog["switch_tool_group"]["function"]
             if isinstance(switch, dict):
@@ -388,10 +431,14 @@ class WorkToolSelection:
 
     @property
     def names(self) -> tuple[str, ...]:
-        group = self.groups[self.group]
+        return self.selected(self.group, self.focus)
+
+    def selected(self, group_name: str, focus: str | None) -> tuple[str, ...]:
+        """The declarations of a step in group_name with focus."""
+        group = self.groups[group_name]
         # Memory consumes another declaration slot. Keep document read/publish
         # reachable there while preserving the catalog order for older sessions.
-        if self.memory_enabled and self.group in {
+        if self.memory_enabled and group_name in {
             "documents",
             "spreadsheets",
             "presentations",
@@ -400,12 +447,12 @@ class WorkToolSelection:
                 "read_document",
                 "publish_document",
                 *(("build_office_file",) if "build_office_file" in group else ()),
-                "read_file" if self.group == "documents" else "run_command",
+                "read_file" if group_name == "documents" else "run_command",
             )
             group = (*primary, *(name for name in group if name not in primary))
-        if self.focus in group:
-            group = (self.focus, *(name for name in group if name != self.focus))
-        if self.group == "code" and self.verified:
+        if focus in group:
+            group = (focus, *(name for name in group if name != focus))
+        if group_name == "code" and self.verified:
             group = (
                 "forge_action",
                 *(name for name in group if name != "forge_action"),
@@ -421,12 +468,15 @@ class WorkToolSelection:
             extra += ("propose_scheduled_task",)
         if self.scheduled_publication:
             extra += ("publish_scheduled_file",)
+        pending = self.deliverable_pending is not None and self.deliverable_pending()
+        if delivery_tools_declared():
+            return self.within_capacity(group_name, group, extra, focus, pending)
         # Code and remote keep their whole group: at most 4 extras (schedules and
         # scheduled publication never meet) keep both within 16 declarations.
         selected_group = (
-            group if self.group in {"code", "remote"} else group[: 5 - len(extra)]
+            group if group_name in {"code", "remote"} else group[: 5 - len(extra)]
         )
-        if self.deliverable_pending is not None and self.deliverable_pending():
+        if pending:
             # The tools that use the file are how its publication is accepted
             # (use_evidence.py): never cut while it is pending.
             selected_group = (
@@ -446,13 +496,94 @@ class WorkToolSelection:
             raise ValueError("Work tool selection exceeds the gateway capacity")
         return names
 
+    def within_capacity(
+        self,
+        group_name: str,
+        group: tuple[str, ...],
+        extra: tuple[str, ...],
+        focus: str | None,
+        pending: bool,
+    ) -> tuple[str, ...]:
+        """The whole group and the extras, within the gateway capacity.
+
+        Kept whatever the room: the delivery tools of a group that builds files,
+        the tools that use the file while it is pending (the harness names them
+        as the next call: work_delivery.next_call), and the focus. When the list
+        does not fit, the extras yield first (the last one first, a scheduled
+        publication never), then YIELD_FIRST, then the other group tools from the
+        end of the group.
+        """
+        kept = {name for name in group if name in DELIVERY}
+        if not self.builds_files(group_name):
+            kept = set()
+        if pending:
+            kept |= {name for name in self.use_names if name in group}
+        if focus in group:
+            kept.add(str(focus))
+        selected = list(group)
+        extras = list(extra)
+        while len(CORE) + len(extras) + len(selected) > GATEWAY_CAPACITY:
+            yielding_extras = [name for name in extras if name != SCHEDULED_DELIVERY]
+            if yielding_extras:
+                extras.remove(yielding_extras[-1])
+                continue
+            yielding = [
+                *(name for name in YIELD_FIRST if name in selected),
+                *(name for name in reversed(selected) if name not in YIELD_FIRST),
+            ]
+            yielding = [name for name in yielding if name not in kept]
+            if not yielding:
+                raise ValueError("Work tool selection exceeds the gateway capacity")
+            selected.remove(yielding[0])
+        return (*CORE, *extras, *selected)
+
     def allows(self, name: str) -> bool:
-        """Whether a call may run: a declared tool, or any tool of the current
-        group. The declarations of an office group are cut to five to keep the
-        list short; a tool of that group left out of them (write_file, for a
-        workbook built by a script) was refused as not selected, and a switch
-        was refused while the file was pending (staging 365)."""
-        return name in self.names or name in self.groups.get(self.group, ())
+        """Whether a call may run: a tool the model was shown.
+
+        With ATLAS_DELIVERY_TOOLS_DECLARED=0, any tool of the current group may
+        run too, as before: the declarations of an office group were cut to five
+        and a tool left out of them (write_file, for a workbook built by a
+        script) was refused as not selected (staging 365). That let the model
+        call publish_document and build_office_file without their schema."""
+        if not delivery_tools_declared():
+            return name in self.names or name in self.groups.get(self.group, ())
+        return name in self.names or name in self.shown
+
+    def refusal(self, name: str) -> dict[str, Any]:
+        """The result of a call to a tool that may not run in this step: the
+        declared tools of the current group, and how to reach the tool."""
+        if not delivery_tools_declared():
+            return {
+                "error": "tool_not_selected",
+                "group": self.group,
+                "next_step": "Use switch_tool_group to select the required tools",
+            }
+        group_tools = self.groups.get(self.group, ())
+        declared = [tool for tool in self.names if tool in group_tools]
+        offering = [g for g in self.offered_groups() if name in self.groups[g]]
+        if self.group in offering:
+            next_step = (
+                f"{name} belongs to the {self.group} group but is not declared in "
+                f"this step. Call switch_tool_group with group {self.group} and "
+                f"focus {name} to declare it, or use one of declared_tools."
+            )
+        elif offering:
+            next_step = (
+                f"{name} is not in the {self.group} group. Use one of "
+                f"declared_tools, or call switch_tool_group with one of the groups "
+                f"that offer it ({', '.join(offering)})."
+            )
+        else:
+            next_step = (
+                f"{name} is not available in this turn. Use one of declared_tools."
+            )
+        return {
+            "error": "tool_not_selected",
+            "tool": name,
+            "group": self.group,
+            "declared_tools": declared,
+            "next_step": next_step,
+        }
 
     def declarations(self) -> list[dict[str, object]]:
         # The model asks for declarations at the next dispatch. Already-issued
@@ -460,7 +591,8 @@ class WorkToolSelection:
         if self.pending is not None:
             self.group, self.pending = self.pending, None
             self.focus, self.pending_focus = self.pending_focus, None
-        return [self.catalog[name] for name in self.names]
+        self.shown = self.names
+        return [self.catalog[name] for name in self.shown]
 
     def builds_files(self, group: str) -> bool:
         """Whether a group can produce the pending file: it publishes one, or it
@@ -532,7 +664,7 @@ class WorkToolSelection:
                 self.pending, self.pending_focus = selected.group, selected.focus
                 return dict(
                     group=self.pending,
-                    tools=list((*CORE, *self.groups[self.pending])),
+                    tools=self.offered_tools(self.pending, self.pending_focus),
                     next_step=f"Research now, then switch back to the {current} group and call publish_document.",
                 )
             if current == "research":
@@ -551,4 +683,13 @@ class WorkToolSelection:
                 next_step=f"Stay in the {current} group. If a source is attached, read it there; otherwise write the content from your own knowledge now. Then call publish_document. Do not switch groups before the file exists.",
             )
         self.pending, self.pending_focus = selected.group, selected.focus
-        return dict(group=self.pending, tools=list((*CORE, *self.groups[self.pending])))
+        return dict(
+            group=self.pending,
+            tools=self.offered_tools(self.pending, self.pending_focus),
+        )
+
+    def offered_tools(self, group: str, focus: str | None) -> list[str]:
+        """The tools a switch announces: those the next step declares."""
+        if not delivery_tools_declared():
+            return list((*CORE, *self.groups[group]))
+        return list(self.selected(group, focus))

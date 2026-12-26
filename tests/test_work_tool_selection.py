@@ -142,8 +142,10 @@ class WorkSelectionTests(unittest.IsolatedAsyncioTestCase):
             result,
             {
                 "error": "tool_not_selected",
+                "tool": "web_fetch",
                 "group": "files",
-                "next_step": "Use switch_tool_group to select the required tools",
+                "declared_tools": list(GROUPS["files"]),
+                "next_step": "web_fetch is not available in this turn. Use one of declared_tools.",
             },
         )
         emit.assert_not_awaited()

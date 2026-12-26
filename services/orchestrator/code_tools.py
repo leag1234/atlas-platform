@@ -713,11 +713,7 @@ class WorkTools(CodeTools):
         from services.orchestrator import project_document_tools
 
         if self.selection is not None and not self.selection.allows(call.name):
-            return {
-                "error": "tool_not_selected",
-                "group": self.selection.group,
-                "next_step": "Use switch_tool_group to select the required tools",
-            }
+            return self.selection.refusal(call.name)
         if self.sink:
             # The chat behind Work shows this step now (work_progress.py); some
             # tools report only when done. Not persisted, no content.

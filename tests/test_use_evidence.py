@@ -448,7 +448,11 @@ class Groups(unittest.TestCase):
         self.assertLessEqual(len(names), 16)
         self.assertEqual(len(selection.declarations()), len(names))
         pending[0] = False
-        self.assertNotIn("use_app", selection.names)
+        # With the earlier five-slot cut they leave once the file is published;
+        # declared to the gateway capacity, they stay while there is room.
+        with patch.dict(os.environ, {"ATLAS_DELIVERY_TOOLS_DECLARED": "0"}):
+            self.assertNotIn("use_app", selection.names)
+        self.assertIn("use_app", selection.names)
 
     def test_without_the_instruments_only_commands_are_added(self) -> None:
         with patch.dict(os.environ, {"ATLAS_USE_TOOLS": "off"}):
