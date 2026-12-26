@@ -76,6 +76,25 @@ def turn_time(tools: object, left: float, writing: float) -> None:
         pass
 
 
+def turn_budget(
+    tools: object, cost_left: Decimal, round_cost: Decimal, calls_left: int | None
+) -> None:
+    """Record on the Work tools what the turn can still spend after a round.
+
+    The cost left under the turn's limit, what the last model round cost and
+    the model calls left (None without a limit): a requested file still
+    pending is asked for again only while another round fits
+    (work_delivery.DeliverableGuard). Tools that take no attribute are left
+    alone.
+    """
+    try:
+        setattr(tools, "turn_cost_left", cost_left)
+        setattr(tools, "round_cost", round_cost)
+        setattr(tools, "model_calls_left", calls_left)
+    except AttributeError:
+        pass
+
+
 def error_word(code: object) -> str | None:
     """The first word of a tool error message that is not itself a code.
 
@@ -818,6 +837,16 @@ async def run(
                         raise ValueError("provider_usage_exceeds_reservation")
                     result.tokens -= reserved.tokens - turn.usage.tokens
                     result.cost -= reserved.cost - turn.usage.cost
+                if limits.code_mode:
+                    turn_budget(
+                        tools,
+                        limits.cost - result.cost,
+                        reserved.cost if turn.usage is None else turn.usage.cost,
+                        None
+                        if limits.model_calls is None
+                        or not isinstance(result, CodeResult)
+                        else limits.model_calls - result.model_calls,
+                    )
             from services.orchestrator.narration import (
                 protocol_material,
                 unfinished_announcement,
@@ -921,9 +950,11 @@ async def run(
                             continue
                     if limits.code_mode and before_final is not None:
                         # A final answer the turn cannot accept yet (a requested
-                        # run with nothing executed) goes back to the model once,
-                        # with what it still has to do.
-                        step = before_final([name for name, n in counts.items() if n])
+                        # run with nothing executed, a requested file still
+                        # pending) goes back to the model with what it still has
+                        # to do. Each tool call of the turn is named once per
+                        # call: the guards tell progress from a repeated answer.
+                        step = before_final(list(counts.elements()))
                         if step is not None:
                             messages.append(
                                 {"role": "assistant", "content": complete_text}

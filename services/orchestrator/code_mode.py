@@ -575,9 +575,15 @@ async def _turn(
                 "files, then answer with links to them. If a step cannot run, "
                 "say so plainly."
             )
+        # A requested file still pending sends the answer back while the turn
+        # can afford another attempt (work_delivery.DeliverableGuard).
         if delivery is not None:
-            return delivery.next_step()
-        return declared_delivery.next_step() if declared_delivery is not None else None
+            return delivery.next_step(executed)
+        return (
+            declared_delivery.next_step(executed)
+            if declared_delivery is not None
+            else None
+        )
 
     if isinstance(model, GatewayModel):
         # A step still receiving output runs on within the turn's own time
