@@ -121,7 +121,8 @@ class DeliveryToolsDeclared(unittest.TestCase):
                                 self.assertEqual(len(names), len(set(names)))
                                 self.assertEqual(names[:3], CORE)
                                 self.assertIn("publish_document", names)
-                                if office:
+                                # The script tool serves workbooks only.
+                                if office and group == "spreadsheets":
                                     self.assertIn("build_office_file", names)
                                 else:
                                     self.assertNotIn("build_office_file", names)
@@ -229,7 +230,6 @@ class Yielding(unittest.TestCase):
             self.assertNotIn(helper, names)
         for kept in (
             "publish_document",
-            "build_office_file",
             *use_evidence.USE_TOOLS,
             "run_command",
             "read_document",
@@ -237,7 +237,7 @@ class Yielding(unittest.TestCase):
             self.assertIn(kept, names)
         # The rest of the group yields from its end.
         self.assertNotIn("helper_h", names)
-        self.assertNotIn("helper_g", names)
+        self.assertIn("helper_g", names)
         self.assertIn("helper_f", names)
         self.assertIn("helper_a", names)
 
