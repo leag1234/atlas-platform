@@ -61,11 +61,17 @@ something else stays text: dates, phone numbers, leading zeros, `1/2`, version
 numbers, and `1,250` or `1.250` unless other numbers of the same table settle
 the notation. Headers are never numbers. A formula that would add up, count,
 compare or compute with text that begins like a number is refused with
-`formula_requires_numeric_cells:<cell>:sheet_<n>`; IFERROR does not hide it. A
+`formula_requires_numeric_cells:<cell>:sheet_<sheet>`; IFERROR does not hide it. A
 total (one range in SUM, AVERAGE, MIN or MAX, the amounts of SUMIF, or cells
 added and subtracted) takes the number format of the cells it adds up.
 
-In XLSX each section is a sheet named 1, 2, etc. The first table of a section
+In XLSX each section is a sheet named after its sub-heading, else its heading
+(`spreadsheet.sheet_titles`), as Excel can keep it: the characters `: \ / ? * [ ]`
+become spaces, no apostrophe at either end, at most 31 characters (cut between
+words), never empty (the section's number then), never `History`, and no two
+names equal without case (a later one takes ` (2)`, ` (3)`...). In reason codes
+a sheet is named by its title when the title holds only ASCII letters, digits
+and `_`, else by its position (`formulas.sheet_code`). The first table of a section
 starts at cell A1 of its sheet (header in row 1, first data row in row 2); the
 title, the heading, the paragraphs and the bullets follow it after one empty
 row, then any other table. A cell reference therefore means the same cell to
@@ -76,11 +82,11 @@ same evaluation, cached value and refusals; a cell typed with an apostrophe
 before it (`'=A1`) is the text `=A1` in every format, marked in XLSX as Excel
 marks such a cell. DOCX, PDF and PPTX show a cell that starts with `=` as it
 was typed and calculate nothing. Only that first table holds
-formulas (`formula_table_not_first:sheet_<n>` otherwise), and every reference
+formulas (`formula_table_not_first:sheet_<sheet>` otherwise), and every reference
 of a formula, in the branches IF does not evaluate too, stays inside such a
-table, its own or the one of a numbered sheet (`2!B2`); a reference to a note
+table, its own or the one of another sheet (`'Sheet name'!B2`); a reference to a note
 or beyond the last row is refused with
-`formula_reference_outside_table:<cell>:sheet_<n>:refers_to:<reference>:sheet_<m>:table_ends_at:<last cell>`,
+`formula_reference_outside_table:<cell>:sheet_<sheet>:refers_to:<reference>:sheet_<sheet>:table_ends_at:<last cell>`,
 the cell being the one that holds the formula, then the reference that falls
 outside (a range written with `_` for `:`) and the last cell of the table it
 points to (`none` when that sheet has no table a formula may use). `total_findings` (`spreadsheet.py`) lists, for a rendered
@@ -93,15 +99,15 @@ letters, digits, `_` and `.`, and cannot be read as a cell (`T1`, `Q4`), an
 R1C1 reference or a logical value; any other name is quoted, inner
 apostrophes doubled (`'2025'!B2`, `'Sales EU'!B2`, `'O''Brien'!B2`). A prefix
 is read quoted or not and without case, as Excel compares sheet names. In a
-rendered workbook a sheet is also known by its section's heading (or
-sub-heading) when no other sheet carries that name: `=Q1!B4` reads the table
-of the section headed Q1. Every prefix is written into the file as the
-sheet's own title, quoted when needed (`='1'!B4`), so the file holds
-references Excel reads. A prefix that names no sheet is refused with
-`unknown_formula_sheet:<name>:cell_<cell>:sheet_<n>:sheets_1_to_<count>`,
-followed by `headings_<names>` when the headings fit a reason code; on a
-workbook built elsewhere the sheets are listed by title when they fit, else
-counted. A function outside the list is refused with
+rendered workbook a sheet is known by its title, by its section's heading or
+sub-heading as written (when no other sheet carries that name), and by its
+section's number, as earlier workbooks wrote it (`2!B2`), in that order.
+Every prefix is written into the file as the sheet's title, quoted when
+needed, so the file holds references Excel reads. A prefix that names no
+sheet is refused with
+`unknown_formula_sheet:<name>:cell_<cell>:sheet_<sheet>:sheets_1_to_<count>`,
+followed by `named_<titles>` when the titles fit a reason code; on a workbook
+built elsewhere the sheets are listed by title when they fit, else counted. A function outside the list is refused with
 `unsupported_formula_function:<name>`. MATCH computes exact matching only
 (`match_type` 0; text without case and without wildcards) and INDEX one cell
 of a range (`INDEX(range, row, column)`, or the nth cell of one row or

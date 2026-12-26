@@ -81,7 +81,7 @@ class TableAtA1Tests(unittest.TestCase):
     def test_the_budget_of_the_defect_has_its_header_in_row_1(self) -> None:
         content = budget()
         book = Rendered(self, content)
-        sheet = book.formulas["1"]
+        sheet = book.formulas.worksheets[0]
         self.assertEqual(
             [cell.value for cell in sheet[1]],
             ["Catégorie", *MONTHS, "Total", "Moyenne"],
@@ -100,7 +100,7 @@ class TableAtA1Tests(unittest.TestCase):
         )
         self.assertEqual(sheet.max_row, 9)
         # Nothing filled in yet: every total is 0 and no average is shown.
-        values = book.values["1"]
+        values = book.values.worksheets[0]
         self.assertEqual(
             [values.cell(6, column).value for column in range(2, 9)], [0] * 7
         )
@@ -118,7 +118,7 @@ class TableAtA1Tests(unittest.TestCase):
         }
         # What the person does in a spreadsheet program: type amounts in the
         # empty cells of the delivered file, and let the formulas compute.
-        sheet = book.formulas["1"]
+        sheet = book.formulas.worksheets[0]
         for row, category in enumerate(CATEGORIES, 2):
             self.assertEqual(sheet.cell(row, 1).value, category)
             for column, amount in enumerate(spent[category], 2):
@@ -128,7 +128,7 @@ class TableAtA1Tests(unittest.TestCase):
         cache_formulas(book.path, tables=table_areas(content))
         filled = load_workbook(book.path, data_only=True)
         self.addCleanup(filled.close)
-        values: Any = filled["1"]
+        values: Any = filled.worksheets[0]
         for row, category in enumerate(CATEGORIES, 2):
             with self.subTest(category=category):
                 self.assertAlmostEqual(values.cell(row, 8).value, sum(spent[category]))
@@ -156,7 +156,7 @@ class TableAtA1Tests(unittest.TestCase):
                 }
             ),
         )
-        values = book.values["1"]
+        values = book.values.worksheets[0]
         self.assertEqual(
             [values.cell(6, column).value for column in (2, 3, 4, 8)],
             [1290.5, 1125, 0, 2415.5],
@@ -187,7 +187,7 @@ class TableAtA1Tests(unittest.TestCase):
             ),
         )
         book = Rendered(self, content)
-        first, second = book.formulas["1"], book.formulas["2"]
+        first, second = book.formulas.worksheets[0], book.formulas.worksheets[1]
         self.assertEqual([cell.value for cell in first[1]], ["Item", "Rate"])
         self.assertEqual(
             [first.cell(row, 1).value for row in range(4, 10)],
@@ -203,14 +203,16 @@ class TableAtA1Tests(unittest.TestCase):
         self.assertEqual(
             [cell.value for cell in second[1]], ["Item", "Units", "Amount"]
         )
-        # A sheet named by a number is quoted, as Excel's grammar requires.
-        self.assertEqual(second["C2"].value, "=B2*'1'!B2")
-        self.assertEqual(second["C3"].value, "=B3*'1'!$B$3")
+        # A sheet named by its section's number is written by its tab, the
+        # section's heading.
+        self.assertEqual(first.title, "Rates")
+        self.assertEqual(second["C2"].value, "=B2*Rates!B2")
+        self.assertEqual(second["C3"].value, "=B3*Rates!$B$3")
         self.assertEqual(
             [second.cell(row, 1).value for row in range(6, 9)],
             [None, "Invoice", "Hours and days of the month."],
         )
-        values = book.values["2"]
+        values = book.values.worksheets[1]
         self.assertEqual(
             [values[cell].value for cell in ("C2", "C3", "B4", "C4", "C5")],
             [480, 900, 15, 1380, 300],
@@ -222,7 +224,11 @@ class TableAtA1Tests(unittest.TestCase):
             strict(dict(heading="Notes", paragraphs=["Nothing to compute here."])),
         )
         self.assertEqual(
-            [cell.value for row in book.formulas["1"].iter_rows() for cell in row],
+            [
+                cell.value
+                for row in book.formulas.worksheets[0].iter_rows()
+                for cell in row
+            ],
             ["Accounts", "Notes", "Nothing to compute here."],
         )
 
@@ -230,7 +236,7 @@ class TableAtA1Tests(unittest.TestCase):
         rates = grid(["Item", "Rate"], ["Hour", "40"], ["Day", "300"])
         plain = grid(["Month", "Days"], ["May", "3"], ["June", "5"])
         book = Rendered(self, strict(dict(heading="Rates", tables=[rates, plain])))
-        sheet = book.formulas["1"]
+        sheet = book.formulas.worksheets[0]
         # A later table without formulas follows the texts.
         self.assertEqual(
             [[cell.value for cell in row] for row in sheet.iter_rows(4, 9)],
@@ -246,7 +252,7 @@ class TableAtA1Tests(unittest.TestCase):
         computed = grid(["Month", "Days"], ["May", "3"], ["Total", "=SUM(B2:B2)"])
         with self.assertRaisesRegex(
             ValueError,
-            r"formula_table_not_first:sheet_1 \(the code ends with the sheet: only "
+            r"formula_table_not_first:sheet_Rates \(the code ends with the sheet: only "
             r"the first table of a section holds formulas.*its own section",
         ):
             build_project_document(
@@ -264,17 +270,17 @@ class TableAtA1Tests(unittest.TestCase):
                 dict(heading="Months", tables=[computed]),
             ),
         )
-        self.assertEqual(book.values["2"]["B3"].value, 3)
+        self.assertEqual(book.values.worksheets[1]["B3"].value, 3)
         # Without the formulas option a cell that starts with "=" is a formula
         # too: the later table is refused the same way.
         unflagged = dict(computed, formulas=False)
-        with self.assertRaisesRegex(ValueError, "formula_table_not_first:sheet_1"):
+        with self.assertRaisesRegex(ValueError, "formula_table_not_first:sheet_Rates"):
             Rendered(self, strict(dict(heading="Rates", tables=[rates, unflagged])))
         # Typed with an apostrophe it is a text, in any table.
         literal = grid(["Month", "Days"], ["May", "3"], ["Total", "'=SUM(B2:B2)"])
         book = Rendered(self, strict(dict(heading="Rates", tables=[rates, literal])))
-        self.assertEqual(book.formulas["1"]["B9"].value, "=SUM(B2:B2)")
-        self.assertEqual(book.formulas["1"]["B9"].data_type, "s")
+        self.assertEqual(book.formulas.worksheets[0]["B9"].value, "=SUM(B2:B2)")
+        self.assertEqual(book.formulas.worksheets[0]["B9"].data_type, "s")
 
     def test_a_reference_must_name_a_cell_of_a_table(self) -> None:
         notes = dict(heading="Notes", paragraphs=["42"])
@@ -282,21 +288,21 @@ class TableAtA1Tests(unittest.TestCase):
             # A sheet without a table has no cell a formula may use.
             (
                 "=2!A1",
-                "formula_reference_outside_table:B3:sheet_1:refers_to:A1:sheet_2:table_ends_at:none",
+                "formula_reference_outside_table:B3:sheet_Rates:refers_to:A1:sheet_Notes:table_ends_at:none",
             ),
             ("=SUM(B2:B3)", "circular_or_deep_formula"),
             (
                 "=B4",
-                "formula_reference_outside_table:B3:sheet_1:refers_to:B4:sheet_1:table_ends_at:B3",
+                "formula_reference_outside_table:B3:sheet_Rates:refers_to:B4:sheet_Rates:table_ends_at:B3",
             ),
             (
                 "=C2",
-                "formula_reference_outside_table:B3:sheet_1:refers_to:C2:sheet_1:table_ends_at:B3",
+                "formula_reference_outside_table:B3:sheet_Rates:refers_to:C2:sheet_Rates:table_ends_at:B3",
             ),
             (
                 "=3!A1",
-                "unknown_formula_sheet:3:cell_B3:sheet_1:sheets_1_to_2"
-                ":headings_Rates_Notes",
+                "unknown_formula_sheet:3:cell_B3:sheet_Rates:sheets_1_to_2"
+                ":named_Rates_Notes",
             ),
         ):
             with self.subTest(formula=formula):
@@ -352,10 +358,10 @@ class TotalFindingsTests(unittest.TestCase):
                 "=SUM(B2:B3)+E4",
             ),
             [
-                "total_includes_header:B5:sheet_1",
-                "total_stops_early:C5:sheet_1",
-                "total_includes_header:D5:sheet_1",
-                "total_stops_early:D5:sheet_1",
+                "total_includes_header:B5:sheet_Costs",
+                "total_stops_early:C5:sheet_Costs",
+                "total_includes_header:D5:sheet_Costs",
+                "total_stops_early:D5:sheet_Costs",
             ],
         )
         self.assertEqual(self.findings("1", "2", "3", "4", formulas=False), [])

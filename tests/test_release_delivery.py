@@ -57,8 +57,10 @@ class ReleaseDeliveryTests(unittest.TestCase):
                     formulas = load_workbook(path, data_only=False)
                     cached = load_workbook(path, data_only=True)
                     try:
-                        self.assertEqual(formulas["1"]["B4"].value, "=SUM(B2:B3)")
-                        self.assertEqual(cached["1"]["B4"].value, 500)
+                        self.assertEqual(
+                            formulas.worksheets[0]["B4"].value, "=SUM(B2:B3)"
+                        )
+                        self.assertEqual(cached.worksheets[0]["B4"].value, 500)
                     finally:
                         formulas.close()
                         cached.close()

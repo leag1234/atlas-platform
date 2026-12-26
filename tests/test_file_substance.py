@@ -290,7 +290,7 @@ class ReaderTests(unittest.TestCase):
     def raw(self) -> bytes:
         return built(
             {
-                "1": [
+                "Ventes": [
                     ["Produit", "Ventes"],
                     ["Miel", 1250],
                     ["Cire", 310.5],
@@ -301,12 +301,12 @@ class ReaderTests(unittest.TestCase):
 
     def test_formula_cells_are_read_as_their_computed_values(self) -> None:
         raw = self.raw()
-        self.assertEqual(formula_values(raw), {("1", "B4"): "1560.5"})
+        self.assertEqual(formula_values(raw), {("Ventes", "B4"): "1560.5"})
         text = workbook_text(raw)
         self.assertIn("Total | 1560.5", text)
         self.assertNotIn("=SUM", text)
         self.assertIn(
-            "'1'!B4 [Total] = 1560.5 (=SUM(B2:B3)) reads B2:B3: Miel, Cire",
+            "Ventes!B4 [Total] = 1560.5 (=SUM(B2:B3)) reads B2:B3: Miel, Cire",
             formula_view(raw),
         )
 

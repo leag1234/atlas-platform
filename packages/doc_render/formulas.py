@@ -232,37 +232,42 @@ def _listing(label: str, names: list[str]) -> str:
     return joined if len(joined) <= 40 else ""
 
 
+def sheet_code(title: str, position: int) -> str:
+    """A sheet as a reason code names it: its title when the title is made of
+    ASCII letters, digits and _ only, else its position (1 for the first)."""
+    if (
+        title
+        and len(title) <= 34
+        and all(c.isascii() and (c.isalnum() or c == "_") for c in title)
+    ):
+        return title
+    return str(position)
+
+
 def unknown_sheet_reason(
-    name: str,
-    cell: str,
-    sheet: str,
-    titles: list[str],
-    headings: list[str] | None = None,
+    name: str, cell: str, sheet: str, titles: list[str], numbered: bool = False
 ) -> str:
     """unknown_formula_sheet with the name, the cell, its sheet and the sheets.
 
     The parts are those a reason code carries (letters, digits and _), so the
-    writer reads which name is unknown, in which formula, and which names
-    exist: sheets_1_to_4 for numbered sheets, the titles themselves when they
-    fit, else their count; headings_... lists the headings that also name a
-    sheet when they fit.
+    writer reads which name is unknown, in which formula (sheet is its
+    sheet_code), and which names exist: with numbered, where a sheet's
+    number also names it, sheets_1_to_<count>; the titles themselves when
+    they fit, else their count.
     """
-    numbered = [str(index) for index in range(1, len(titles) + 1)]
-    existing = (
-        f"sheets_1_to_{len(titles)}"
-        if titles == numbered and len(titles) > 1
-        else _listing("sheets", titles) or f"sheet_count_{len(titles)}"
-    )
     parts = [
         "unknown_formula_sheet",
         _segment(name),
         "cell_" + _segment(cell, 34),
         "sheet_" + _segment(sheet, 34),
-        existing,
     ]
-    named = _listing("headings", headings or [])
+    if numbered and len(titles) > 1:
+        parts.append(f"sheets_1_to_{len(titles)}")
+    named = _listing("named" if numbered else "sheets", titles)
     if named:
         parts.append(named)
+    elif not numbered:
+        parts.append(f"sheet_count_{len(titles)}")
     return ":".join(parts)
 
 
@@ -284,6 +289,11 @@ def cache_formulas(
     book = load_workbook(path, data_only=False)
     # Excel compares sheet names without case.
     folded = {title.casefold(): title for title in book.sheetnames}
+
+    def code(sheet: Any) -> str:
+        """The sheet as a reason code names it (sheet_code)."""
+        return sheet_code(sheet.title, book.sheetnames.index(sheet.title) + 1)
+
     values: dict[tuple[str, str], Any] = {}
     active: set[tuple[str, str]] = set()
 
@@ -371,7 +381,7 @@ def cache_formulas(
             except UnknownSheet as error:
                 raise ValueError(
                     unknown_sheet_reason(
-                        error.name, coordinate, sheet.title, book.sheetnames
+                        error.name, coordinate, code(sheet), book.sheetnames
                     )
                 ) from None
             except ValueError as error:
@@ -383,7 +393,7 @@ def cache_formulas(
                     # was wrong nor by how much (staging 357, a yearly summary
                     # of twelve monthly sheets refused until the time ran out).
                     raise ValueError(
-                        f"{OUTSIDE}:{coordinate}:sheet_{sheet.title}"
+                        f"{OUTSIDE}:{coordinate}:sheet_{code(sheet)}"
                         + str(error)[len(OUTSIDE) :]
                     ) from None
                 raise
@@ -393,7 +403,7 @@ def cache_formulas(
     def marked(sheet: Any, coordinate: str, value: Any) -> Any:
         if isinstance(value, str) and numeric_looking(value):
             value = NumericText(value)
-            value.where = f"{coordinate}:sheet_{sheet.title}"
+            value.where = f"{coordinate}:sheet_{code(sheet)}"
         return value
 
     def area(sheet: Any, text: str) -> tuple[Any, int, int, int, int]:
@@ -422,7 +432,7 @@ def cache_formulas(
                     else "none"
                 )
                 raise ValueError(
-                    f"{OUTSIDE}:refers_to:{text.replace(':', '_')}:sheet_{sheet.title}"
+                    f"{OUTSIDE}:refers_to:{text.replace(':', '_')}:sheet_{code(sheet)}"
                     f":table_ends_at:{last}"
                 )
         return sheet, left, top, right, bottom

@@ -214,12 +214,15 @@ def finding(content: Content, request: str) -> Finding | None:
     """What a workbook does not calculate although it should, or None.
 
     Only the first table of a section holds formulas (see table_areas in
-    spreadsheet.py), on the sheet numbered like its section.
+    spreadsheet.py), on the sheet named after its section (sheet_titles).
     """
+    from .spreadsheet import sheet_titles
+
     asks = asks_calculation(request)
+    titles = sheet_titles(content.sections)
     tables = [
-        (str(index), section.tables[0])
-        for index, section in enumerate(content.sections, 1)
+        (titles[index], section.tables[0])
+        for index, section in enumerate(content.sections)
         if section.tables
     ]
     if not tables:

@@ -171,7 +171,7 @@ class FindingTests(unittest.TestCase):
         found = finding(content(RUNNING_EMPTY), RUNNING)
         assert found is not None
         self.assertEqual(found.code, MISSING)
-        self.assertEqual(found.columns, (("1", "D", "Pace (min/km)"),))
+        self.assertEqual(found.columns, (("Running Tracker", "D", "Pace (min/km)"),))
         self.assertNotIn("formulas=true", calculation_refusal(found))
         # A formula typed without formulas=true is a formula in the file.
         typed = RUNNING_HEADER + "| 2026-03-01 | 10 | 55 | =C2/B2 |\n"
@@ -184,7 +184,7 @@ class FindingTests(unittest.TestCase):
 
     def test_derived_column_left_empty_beside_formulas(self) -> None:
         found = finding(content(BUDGET_EMPTY_DIFFERENCE, formulas=True), BUDGET)
-        self.assertEqual(found, Finding(COLUMN, "1", "D", "Différence"))
+        self.assertEqual(found, Finding(COLUMN, "Budget Mensuel", "D", "Différence"))
         # A later turn asks for no calculation: the table holds formulas.
         months = (
             "# Budget\n"
@@ -198,7 +198,7 @@ class FindingTests(unittest.TestCase):
         found = finding(
             content(months, formulas=True), "ajoute une colonne pour février"
         )
-        self.assertEqual(found, Finding(COLUMN, "1", "D", "Janvier Diff"))
+        self.assertEqual(found, Finding(COLUMN, "Budget", "D", "Janvier Diff"))
 
     def test_amount_column_is_found_only_for_a_calculation_request(self) -> None:
         invoices = content(
@@ -210,7 +210,7 @@ class FindingTests(unittest.TestCase):
         self.assertIsNone(finding(invoices, "add two more rows"))
         self.assertEqual(
             finding(invoices, "three columns and the total calculated per invoice"),
-            Finding(COLUMN, "1", "C", "Total"),
+            Finding(COLUMN, "Invoices", "C", "Total"),
         )
 
     def test_total_row_left_empty_under_its_rows(self) -> None:
@@ -222,7 +222,7 @@ class FindingTests(unittest.TestCase):
         )
         found = finding(content(table, formulas=True), "add the south trip")
         assert found is not None
-        self.assertEqual(found, Finding(ROW, "1", "4", "Total"))
+        self.assertEqual(found, Finding(ROW, "Trips", "4", "Total"))
         self.assertIn("=SUM(B2:B3) in column B", calculation_refusal(found))
 
     def test_files_that_calculate_are_not_found(self) -> None:
@@ -338,13 +338,13 @@ class PublicationTests(unittest.IsolatedAsyncioTestCase):
         raw = written.args[0].content
         book = load_workbook(BytesIO(raw), data_only=values)
         self.addCleanup(book.close)
-        return book["1"]
+        return book.worksheets[0]
 
     async def test_running_tracker_is_refused_once_then_calculates(self) -> None:
         tools = work_tools(RUNNING)
         message = await self.refused(tools, RUNNING_EMPTY)
         self.assertTrue(message.startswith("formulas_requested_but_missing: "))
-        self.assertIn('column D "Pace (min/km)" of sheet 1', message)
+        self.assertIn('column D "Pace (min/km)" of sheet Running Tracker', message)
         self.assertIn('=IFERROR(C2/B2,"")', message)
         self.assertIn("rows left empty to fill in included", message)
         # Nothing was fetched, rendered or written for the refused file.
@@ -385,7 +385,8 @@ class PublicationTests(unittest.IsolatedAsyncioTestCase):
         message = await self.refused(tools, BUDGET_EMPTY_DIFFERENCE, formulas=True)
         self.assertTrue(
             message.startswith(
-                'calculated_column_empty: column D "Différence" of sheet 1 is empty '
+                'calculated_column_empty: column D "Différence" of sheet Budget Mensuel '
+                "is empty "
                 "in every data row"
             )
         )
@@ -407,13 +408,14 @@ class PublicationTests(unittest.IsolatedAsyncioTestCase):
         without_formulas = BUDGET_HEADER + "| Loyer | | | |\n| Total | | | |\n"
         first = await self.refused(tools, without_formulas)
         self.assertTrue(first.startswith("formulas_requested_but_missing: "))
-        self.assertIn('column D "Différence" of sheet 1', first)
+        self.assertIn('column D "Différence" of sheet Budget Mensuel', first)
         second = await self.refused(tools, BUDGET_EMPTY_DIFFERENCE, formulas=True)
         self.assertTrue(second.startswith("calculated_column_empty: "))
         result = await self.publish(tools, BUDGET_EMPTY_DIFFERENCE, formulas=True)
         self.assertEqual(
             result["note"],
-            'Column D "Différence" of sheet 1 holds no formula: the answer must '
+            'Column D "Différence" of sheet Budget Mensuel holds no formula: the '
+            "answer must "
             "not say that it is calculated.",
         )
         self.assertEqual(
@@ -483,7 +485,7 @@ class WordingTests(unittest.TestCase):
             render(content(table, formulas=True), path, image_root=path.parent)
             cached = load_workbook(path, data_only=True)
             self.addCleanup(cached.close)
-            sheet = cached["1"]
+            sheet = cached.worksheets[0]
             self.assertEqual((sheet["D2"].value, sheet["E2"].value), (5.5, -45))
             self.assertIn(sheet["D3"].value, (None, ""))
             self.assertIn(sheet["E3"].value, (None, ""))
@@ -504,7 +506,7 @@ class TitleOnceTests(unittest.TestCase):
             self.rendered(content(BUDGET_CALCULATED, formulas=True), ".xlsx")
         )
         self.addCleanup(book.close)
-        column = [row[0].value for row in book["1"].iter_rows()]
+        column = [row[0].value for row in book.worksheets[0].iter_rows()]
         self.assertEqual(column[:2], ["Catégorie", "Loyer"])
         self.assertEqual(column[6:], [None, "Budget Mensuel"])
         # A title and a heading that differ are both written, as before.
@@ -518,7 +520,7 @@ class TitleOnceTests(unittest.TestCase):
         )
         self.addCleanup(book.close)
         self.assertEqual(
-            [row[0].value for row in book["1"].iter_rows()],
+            [row[0].value for row in book.worksheets[0].iter_rows()],
             ["Item", "Rent", None, "Budget", "Costs"],
         )
 

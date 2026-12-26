@@ -358,7 +358,9 @@ RENDER_MESSAGES = (
 FORMULA_HELP = (
     " (formulas support numbers, text, TRUE/FALSE, cell and range references,"
     " + - * / ^ & %, = <> < > <= >=, parentheses and SUM, SUMIF, AVERAGE, MIN,"
-    " MAX, COUNT, ROUND, ABS, IF, AND, OR, NOT, IFERROR; arithmetic needs numbers"
+    " MAX, COUNT, ROUND, ABS, IF, AND, OR, NOT, IFERROR, MATCH (match_type 0)"
+    " and INDEX; a cell of another sheet is 'Sheet name'!B2, the sheet named"
+    " after its section's heading (its number also works); arithmetic needs numbers"
     " or empty cells: leave a cell to fill in empty, it counts as 0, and put no"
     " dash or placeholder text in cells a formula computes with; a division or"
     ' AVERAGE over cells still empty needs IFERROR(..., ""); in a workbook'
@@ -383,13 +385,14 @@ OUTSIDE_HELP = (
     " at cell A1 of its sheet: its header is row 1, its first data row is row"
     " 2, and nothing above it shifts the rows, so a total under four data rows"
     " is =SUM(B2:B5); count the rows from the header of the table, and write a"
-    " cell of another sheet as 2!B2)"
+    " cell of another sheet as 'Sheet name'!B2, the sheet named after its"
+    " section's heading)"
 )
 NOT_FIRST_HELP = (
     " (the code ends with the sheet: only the first table of a section holds"
     " formulas, because it starts at cell A1 of its sheet; give each table with"
     " formulas its own section, under its own heading, and write a cell of"
-    " another sheet as 2!B2; a cell that must show a leading = as text starts"
+    " another sheet as 'Sheet name'!B2; a cell that must show a leading = as text starts"
     " with an apostrophe, as in '=A1)"
 )
 # Where the model reads, after a workbook's formulas were refused: the other

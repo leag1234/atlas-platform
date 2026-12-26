@@ -232,7 +232,9 @@ class FormatTests(unittest.TestCase):
     def test_a_workbook_styles_a_text_that_is_emphasised_as_a_whole(self) -> None:
         book = load_workbook(BytesIO(delivered(report(".xlsx"), ".xlsx").content))
         self.addCleanup(book.close)
-        cells = {cell.value: cell for row in book["1"].iter_rows() for cell in row}
+        cells = {
+            cell.value: cell for row in book.worksheets[0].iter_rows() for cell in row
+        }
         self.assertEqual(list(cells), list(DISPLAYED))
         self.assertTrue(cells[DISPLAYED[3]].font.b)
         self.assertFalse(cells[DISPLAYED[2]].font.b)

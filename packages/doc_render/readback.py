@@ -627,6 +627,7 @@ def _xlsx(raw: bytes) -> Readback:
                     result,
                     len(getattr(sheet, "_images", ())),
                     len(getattr(sheet, "_charts", ())),
+                    sheet.title,
                 )
             )
         return result
@@ -640,6 +641,7 @@ def _sheet(
     result: Readback,
     pictures: int,
     charts: int = 0,
+    tab: str = "",
 ) -> Section:
     """renderer.build_workbook: the first table at A1 and an empty row, then the
     texts one per row in column A (the title first on the first sheet), then
@@ -660,9 +662,11 @@ def _sheet(
     rest = [row for row in rows[index:] if row]
     if number == 1 and texts and result.title and texts[0].strip("*") == result.title:
         # The title opens the first sheet, then the first heading unless it
-        # repeats the title: either way the title heads a section whose texts
-        # are written in the same cells.
-        pass
+        # repeats the title. The sheet is named after its heading
+        # (spreadsheet.sheet_titles): when the next text names the sheet, it
+        # is the heading, and the title stays the workbook's.
+        if len(texts) > 1 and _names_sheet(texts[1], tab):
+            texts = texts[1:]
     elif not result.title and number == 1 and texts:
         result.title = texts[0]
     if texts:
@@ -683,6 +687,18 @@ def _sheet(
     if not section.heading:
         section.heading = str(number)
     return section
+
+
+def _names_sheet(text: str, tab: str) -> bool:
+    """Whether a heading written as text gives the sheet its name."""
+    from .spreadsheet import sheet_titles
+
+    if not tab:
+        return False
+    name = sheet_titles([dict(heading=text.strip("*"))])[0]
+    return tab.casefold() == name.casefold() or tab.casefold().startswith(
+        name.casefold() + " ("
+    )
 
 
 def _rectangle(rows: list[list[str]]) -> list[list[str]]:

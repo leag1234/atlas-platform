@@ -30,10 +30,11 @@ class FormulaDeliveryTests(unittest.TestCase):
             formulas = load_workbook(path, data_only=False)
             values = load_workbook(path, data_only=True)
             try:
-                self.assertEqual(formulas["1"]["B6"].data_type, "f")
-                self.assertEqual(formulas["1"]["B2"].data_type, "n")
+                self.assertEqual(formulas.worksheets[0]["B6"].data_type, "f")
+                self.assertEqual(formulas.worksheets[0]["B2"].data_type, "n")
                 self.assertEqual(
-                    [values["1"][f"B{i}"].value for i in (6, 7, 8)], [500, 1000, 1500]
+                    [values.worksheets[0][f"B{i}"].value for i in (6, 7, 8)],
+                    [500, 1000, 1500],
                 )
             finally:
                 formulas.close()
@@ -68,7 +69,7 @@ class FormulaDeliveryTests(unittest.TestCase):
             render(value, path, image_root=path.parent)
             book = load_workbook(path, data_only=True)
             try:
-                self.assertAlmostEqual(book["1"]["B6"].value, 0.3)
+                self.assertAlmostEqual(book.worksheets[0]["B6"].value, 0.3)
             finally:
                 book.close()
 
@@ -103,9 +104,10 @@ class FormulaDeliveryTests(unittest.TestCase):
             formulas = load_workbook(path, data_only=False)
             values = load_workbook(path, data_only=True)
             try:
-                self.assertEqual(formulas["1"]["B6"].data_type, "f")
+                self.assertEqual(formulas.worksheets[0]["B6"].data_type, "f")
                 self.assertEqual(
-                    [values["1"][f"B{i}"].value for i in (6, 7, 8)], [500, 1000, 1500]
+                    [values.worksheets[0][f"B{i}"].value for i in (6, 7, 8)],
+                    [500, 1000, 1500],
                 )
             finally:
                 formulas.close()
@@ -178,7 +180,7 @@ class ImpliedFormulaTests(unittest.TestCase):
                 .tables[0]
                 .formulas
             )
-            sheet, cached = formulas["1"], values["1"]
+            sheet, cached = formulas.worksheets[0], values.worksheets[0]
             self.assertEqual(sheet["B4"].value, "=SUM(B2:B3)")
             self.assertEqual(sheet["B4"].data_type, "f")
             self.assertEqual(sheet["C4"].data_type, "f")
@@ -229,14 +231,14 @@ class ImpliedFormulaTests(unittest.TestCase):
         values = load_workbook(BytesIO(raw), data_only=True)
         try:
             for book in (formulas, values):
-                self.assertEqual(book["1"]["C4"].value, "=SUM(B2:B3)")
-                self.assertEqual(book["1"]["C4"].data_type, "s")
-                self.assertEqual(book["1"]["C5"].value, "=> see *.txt")
+                self.assertEqual(book.worksheets[0]["C4"].value, "=SUM(B2:B3)")
+                self.assertEqual(book.worksheets[0]["C4"].data_type, "s")
+                self.assertEqual(book.worksheets[0]["C5"].value, "=> see *.txt")
             # Marked as Excel marks a cell entered with an apostrophe.
-            self.assertTrue(formulas["1"]["C4"].quotePrefix)
-            self.assertFalse(formulas["1"]["B4"].quotePrefix)
-            self.assertEqual(formulas["1"]["B4"].data_type, "f")
-            self.assertEqual(values["1"]["B4"].value, 860.5)
+            self.assertTrue(formulas.worksheets[0]["C4"].quotePrefix)
+            self.assertFalse(formulas.worksheets[0]["B4"].quotePrefix)
+            self.assertEqual(formulas.worksheets[0]["B4"].data_type, "f")
+            self.assertEqual(values.worksheets[0]["B4"].value, 860.5)
         finally:
             formulas.close()
             values.close()
@@ -350,11 +352,11 @@ class EmptyCellTests(unittest.TestCase):
             formulas = load_workbook(path, data_only=False)
             values = load_workbook(path, data_only=True)
             try:
-                sheet = values["1"]
+                sheet = values.worksheets[0]
                 for cell in ("C2", "C3"):
-                    self.assertIsNone(formulas["1"][cell].value)
+                    self.assertIsNone(formulas.worksheets[0][cell].value)
                     self.assertIsNone(sheet[cell].value)
-                self.assertEqual(formulas["1"]["C4"].value, "=SUM(C2:C3)")
+                self.assertEqual(formulas.worksheets[0]["C4"].value, "=SUM(C2:C3)")
                 self.assertEqual(
                     [sheet[cell].value for cell in ("D2", "D3", "B4", "C4", "D4")],
                     [800, 300.5, 1100.5, 0, 1100.5],
@@ -425,7 +427,7 @@ class EmptyCellTests(unittest.TestCase):
                     render(self.content(extra), path, image_root=path.parent)
                     book = load_workbook(path, data_only=True)
                     try:
-                        found = book["1"]["B5"].value
+                        found = book.worksheets[0]["B5"].value
                     finally:
                         book.close()
                 self.assertEqual(found, expected)
@@ -499,7 +501,7 @@ class EmptyCellTests(unittest.TestCase):
             )
             book = load_workbook(path, data_only=True)
             try:
-                sheet = book["1"]
+                sheet = book.worksheets[0]
                 self.assertEqual(sheet["B2"].value, 0)
                 # The three rows to fill in are in the table and hold nothing;
                 # the texts follow them after one empty row.
@@ -651,8 +653,8 @@ class ComputedColumnTests(unittest.TestCase):
             render(self.workbook(formula), path, image_root=path.parent)
             book = load_workbook(path, data_only=True)
             try:
-                self.assertEqual(book["1"]["D3"].value, 5.5)
-                return book["1"]["D2"].value
+                self.assertEqual(book.worksheets[0]["D3"].value, 5.5)
+                return book.worksheets[0]["D2"].value
             finally:
                 book.close()
 

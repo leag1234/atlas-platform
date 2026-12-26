@@ -172,7 +172,7 @@ class NumberCellTests(unittest.TestCase):
             values = load_workbook(path, data_only=True)
             self.addCleanup(formulas.close)
             self.addCleanup(values.close)
-            return formulas["1"], values["1"]
+            return formulas.worksheets[0], values.worksheets[0]
 
     def test_typed_numbers_are_numbers_in_a_table_without_formulas(self) -> None:
         sheet, _ = self.reopened(
@@ -247,7 +247,7 @@ class NumberCellTests(unittest.TestCase):
             with self.subTest(row=row, formula=formula):
                 with self.assertRaisesRegex(
                     ValueError,
-                    r"formula_requires_numeric_cells:B2:sheet_1 \(the code ends",
+                    r"formula_requires_numeric_cells:B2:sheet_Costs \(the code ends",
                 ):
                     delivered(
                         content(
@@ -350,7 +350,7 @@ class WideTableTests(unittest.TestCase):
             formulas = load_workbook(path, data_only=False)
             values = load_workbook(path, data_only=True)
             try:
-                sheet, cached = formulas["1"], values["1"]
+                sheet, cached = formulas.worksheets[0], values.worksheets[0]
                 self.assertEqual(sheet.max_column, 14)
                 self.assertEqual(
                     [cell.value for cell in sheet[1]], ["Poste", *MONTHS, "Total"]
@@ -389,8 +389,8 @@ class WideTableTests(unittest.TestCase):
             path.write_bytes(delivered(content(wide(60))))
             book = load_workbook(path)
             try:
-                self.assertEqual(book["1"].max_column, 60)
-                self.assertEqual(book["1"]["BH2"].value, 60)
+                self.assertEqual(book.worksheets[0].max_column, 60)
+                self.assertEqual(book.worksheets[0]["BH2"].value, 60)
             finally:
                 book.close()
         with self.assertRaisesRegex(
@@ -503,7 +503,7 @@ class EmphasisTests(unittest.TestCase):
                 path.write_bytes(delivered(value))
                 book = load_workbook(path)
                 try:
-                    sheet = book["1"]
+                    sheet = book.worksheets[0]
                     shown = [
                         [cell.value for cell in row] for row in sheet.iter_rows(1, 4)
                     ]

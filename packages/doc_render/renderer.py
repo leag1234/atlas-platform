@@ -441,7 +441,7 @@ def build_document(
 
 
 def build_workbook(content: Content, path: Path, root: Path) -> None:
-    from .spreadsheet import table_areas
+    from .spreadsheet import sheet_titles, table_areas
 
     # Where each sheet's table is, checked before anything is written.
     areas = table_areas(content)
@@ -452,9 +452,12 @@ def build_workbook(content: Content, path: Path, root: Path) -> None:
     # The written area of each sheet, empty table cells included: a formula may
     # reference an empty cell of the table, never a cell outside what was written.
     extents: dict[str, tuple[int, int]] = {}
+    titles = sheet_titles(content.sections)
     for index, section in enumerate(content.sections):
-        # Numeric tabs are structural identifiers, never invented document content.
-        sheet = workbook.create_sheet(str(index + 1))
+        # Each tab carries its section's label, as Excel can keep it
+        # (spreadsheet.sheet_titles); formulas were bound to these names
+        # (spreadsheet.bind_sheet_names).
+        sheet = workbook.create_sheet(titles[index])
         texts = [
             *((section.heading,) if section.drawn() else ()),
             *section.paragraphs,
