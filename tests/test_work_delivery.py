@@ -65,6 +65,12 @@ class Files:
         return not self.deliverables
 
 
+# The single send-back of before (ATLAS_DELIVERY_PERSIST=0); the send-backs
+# that carry the turn through are tested in test_work_delivery_persist.py.
+SINGLE = patch.dict("os.environ", {"ATLAS_DELIVERY_PERSIST": "0"})
+
+
+@SINGLE
 class GuardTests(unittest.TestCase):
     def test_the_first_final_answer_without_the_file_goes_back_once(self) -> None:
         files = Files()
@@ -177,6 +183,7 @@ def _limits() -> Limits:
     )
 
 
+@SINGLE
 class LoopTests(unittest.IsolatedAsyncioTestCase):
     """The real loop: a final answer without the file goes back once."""
 
@@ -230,6 +237,7 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(text.startswith("**Le fichier demandé"))
 
 
+@SINGLE
 class ExecuteTurnTests(unittest.IsolatedAsyncioTestCase):
     """execute_turn holds the answer of a file turn, never of another turn."""
 
