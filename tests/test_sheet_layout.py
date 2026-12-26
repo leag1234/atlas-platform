@@ -203,7 +203,8 @@ class TableAtA1Tests(unittest.TestCase):
         self.assertEqual(
             [cell.value for cell in second[1]], ["Item", "Units", "Amount"]
         )
-        self.assertEqual(second["C2"].value, "=B2*1!B2")
+        # A sheet named by a number is quoted, as Excel's grammar requires.
+        self.assertEqual(second["C2"].value, "=B2*'1'!B2")
         self.assertEqual(second["C3"].value, "=B3*'1'!$B$3")
         self.assertEqual(
             [second.cell(row, 1).value for row in range(6, 9)],
@@ -292,7 +293,11 @@ class TableAtA1Tests(unittest.TestCase):
                 "=C2",
                 "formula_reference_outside_table:B3:sheet_1:refers_to:C2:sheet_1:table_ends_at:B3",
             ),
-            ("=3!A1", "unknown_formula_sheet"),
+            (
+                "=3!A1",
+                "unknown_formula_sheet:3:cell_B3:sheet_1:sheets_1_to_2"
+                ":headings_Rates_Notes",
+            ),
         ):
             with self.subTest(formula=formula):
                 content = strict(

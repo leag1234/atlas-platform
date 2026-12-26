@@ -87,6 +87,27 @@ points to (`none` when that sheet has no table a formula may use). `total_findin
 file, the totals whose range starts on the header row or stops before the last
 row above them; tests use it, publication does not refuse them.
 
+A sheet prefix follows Excel's grammar (`formulas.needs_quotes`): a name is
+written bare only when it starts with a letter or `_`, holds only ASCII
+letters, digits, `_` and `.`, and cannot be read as a cell (`T1`, `Q4`), an
+R1C1 reference or a logical value; any other name is quoted, inner
+apostrophes doubled (`'2025'!B2`, `'Sales EU'!B2`, `'O''Brien'!B2`). A prefix
+is read quoted or not and without case, as Excel compares sheet names. In a
+rendered workbook a sheet is also known by its section's heading (or
+sub-heading) when no other sheet carries that name: `=Q1!B4` reads the table
+of the section headed Q1. Every prefix is written into the file as the
+sheet's own title, quoted when needed (`='1'!B4`), so the file holds
+references Excel reads. A prefix that names no sheet is refused with
+`unknown_formula_sheet:<name>:cell_<cell>:sheet_<n>:sheets_1_to_<count>`,
+followed by `headings_<names>` when the headings fit a reason code; on a
+workbook built elsewhere the sheets are listed by title when they fit, else
+counted. A function outside the list is refused with
+`unsupported_formula_function:<name>`. MATCH computes exact matching only
+(`match_type` 0; text without case and without wildcards) and INDEX one cell
+of a range (`INDEX(range, row, column)`, or the nth cell of one row or
+column); a value not found is #N/A and a position outside the range #REF!,
+both caught by IFERROR, and the other forms are refused with a named reason.
+
 A first heading that says the title again (a Markdown text that opens with its
 title) is written once, in every format.
 

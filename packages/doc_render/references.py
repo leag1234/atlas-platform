@@ -155,13 +155,16 @@ def _value_text(cell: Any) -> str:
     return " ".join(str(value).split())
 
 
-def _area(text: str, own: str) -> Area | None:
-    """The sheet and bounds (left, top, right, bottom) a reference names."""
-    sheet = own
-    if "!" in text:
-        sheet, text = text.rsplit("!", 1)
-        if len(sheet) >= 2 and sheet[0] == sheet[-1] == "'":
-            sheet = sheet[1:-1].replace("''", "'")
+def _area(text: str, own: str, names: dict[str, str] | None = None) -> Area | None:
+    """The sheet and bounds (left, top, right, bottom) a reference names.
+
+    names maps each sheet title, folded, to the title: Excel compares sheet
+    names without case, so t1!C8 reads sheet T1.
+    """
+    from .formulas import split_sheet
+
+    named, text = split_sheet(text)
+    sheet = own if named is None else (names or {}).get(named.casefold(), named)
     try:
         left, top, right, bottom = range_boundaries(text.replace("$", ""))
     except (TypeError, ValueError):
@@ -171,7 +174,9 @@ def _area(text: str, own: str) -> Area | None:
     return sheet, left, top, right, bottom
 
 
-def _operands(formula: str, own: str) -> Parsed | None:
+def _operands(
+    formula: str, own: str, names: dict[str, str] | None = None
+) -> Parsed | None:
     """The references of a formula in order; its text with sheet names set
     aside; whether it only adds and subtracts; its text with every reference
     set aside ("@" copies one cell), which formulas of one region share."""
@@ -185,7 +190,7 @@ def _operands(formula: str, own: str) -> Parsed | None:
     abstract: list[str] = []
     for token in tokens:
         if token.type == "OPERAND" and token.subtype == "RANGE":
-            areas.append(_area(token.value, own))
+            areas.append(_area(token.value, own, names))
             address = token.value.rsplit("!", 1)[-1].replace("$", "")
             shape.append(("!" if "!" in token.value else "") + address)
             abstract.append("@" if ":" not in address else "@:@")
@@ -212,6 +217,7 @@ def _read(raw: bytes) -> _Book | None:
         values_book = load_workbook(BytesIO(raw), data_only=True)
         try:
             book = _Book()
+            names = {sheet.title.casefold(): sheet.title for sheet in sheets}
             for sheet in sheets:
                 cached = values_book[sheet.title]
                 grid: dict[Key, Any] = {}
@@ -226,7 +232,7 @@ def _read(raw: bytes) -> _Book | None:
                         grid[key] = cell.value
                         if cell.data_type == "f" and isinstance(cell.value, str):
                             formulas[key] = cell.value
-                            found = _operands(cell.value, sheet.title)
+                            found = _operands(cell.value, sheet.title, names)
                             if found is not None:
                                 parsed[key] = found
                             texts[key] = _value_text(cached[cell.coordinate])
@@ -284,7 +290,11 @@ def _reference(own: str, area: Area) -> str:
     text = _coordinate(top, left)
     if (left, top) != (right, bottom):
         text += ":" + _coordinate(bottom, right)
-    return text if sheet == own else f"{sheet}!{text}"
+    if sheet == own:
+        return text
+    from .formulas import quote_sheet
+
+    return f"{quote_sheet(sheet)}!{text}"
 
 
 def _reads(book: _Book, own: str, area: Area | None) -> str:
@@ -332,8 +342,10 @@ def _line(book: _Book, sheet: str, key: Key) -> str:
     formula = _short(book.formulas[sheet][key], FORMULA_CHARACTERS)
     parsed = book.parsed[sheet].get(key)
     reads = "; ".join(_reads(book, sheet, area) for area in parsed[0]) if parsed else ""
+    from .formulas import quote_sheet
+
     return (
-        f"{sheet}!{_coordinate(*key)}"
+        f"{quote_sheet(sheet)}!{_coordinate(*key)}"
         + (f" [{_short(label)}]" if label else "")
         + f" = {value} ({formula})"
         + (f" reads {reads}" if reads else "")
