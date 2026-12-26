@@ -6,9 +6,11 @@ read as <quarter>!C8). A quarter's name looks like a cell, so Excel needs it
 quoted, and the renderer's sheets are numbered: every such workbook was
 refused with a bare unknown_formula_sheet that named nothing, and the writer
 could not repair it. A sheet prefix now resolves against the names a sheet is
-known by (its title, or its section's heading in a rendered workbook),
-without case, is written back quoted exactly when Excel needs it, and an
-unknown one is refused with its name, its cell and the names that exist.
+known by, without case, is written back quoted exactly when Excel needs it,
+and an unknown one is refused with its name, its cell and the names that
+exist. A rendered workbook names each sheet after its section's heading (an
+independent tester: tabs were numbered although the labels existed); the
+heading as written and the section's number keep naming it.
 
 The sheet names below are invented.
 """
@@ -27,6 +29,7 @@ from packages.doc_render.formulas import (
     split_sheet,
 )
 from packages.doc_render.schema import Content
+from packages.doc_render.spreadsheet import sheet_titles
 from services.orchestrator.presentation_delivery import build_project_document
 from services.orchestrator.project_document_input import normalize
 
@@ -169,66 +172,128 @@ class EvaluatorTests(unittest.TestCase):
             cache_formulas(path)
 
 
-class RenderedWorkbookTests(unittest.TestCase):
-    """The renderer numbers its sheets; a section's heading names its sheet too."""
+class SheetTitleTests(unittest.TestCase):
+    """Each sheet carries its section's label, as Excel can keep it."""
 
-    QUARTERS = "".join(
-        period(f"Q{number}", number * 10, number) for number in range(1, 5)
+    @staticmethod
+    def titles(*labels: str) -> list[str]:
+        return sheet_titles([dict(heading=label) for label in labels])
+
+    def test_labels_in_any_language_are_kept(self) -> None:
+        self.assertEqual(
+            self.titles("Récoltes d'été", "Ventas 2026", "年度汇总", "Übersicht"),
+            ["Récoltes d'été", "Ventas 2026", "年度汇总", "Übersicht"],
+        )
+
+    def test_excel_rules_are_applied(self) -> None:
+        self.assertEqual(
+            self.titles(
+                "Costs: north/south [draft]?",
+                "A very long heading that goes well past the limit",
+                "'quoted'",
+                "*/?",
+                "history",
+            ),
+            [
+                "Costs north south draft",
+                "A very long heading that goes",
+                "quoted",
+                "4",
+                "history (2)",
+            ],
+        )
+        for title in self.titles("x" * 40, "Plan", "plan", "PLAN"):
+            self.assertLessEqual(len(title), 31)
+
+    def test_names_never_clash_without_case(self) -> None:
+        self.assertEqual(
+            self.titles("Plan", "plan", "PLAN", "plan (2)"),
+            ["Plan", "plan (2)", "PLAN (3)", "plan (2) (2)"],
+        )
+        long = "y" * 31
+        self.assertEqual(self.titles(long, long), [long, "y" * 27 + " (2)"])
+
+    def test_a_sub_heading_names_its_section(self) -> None:
+        self.assertEqual(
+            sheet_titles(
+                [dict(heading="Year", subheading="Spring"), dict(heading="Year")]
+            ),
+            ["Spring", "Year"],
+        )
+
+
+class RenderedWorkbookTests(unittest.TestCase):
+    """A formula names a sheet by its tab, its section's heading or number."""
+
+    PERIODS = "".join(
+        period(name, number * 10, number)
+        for number, name in enumerate(("P1", "P2", "Été", "Fourth part"), 1)
     )
 
-    def test_a_summary_naming_the_sections_by_heading(self) -> None:
+    def test_tabs_carry_the_headings(self) -> None:
+        formulas, _ = rendered("# Garden accounts\n" + self.PERIODS)
+        self.assertEqual(list(formulas), ["P1", "P2", "Été", "Fourth part"])
+
+    def test_a_summary_naming_sheets_by_tab_heading_or_number(self) -> None:
         markdown = (
             "# Garden accounts\n"
-            + self.QUARTERS
+            + self.PERIODS
             + "## Year\n| Line | Amount |\n| --- | --- |\n"
-            "| All | =Q1!B4+q2!B4+'Q3'!B4+Q4!$B$4 |\n"
+            "| All | =P1!B4+p2!B4+'été'!B4+'Fourth part'!$B$4 |\n"
             "| First | =2*1!B4 |\n"
+            "| Last | =4!B4 |\n"
         )
         formulas, values = rendered(markdown)
-        self.assertEqual(formulas["5"]["B2"], "='1'!B4+'2'!B4+'3'!B4+'4'!$B$4")
-        self.assertEqual(formulas["5"]["B3"], "=2*'1'!B4")
-        self.assertEqual(values["5"]["B2"], 110)
-        self.assertEqual(values["5"]["B3"], 22)
+        self.assertEqual(
+            formulas["Year"]["B2"], "='P1'!B4+'P2'!B4+'Été'!B4+'Fourth part'!$B$4"
+        )
+        self.assertEqual(formulas["Year"]["B3"], "=2*'P1'!B4")
+        self.assertEqual(formulas["Year"]["B4"], "='Fourth part'!B4")
+        self.assertEqual(values["Year"]["B2"], 110)
+        self.assertEqual(values["Year"]["B3"], 22)
+        self.assertEqual(values["Year"]["B4"], 44)
         # Formulas of one sheet are written as they were.
-        self.assertEqual(formulas["1"]["B4"], "=SUM(B2:B3)")
+        self.assertEqual(formulas["P1"]["B4"], "=SUM(B2:B3)")
 
-    def test_headings_with_spaces_and_apostrophes_are_quoted(self) -> None:
+    def test_a_heading_excel_cannot_keep_whole_still_names_its_sheet(self) -> None:
         markdown = (
             "# Orchard\n"
-            + period("North field", 4, 6)
+            + period("North/south field", 4, 6)
             + period("Ana's plot", 1, 2)
             + "## Both\n| Line | Amount |\n| --- | --- |\n"
-            "| Sum | ='north field'!B4+'Ana''s plot'!B4 |\n"
+            "| Sum | ='north/south field'!B4+'Ana''s plot'!B4 |\n"
         )
         formulas, values = rendered(markdown)
-        self.assertEqual(formulas["3"]["B2"], "='1'!B4+'2'!B4")
-        self.assertEqual(values["3"]["B2"], 13)
+        self.assertEqual(
+            formulas["Both"]["B2"], "='North south field'!B4+'Ana''s plot'!B4"
+        )
+        self.assertEqual(values["Both"]["B2"], 13)
 
     def test_an_unknown_sheet_names_what_exists(self) -> None:
         markdown = (
             "# Garden accounts\n"
-            + self.QUARTERS
-            + "## Year\n| Line | Amount |\n| --- | --- |\n| All | =Q1!B4+Q5!B4 |\n"
+            + self.PERIODS
+            + "## Year\n| Line | Amount |\n| --- | --- |\n| All | =P1!B4+P5!B4 |\n"
         )
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "book.xlsx"
             with self.assertRaisesRegex(
                 ValueError,
-                "^unknown_formula_sheet:Q5:cell_B2:sheet_5:sheets_1_to_5"
-                ":headings_Q1_Q2_Q3_Q4_Year$",
+                "^unknown_formula_sheet:P5:cell_B2:sheet_Year:sheets_1_to_5$",
             ):
                 render(content(markdown), path, image_root=path.parent)
 
-    def test_the_agent_reads_the_unknown_name(self) -> None:
+    def test_the_agent_reads_the_unknown_name_and_the_tabs(self) -> None:
         markdown = (
             "# Garden accounts\n"
-            + self.QUARTERS
-            + "## Year\n| Line | Amount |\n| --- | --- |\n| All | =Q7!B4 |\n"
+            + period("P1", 1, 2)
+            + period("P2", 3, 4)
+            + "## Year\n| Line | Amount |\n| --- | --- |\n| All | =P7!B4 |\n"
         )
         with self.assertRaisesRegex(
             ValueError,
-            "unknown_formula_sheet:Q7:cell_B2:sheet_5:sheets_1_to_5"
-            r":headings_Q1_Q2_Q3_Q4_Year \(formulas support",
+            "unknown_formula_sheet:P7:cell_B2:sheet_Year:sheets_1_to_3"
+            r":named_P1_P2_Year \(formulas support",
         ):
             build_project_document(
                 content(markdown), ".xlsx", [], max_bytes=16777216, timeout=60
@@ -243,7 +308,7 @@ class LookupTests(unittest.TestCase):
 
     def value(self, formula: str) -> object:
         _, values = rendered(self.TABLE + f"| Lookup | {formula} | |\n")
-        return values["1"]["B5"]
+        return values["Fruit"]["B5"]
 
     def test_exact_match_and_index(self) -> None:
         cases = {

@@ -13,11 +13,13 @@ from openpyxl.utils.cell import column_index_from_string
 
 from .schema import Content
 
+# An optional sheet prefix, bare or quoted ('Sales EU'!, 'O''Brien'!).
+SHEET = r"(?:(?:'(?:[^']|'')+'|[A-Za-z0-9_.]+)!)?"
 SUMIF = re.compile(
-    r'^=SUMIF\((?:\'?[0-9]+\'?!)?\$?([A-Z]+)\$?\d+:\$?\1\$?\d+,\s*"([^"]+)",\s*(?:\'?[0-9]+\'?!)?\$?([A-Z]+)\$?\d+:\$?\3\$?\d+\)$',
+    rf'^=SUMIF\({SHEET}\$?([A-Z]+)\$?\d+:\$?\1\$?\d+,\s*"([^"]+)",\s*{SHEET}\$?([A-Z]+)\$?\d+:\$?\3\$?\d+\)$',
     re.I,
 )
-SUM = re.compile(r"^=SUM\((?:'?[0-9]+'?!)?\$?([A-Z]+)\$?(\d+):\$?\1\$?(\d+)\)$", re.I)
+SUM = re.compile(rf"^=SUM\({SHEET}\$?([A-Z]+)\$?(\d+):\$?\1\$?(\d+)\)$", re.I)
 
 
 CELL = r"\$?([A-Z]{1,3})\$?([0-9]{1,5})"
@@ -87,6 +89,61 @@ def total_formats(
 AGGREGATE = re.compile(rf"=(?:SUM|AVERAGE|MIN|MAX)\({CELL}:{CELL}\)", re.I)
 
 
+# Excel refuses these in a sheet name; a name has at most 31 characters, and
+# History is reserved.
+SHEET_FORBIDDEN = ":\\/?*[]"
+SHEET_CHARACTERS = 31
+RESERVED_SHEET = "history"
+
+
+def section_label(section: Any) -> str:
+    """The name a section is shown by: its sub-heading, else its heading."""
+    from .cells import shown
+
+    if isinstance(section, dict):
+        texts = (section.get("subheading"), section.get("heading"))
+    else:
+        texts = (section.subheading, section.heading)
+    for text in texts:
+        label = " ".join(shown(text).split()) if text else ""
+        if label:
+            return label
+    return ""
+
+
+def sheet_titles(sections: Any) -> list[str]:
+    """The tab of each section's sheet: its label, made a valid Excel name.
+
+    A person who opens the workbook finds each sheet under the heading they
+    read (an independent tester, 2026-12-25: "tabs are numbered 1..N
+    although the labels exist"). Excel's rules: the characters : \\ / ? * [ ]
+    become spaces, no apostrophe at either end, at most 31 characters (cut
+    between words when there are words), never empty (the section's number then), never History, and no two names equal
+    without case: a later one takes " (2)", " (3)"... within 31 characters.
+    """
+    titles: list[str] = []
+    taken: set[str] = set()
+    for index, section in enumerate(sections, 1):
+        label = "".join(
+            " " if c in SHEET_FORBIDDEN or not c.isprintable() else c
+            for c in section_label(section)
+        )
+        base = " ".join(label.split()).strip("'").strip()
+        if len(base) > SHEET_CHARACTERS:
+            # Cut between words when the label has any.
+            cut = base[:SHEET_CHARACTERS]
+            base = cut.rsplit(" ", 1)[0] if " " in cut else cut
+        base = base.rstrip().rstrip("'").rstrip() or str(index)
+        title, copy = base, 1
+        while title.casefold() in taken or title.casefold() == RESERVED_SHEET:
+            copy += 1
+            suffix = f" ({copy})"
+            title = base[: SHEET_CHARACTERS - len(suffix)].rstrip() + suffix
+        taken.add(title.casefold())
+        titles.append(title)
+    return titles
+
+
 def table_areas(content: Content) -> dict[str, tuple[int, int]]:
     """Per sheet title, the rows (header included) and columns of its table.
 
@@ -99,13 +156,19 @@ def table_areas(content: Content) -> dict[str, tuple[int, int]]:
     that holds a formula (a cell that starts with "=", whether or not the
     table was flagged) is refused with its sheet.
     """
+    from .formulas import sheet_code
+
     areas: dict[str, tuple[int, int]] = {}
+    titles = sheet_titles(content.sections)
     for index, section in enumerate(content.sections, 1):
+        title = titles[index - 1]
         for position, table in enumerate(section.tables):
             if position == 0:
-                areas[str(index)] = (1 + len(table.rows), len(table.headers))
+                areas[title] = (1 + len(table.rows), len(table.headers))
             elif table.holds_formulas():
-                raise ValueError(f"formula_table_not_first:sheet_{index}")
+                raise ValueError(
+                    f"formula_table_not_first:sheet_{sheet_code(title, index)}"
+                )
     return areas
 
 
@@ -156,50 +219,50 @@ def total_findings(raw: bytes, areas: dict[str, tuple[int, int]]) -> list[str]:
         book.close()
 
 
-def sheet_names(sections: list[dict[str, Any]]) -> dict[str, str]:
+def sheet_names(sections: list[dict[str, Any]], titles: list[str]) -> dict[str, str]:
     """Every name a sheet of the workbook is known by, folded, to its tab.
 
-    A section's sheet is named by its number (renderer.build_workbook), while
-    the writer sees each section by its heading: a formula that names a
-    heading (=Q1!C8, ='North region'!B2) means that section's sheet, as a
-    person who wrote both expects. Names are folded with str.casefold, as
-    Excel compares sheet names without case. A heading shared by several
-    sections names the one whose table formulas may read, when only one has
-    a table; a heading that is another sheet's number, or still ambiguous,
-    names no sheet.
+    A formula may name a sheet by its tab (sheet_titles), by its section's
+    heading or sub-heading as written (a heading Excel could not keep whole,
+    one too long or holding a /, keeps working), or by its number, as earlier
+    workbooks did (=2!B2). Names are folded with str.casefold, as Excel
+    compares sheet names without case. A tab wins over a heading, a heading
+    over a number; a heading shared by several sections names the one with a
+    table when only one has one, and otherwise no sheet.
     """
     from .cells import shown
 
-    names = {str(index): str(index) for index in range(1, len(sections) + 1)}
+    names = {title.casefold(): title for title in titles}
     known: dict[str, set[int]] = {}
-    for index, section in enumerate(sections, 1):
+    for index, section in enumerate(sections):
         for text in (section.get("heading"), section.get("subheading")):
-            name = shown(text).strip().casefold() if text else ""
+            name = " ".join(shown(text).split()).casefold() if text else ""
             if name:
                 known.setdefault(name, set()).add(index)
     for name, indexes in known.items():
         if name in names:
             continue
         if len(indexes) > 1:
-            indexes = {i for i in indexes if sections[i - 1].get("tables")}
+            indexes = {i for i in indexes if sections[i].get("tables")}
         if len(indexes) == 1:
-            names[name] = str(indexes.pop())
+            names[name] = titles[indexes.pop()]
+    for index, title in enumerate(titles, 1):
+        names.setdefault(str(index), title)
     return names
 
 
-def bind_sheet_names(sections: list[dict[str, Any]]) -> None:
+def bind_sheet_names(sections: list[dict[str, Any]], titles: list[str]) -> None:
     """Write every sheet prefix of every formula as its sheet's tab, quoted
     when Excel needs it (formulas.resolve_sheets), in place.
 
-    The file then holds references Excel reads (='2'!B2, never 2!B2, and
-    ='1'!C8 for =Q1!C8 when Q1 is the heading of section 1), and the formula
-    the verifier expects is the one written. A prefix that names no sheet is
-    refused with that name, the cell, its sheet and the names that exist.
+    The file then holds references Excel reads (='Q1 2025'!B2 for =2!B2 or
+    ='q1 2025'!B2), and the formula the verifier expects is the one written.
+    A prefix that names no sheet is refused with that name, the cell, its
+    sheet and the sheets that exist.
     """
-    from .cells import shown
-    from .formulas import UnknownSheet, resolve_sheets, unknown_sheet_reason
+    from .formulas import UnknownSheet, resolve_sheets, sheet_code, unknown_sheet_reason
 
-    names = sheet_names(sections)
+    names = sheet_names(sections, titles)
     for index, section in enumerate(sections, 1):
         # Formulas live in the first table of a section (see table_areas).
         for table in section["tables"][:1]:
@@ -211,26 +274,13 @@ def bind_sheet_names(sections: list[dict[str, Any]]) -> None:
                         try:
                             cell = resolve_sheets(cell, names)
                         except UnknownSheet as error:
-                            # The headings that name a sheet, once each.
-                            headings = list(
-                                dict.fromkeys(
-                                    name
-                                    for tab, other in enumerate(sections, 1)
-                                    if (
-                                        name := shown(
-                                            other.get("heading") or ""
-                                        ).strip()
-                                    )
-                                    and names.get(name.casefold()) == str(tab) != name
-                                )
-                            )
                             raise ValueError(
                                 unknown_sheet_reason(
                                     error.name,
                                     f"{get_column_letter(column)}{row_index}",
-                                    str(index),
-                                    [str(i) for i in range(1, len(sections) + 1)],
-                                    headings,
+                                    sheet_code(titles[index - 1], index),
+                                    titles,
+                                    numbered=True,
                                 )
                             ) from None
                     cells.append(cell)
@@ -240,7 +290,7 @@ def bind_sheet_names(sections: list[dict[str, Any]]) -> None:
 
 def bind_summaries(content: Content) -> Content:
     value = content.model_dump()
-    bind_sheet_names(value["sections"])
+    bind_sheet_names(value["sections"], sheet_titles(content.sections))
     for section in value["sections"]:
         # Formulas live in the first table of a section, which starts at A1:
         # its data rows start at row 2 (see table_areas).

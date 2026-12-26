@@ -47,17 +47,17 @@ class SpreadsheetRowsTests(unittest.TestCase):
                 formulas = load_workbook(path, data_only=False)
                 try:
                     self.assertEqual(
-                        [book["1"][f"C{row}"].value for row in (6, 7, 8)],
+                        [book.worksheets[0][f"C{row}"].value for row in (6, 7, 8)],
                         [500, 1000, 1500],
                     )
                     self.assertEqual(
-                        formulas["1"]["C6"].value,
+                        formulas.worksheets[0]["C6"].value,
                         '=SUMIF(A2:A5,"Formation",C2:C5)',
                     )
-                    self.assertEqual(formulas["1"]["A1"].value, "Category")
+                    self.assertEqual(formulas.worksheets[0]["A1"].value, "Category")
                     self.assertEqual(
                         [
-                            formulas["1"].cell(row, 1).value
+                            formulas.worksheets[0].cell(row, 1).value
                             for row in range(9, 12 + len(paragraphs))
                         ],
                         [None, "Costs", "Expenses", *paragraphs],
@@ -74,9 +74,9 @@ class SpreadsheetRowsTests(unittest.TestCase):
             path = Path(directory) / "totals.xlsx"
             render(expenses(), path, image_root=path.parent)
             raw = path.read_bytes()
-            source = read_structured(raw, ".xlsx", {"sheet": "1", "range": "A2:C5"})[
-                "segments"
-            ]
+            source = read_structured(
+                raw, ".xlsx", {"sheet": "Expenses", "range": "A2:C5"}
+            )["segments"]
             validate_sources(raw, [source])
             changed = json.loads(json.dumps(source))
             next(s for s in changed if s["locator"]["cell"] == "C5")["text"] = "900"
@@ -125,7 +125,7 @@ class SpreadsheetRowsTests(unittest.TestCase):
                 render(Content.model_validate(value), path, image_root=path.parent)
                 raw = path.read_bytes()
                 source = read_structured(
-                    raw, ".xlsx", {"sheet": "1", "range": "A2:C5"}
+                    raw, ".xlsx", {"sheet": "Expenses", "range": "A2:C5"}
                 )["segments"]
                 if accepted:
                     validate_sources(raw, [source])
@@ -331,9 +331,9 @@ class PublicationSourceGuardTests(unittest.IsolatedAsyncioTestCase):
             path = Path(directory) / "totals.xlsx"
             render(expenses(), path, image_root=path.parent)
             raw = path.read_bytes()
-        segments = read_structured(raw, ".xlsx", {"sheet": "1", "range": "A4:C7"})[
-            "segments"
-        ]
+        segments = read_structured(
+            raw, ".xlsx", {"sheet": "Expenses", "range": "A4:C7"}
+        )["segments"]
         next(s for s in segments if s["locator"]["cell"] == "C7")["text"] = "900"
         execution = Mock()
         execution.check = AsyncMock()

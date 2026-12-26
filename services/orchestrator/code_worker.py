@@ -838,11 +838,13 @@ def use_formulas(book: Any) -> tuple[dict[str, str], bool]:
 def use_sheet(book: Any, name: str | None) -> Any:
     if name is None or name == "":
         return book.active
-    if name not in book.sheetnames:
+    # Excel compares sheet names without case: 'q1'!B2 reads sheet Q1.
+    folded = {title.casefold(): title for title in book.sheetnames}
+    if name.casefold() not in folded:
         raise UseError(
             "unknown_sheet: " + name + "; sheets: " + ", ".join(book.sheetnames)[:500]
         )
-    return book[name]
+    return book[folded[name.casefold()]]
 
 
 def use_split(book: Any, reference: str) -> tuple[Any, str]:

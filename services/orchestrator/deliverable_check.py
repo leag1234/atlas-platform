@@ -1103,14 +1103,17 @@ def drawn_text(content: Any, values: dict[tuple[str, str], str] | None = None) -
 
     values, for a workbook, gives what each formula cell shows per (sheet
     title, cell): the first table of a section is at cell A1 of the sheet
-    named by its number (renderer.build_workbook).
+    named after it (spreadsheet.sheet_titles, renderer.build_workbook).
     """
     from openpyxl.utils import get_column_letter
+
+    from packages.doc_render.spreadsheet import sheet_titles
 
     from packages.doc_render.cells import shown
     from packages.doc_render.schema import number_text
 
     lines = [shown(content.title)]
+    titles = sheet_titles(content.sections) if values else []
     for index, section in enumerate(content.sections):
         # A first heading that repeats the title is not drawn again
         # (renderer.py): the check read the title twice and called it a gap.
@@ -1140,7 +1143,7 @@ def drawn_text(content: Any, values: dict[tuple[str, str], str] | None = None) -
                     " | ".join(
                         (
                             values.get(
-                                (str(index + 1), f"{get_column_letter(column)}{number}")
+                                (titles[index], f"{get_column_letter(column)}{number}")
                             )
                             if values and position == 0
                             else None
