@@ -244,23 +244,17 @@ class Publication(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/workspace/report.xlsx", message)
         self.assertIn(".xlsx", message)
 
-    async def test_switched_off_the_arguments_are_read_as_before(self) -> None:
+    async def test_gate_off_the_argument_contract_still_holds(self) -> None:
+        # The workspace path spellings and the fields the path form ignores do
+        # not depend on the use gate: a "/workspace/<file>" path is published.
         self.workspace.files["plan.xlsx"] = scripted_workbook()
         with patch.dict(
             os.environ, {"ATLAS_USE_GATE": "0", "ATLAS_SPREADSHEET_RECALC": "0"}
         ):
-            with self.assertRaises(ValueError) as refused:
-                await self.publish(path="/workspace/plan.xlsx")
-            self.assertEqual(
-                str(refused.exception), "Invalid deliverable path or format"
-            )
-            with self.assertRaises(ValueError) as refused:
-                await self.publish(path="plan.xlsx", title="Plan")
-            self.assertIn("title: unknown field", str(refused.exception))
             with self.assertRaises(base.Published):
-                await self.publish(path="plan.xlsx")
+                await self.publish(path="/workspace/plan.xlsx", title="Plan")
         self.assertEqual(self.workspace.recalculations, 0)
-        # Published as built: no value was computed into it.
+        # Published as built when the recalculation is switched off.
         self.assertEqual(
             [spreadsheet_values.formula_state(raw) for raw in self.checked], [(2, 2)]
         )
