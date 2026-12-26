@@ -169,8 +169,22 @@ another single line of the sheet it reads), `parallel_reference_misaligned`
 another sheet, or the references of one sum, where most cells read share a
 label and one does not; never grouped by the address read, since sheets of
 different lengths keep their totals at different rows), `parallel_range_misses_row`
-(a range of such a group stops above a typed number on one sheet only) and,
-in a workbook without any typed number, `formula_reads_only_empty_cells`.
+(a range of such a group stops above a typed number on one sheet only),
+`formula_reads_only_empty_cells` (every input, followed through formulas, is
+empty, in a workbook without any typed number, or while other sheets hold
+typed numbers in the shape of the range read: a summary totalling its own
+empty column while the months hold the data; a calculation on its own row,
+a formula whose column or row neighbours of the same shape read data, and an
+empty copy of a filled sheet are lines or sheets to fill in) and
+`value_copied_from_formula` (typed numbers, two or more in one row or column,
+each equal to a result of another sheet: a formula cell the copying sheet
+never reads, the sum of a block of typed numbers no formula totals, or the
+sum of one cell over parallel sheets; the refusal names the reference or SUM
+to write). A copy needs a value of 10 or more, decimals equal within 0.005,
+and never a value typed on another sheet in the same role (a line or column
+of the same name, such as a salary typed every month).
+`ATLAS_FILE_DEPENDENCIES=off` leaves out the copies and the empty-input rule
+of a workbook that holds data.
 Publication (`project_document_tools.substance_check`) refuses each kind once
 per turn, when the turn has time for the repair, with each formula as the
 view shows it; then the file is published and the findings are logged

@@ -36,10 +36,23 @@ above it in its column (a range across a row is labelled by its columns).
   sum), where most of the cells read share a label and one does not (a row
   was added or removed there); parallel_range_misses_row, a range of such a
   group that stops above a typed number on one sheet and not on most others;
-  formula_reads_only_empty_cells, in a workbook that holds no typed number
-  at all, a formula whose every input, followed through the formulas it
-  reads, is empty (a calculation on its own row reads a row left to fill in,
-  which a table to complete holds by design: not one).
+  formula_reads_only_empty_cells, a formula whose every input, followed
+  through the formulas it reads, is empty, in a workbook that holds no typed
+  number at all, or while other sheets hold typed numbers in the shape of
+  the range it reads (a summary totalling its own empty column while the
+  monthly sheets hold the data); a calculation on its own row reads a row
+  left to fill in, another formula of its column or row of the same shape
+  reading data makes it a line to come, and an empty copy of a filled sheet
+  is a sheet to fill in: none is one;
+  value_copied_from_formula, typed numbers of one sheet, at least two in one
+  row or column of a table, each equal to a result on another sheet: a
+  formula cell no formula of the copying sheet reads (and that does not read
+  the typed cell), the sum of a block of typed numbers of one column that no
+  formula totals, or the sum of one cell over parallel sheets (same layout)
+  that no formula adds up; never when the same value is typed on another
+  sheet in the same role (a line or column of the same name: an input, such
+  as a salary typed every month). Correct when the file opens, wrong after
+  any edit (independent tester, 2026-12-26).
 """
 
 from __future__ import annotations
@@ -47,6 +60,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 from io import BytesIO
+import os
 from typing import Any
 
 from openpyxl import load_workbook
@@ -60,6 +74,7 @@ MISALIGNED = "parallel_reference_misaligned"
 SHORT = "parallel_range_misses_row"
 EMPTY = "formula_reads_only_empty_cells"
 LABEL = "reference_reads_other_line"
+COPIED = "value_copied_from_formula"
 # Larger workbooks are not read here: what they compute stays unmeasured.
 MAX_CELLS = 200_000
 # How far a formula's inputs are followed through other formulas, and how many
@@ -74,6 +89,17 @@ FORMULA_CHARACTERS = 80
 # The view: formula lines per sheet, and its characters in all.
 SHEET_LINES = 40
 VIEW_CHARACTERS = 3500
+# Copies: a typed value under this magnitude (a count, a rate, an index)
+# equals some result elsewhere too often by chance and is never one; decimals
+# are equal within half a cent, integers exactly; a copy is reported only
+# with another in its row or column (a summary copies many values, one equal
+# value is a coincidence); a block summed by hand holds at most MAX_BLOCK
+# cells; the view lists at most VIEW_COPIES.
+MIN_COPIED = 10
+COPY_TOLERANCE = 0.005
+MIN_COPIES = 2
+MAX_BLOCK = 400
+VIEW_COPIES = 6
 
 Key = tuple[int, int]
 Area = tuple[str, int, int, int, int]
@@ -102,7 +128,13 @@ class Finding:
         where = f"{self.code}:{self.cell}:sheet_{self.sheet}"
         target = self.target.replace(":", "_")
         if self.code == EMPTY:
-            return f"{where}:reads:{self.target}"
+            data = f":data_on_sheets:{self.sheets}" if self.sheets else ""
+            return f"{where}:reads:{self.target}{data}"
+        if self.code == COPIED:
+            return (
+                f"{where}:copies:{target}:sheet_{self.target_sheet}"
+                f":{self.expected or 'result'}"
+            )
         if self.code == STOPS:
             return f"{where}:range:{target}:leaves_out:{self.found.replace(':', '_')}"
         if self.code == LABEL:
@@ -125,6 +157,8 @@ class _Book:
     texts: dict[str, dict[Key, str]] = field(default_factory=dict)
     formulas: dict[str, dict[Key, str]] = field(default_factory=dict)
     parsed: dict[str, dict[Key, Parsed]] = field(default_factory=dict)
+    # The value cached in the file for each formula cell.
+    values: dict[str, dict[Key, Any]] = field(default_factory=dict)
 
 
 def _coordinate(row: int, column: int) -> str:
@@ -224,6 +258,7 @@ def _read(raw: bytes) -> _Book | None:
                 texts: dict[Key, str] = {}
                 formulas: dict[Key, str] = {}
                 parsed: dict[Key, Parsed] = {}
+                values: dict[Key, Any] = {}
                 for row in sheet.iter_rows():
                     for cell in row:
                         if cell.value is None:
@@ -236,6 +271,7 @@ def _read(raw: bytes) -> _Book | None:
                             if found is not None:
                                 parsed[key] = found
                             texts[key] = _value_text(cached[cell.coordinate])
+                            values[key] = cached[cell.coordinate].value
                         else:
                             texts[key] = _value_text(cell)
                 book.order.append(sheet.title)
@@ -243,6 +279,7 @@ def _read(raw: bytes) -> _Book | None:
                 book.texts[sheet.title] = texts
                 book.formulas[sheet.title] = formulas
                 book.parsed[sheet.title] = parsed
+                book.values[sheet.title] = values
             return book
         finally:
             values_book.close()
@@ -401,9 +438,22 @@ def _view(book: _Book, limit: int) -> str:
 
 
 def formula_view(raw: bytes, limit: int = VIEW_CHARACTERS) -> str:
-    """Each formula cell with its value and the labelled cells it reads."""
+    """Each formula cell with its value and the labelled cells it reads,
+    after the typed values that copy a result of another sheet."""
     book = _read(raw)
-    return _view(book, limit) if book is not None else ""
+    if book is None:
+        return ""
+    copies = _copies(book) if dependencies_enabled() else []
+    head = ""
+    if copies:
+        head = "Typed values equal to a result of another sheet (not linked):"
+        for finding in copies[:VIEW_COPIES]:
+            head += "\n" + finding.view
+        if len(copies) > VIEW_COPIES:
+            head += f"\n{len(copies) - VIEW_COPIES} more typed copies"
+        head = head[: limit // 2]
+    body = _view(book, limit - len(head) - 1 if head else limit)
+    return "\n".join(part for part in (head, body) if part)
 
 
 def formula_values(raw: bytes) -> dict[tuple[str, str], str]:
@@ -847,19 +897,96 @@ def _empty(
     return True
 
 
+def _filled_line(book: _Book, other: str, area: Area) -> bool:
+    """Whether the sheet holds typed numbers in the shape of the area: two in
+    one column within its rows (in one row within its columns, for a range
+    along a row), or one at its cell."""
+    _, left, top, right, bottom = area
+    if (left, top) == (right, bottom):
+        return _constant_number(book, other, (top, left))
+    across = top == bottom
+    counts: Counter[int] = Counter()
+    for row, column in book.grids[other]:
+        if not _constant_number(book, other, (row, column)):
+            continue
+        if across and left <= column <= right:
+            counts[row] += 1
+        elif not across and top <= row <= bottom:
+            counts[column] += 1
+    return any(count >= 2 for count in counts.values())
+
+
+def _same_layout(book: _Book, sheet: str, other: str) -> bool:
+    """Whether most texts of the sheet are at the same cells of the other one
+    (an empty copy of a sheet: a month to come)."""
+    texts = {
+        key: _normal(str(value))
+        for key, value in book.grids[sheet].items()
+        if _text(value) and key not in book.formulas[sheet]
+    }
+    if not texts:
+        return False
+    grid = book.grids[other]
+    same = sum(
+        1
+        for key, value in texts.items()
+        if _text(grid.get(key)) and _normal(str(grid[key])) == value
+    )
+    return same * 2 > len(texts)
+
+
+def _data_elsewhere(
+    book: _Book,
+    sheet: str,
+    key: Key,
+    areas: list[Area],
+    peers: list[Key],
+    emptiness: dict[tuple[str, Key], bool | None],
+) -> list[str]:
+    """The sheets holding typed numbers where an empty-input formula reads
+    nothing, or none when its emptiness is by design."""
+    for peer in peers:
+        if peer == key:
+            continue
+        if (sheet, peer) not in emptiness:
+            emptiness[(sheet, peer)] = _empty(book, sheet, peer, 0, set())
+        if emptiness[(sheet, peer)] is False:
+            # A line to come: another formula of its column (or row), of the
+            # same shape, reads data.
+            return []
+    read = {area[0] for area in areas}
+    found: list[str] = []
+    for other in book.order:
+        if other == sheet or other in read:
+            continue
+        if not any(_filled_line(book, other, area) for area in areas):
+            continue
+        if any(_same_layout(book, target, other) for target in read):
+            # The empty range is on a copy of a filled sheet: one to fill in.
+            return []
+        found.append(other)
+    return found
+
+
 def _empty_inputs(book: _Book) -> list[Finding]:
-    if any(
+    typed = any(
         _constant_number(book, sheet, key)
         for sheet in book.order
         for key in book.grids[sheet]
-    ):
-        # A workbook with data to compute with: a month or a line still empty
-        # is one to fill in (a tracker), and an empty calculated column is
-        # calculation_check's (project_document_tools.py).
+    )
+    if typed and not dependencies_enabled():
         return []
+    from .formulas import quote_sheet
+
+    emptiness: dict[tuple[str, Key], bool | None] = {}
     findings: list[Finding] = []
     for sheet in book.order:
-        for key, (areas, _, _, _) in book.parsed[sheet].items():
+        # Formulas of one shape per row and per column of the sheet.
+        lines: dict[tuple[str, str, int], list[Key]] = {}
+        for key, parsed in book.parsed[sheet].items():
+            lines.setdefault((parsed[3], "row", key[0]), []).append(key)
+            lines.setdefault((parsed[3], "column", key[1]), []).append(key)
+        for key, (areas, _, _, abstract) in book.parsed[sheet].items():
             if not areas or any(area is None for area in areas):
                 continue
             if all(
@@ -868,12 +995,25 @@ def _empty_inputs(book: _Book) -> list[Finding]:
             ):
                 # A calculation on its own row: a row left to fill in.
                 continue
-            if _empty(book, sheet, key, 0, set()) is not True:
+            if (sheet, key) not in emptiness:
+                emptiness[(sheet, key)] = _empty(book, sheet, key, 0, set())
+            if emptiness[(sheet, key)] is not True:
                 continue
+            known = [a for a in areas if a is not None]
+            data: list[str] = []
+            if typed:
+                # A workbook with data: an empty month or line is one to fill
+                # in (a tracker), unless the data sits elsewhere in the shape
+                # this formula reads (a summary over nothing).
+                peers = (
+                    lines[(abstract, "row", key[0])]
+                    + lines[(abstract, "column", key[1])]
+                )
+                data = _data_elsewhere(book, sheet, key, known, peers, emptiness)
+                if not data:
+                    continue
             read = ",".join(
-                f"{_reference(a[0], a).replace(':', '_')}:sheet_{a[0]}"
-                for a in areas
-                if a is not None
+                f"{_reference(a[0], a).replace(':', '_')}:sheet_{a[0]}" for a in known
             )
             findings.append(
                 Finding(
@@ -881,7 +1021,361 @@ def _empty_inputs(book: _Book) -> list[Finding]:
                     sheet,
                     _coordinate(*key),
                     target=read,
+                    found=_short(", ".join(quote_sheet(s) for s in data), 120),
+                    sheets=len(data),
                     view=_line(book, sheet, key),
+                )
+            )
+    return findings
+
+
+# Copied values -----------------------------------------------------------------
+
+
+def dependencies_enabled() -> bool:
+    """ATLAS_FILE_DEPENDENCIES=off leaves out value_copied_from_formula and
+    the empty-input rule of a workbook that holds data (ATLAS_FILE_SUBSTANCE
+    turns every check off)."""
+    return os.environ.get("ATLAS_FILE_DEPENDENCIES", "on").strip().lower() != "off"
+
+
+def _cents(value: float) -> int:
+    return round(float(value) * 100)
+
+
+def _equal(first: float, second: float) -> bool:
+    if float(first).is_integer() and float(second).is_integer():
+        return first == second
+    return abs(first - second) <= COPY_TOLERANCE
+
+
+def _reads_by_sheet(book: _Book) -> dict[str, set[tuple[str, int, int]]] | None:
+    """Per sheet, every cell its formulas read, or None past the bound."""
+    reads: dict[str, set[tuple[str, int, int]]] = {}
+    total = 0
+    for sheet in book.order:
+        found = reads.setdefault(sheet, set())
+        for parsed in book.parsed[sheet].values():
+            for area in parsed[0]:
+                if area is None:
+                    continue
+                target, left, top, right, bottom = area
+                if (right - left + 1) * (bottom - top + 1) > MAX_INPUTS:
+                    return None
+                before = len(found)
+                found.update(
+                    (target, r, c)
+                    for r in range(top, bottom + 1)
+                    for c in range(left, right + 1)
+                )
+                total += len(found) - before
+                if total > MAX_READ:
+                    return None
+    return reads
+
+
+def _inputs(
+    book: _Book,
+    sheet: str,
+    key: Key,
+    found: set[tuple[str, int, int]],
+    depth: int = 0,
+) -> bool:
+    """Adds every cell the formula reads, followed through the formulas it
+    reads, to found; False when not measured."""
+    parsed = book.parsed[sheet].get(key)
+    if parsed is None:
+        return False
+    for area in parsed[0]:
+        if area is None:
+            return False
+        target, left, top, right, bottom = area
+        if (right - left + 1) * (bottom - top + 1) > MAX_INPUTS:
+            return False
+        for row in range(top, bottom + 1):
+            for column in range(left, right + 1):
+                cell = (target, row, column)
+                if cell in found:
+                    continue
+                found.add(cell)
+                if len(found) > MAX_INPUTS:
+                    return False
+                if (row, column) in book.formulas.get(target, {}):
+                    if depth >= MAX_DEPTH:
+                        return False
+                    if not _inputs(book, target, (row, column), found, depth + 1):
+                        return False
+    return True
+
+
+Inputs = set[tuple[str, int, int]]
+
+
+def _computed_from(
+    book: _Book, sheet: str, key: Key, cache: dict[tuple[str, Key], Inputs | None]
+) -> Inputs | None:
+    """The cells a formula result is computed from, followed through the
+    formulas it reads, or None when not measured. A formula that only copies
+    a typed cell (=B9) is a result too: a typed value equal to it is also
+    equal to that typed input, and the role rule of _copies decides."""
+    if (sheet, key) not in cache:
+        found: Inputs = set()
+        cache[(sheet, key)] = found if _inputs(book, sheet, key, found) else None
+    return cache[(sheet, key)]
+
+
+# A typed value copies a formula result, the sum of a block of typed numbers,
+# or the sum of the same cell over several sheets.
+RESULT = "result"
+BLOCK = "sum"
+SHEETS = "sheets"
+# Sums of one cell over sheets are measured up to this many sheets.
+MAX_SUMMED_SHEETS = 60
+Source = tuple[float, Area, str, tuple[str, ...]]
+
+
+def _sources(book: _Book) -> dict[int, list[Source]]:
+    """The results a typed value may copy, by cents: every formula cell with
+    a number; every block of two or more typed numbers of one column (a block
+    ends at an empty or non-number cell) that no formula's range covers
+    whole, with its sum; and the sum of one cell over parallel sheets (a
+    yearly total of monthly lines), unless one formula reads that cell on
+    each of them."""
+    covering: dict[str, list[Area]] = {}
+    together: dict[Key, list[frozenset[str]]] = {}
+    for sheet in book.order:
+        for parsed in book.parsed[sheet].values():
+            singles: dict[Key, set[str]] = {}
+            for area in parsed[0]:
+                if area is None:
+                    continue
+                covering.setdefault(area[0], []).append(area)
+                if area[1:3] == area[3:5]:
+                    singles.setdefault((area[2], area[1]), set()).add(area[0])
+            for cell, read in singles.items():
+                if len(read) >= MIN_SHEETS:
+                    together.setdefault(cell, []).append(frozenset(read))
+    index: dict[int, list[Source]] = {}
+
+    def add(value: float, area: Area, kind: str, sheets: tuple[str, ...] = ()) -> None:
+        if abs(value) >= MIN_COPIED:
+            index.setdefault(_cents(value), []).append(
+                (float(value), area, kind, sheets)
+            )
+
+    numbers: dict[Key, dict[str, float]] = {}
+    for sheet in book.order:
+        cached = book.values[sheet]
+        for key, written in book.grids[sheet].items():
+            formula = key in book.formulas[sheet]
+            value = cached[key] if formula and key in cached else written
+            if not _number(value):
+                continue
+            if formula:
+                add(float(value), (sheet, key[1], key[0], key[1], key[0]), RESULT)
+            numbers.setdefault(key, {})[sheet] = float(value)
+        columns: dict[int, list[int]] = {}
+        for key in book.grids[sheet]:
+            if _constant_number(book, sheet, key):
+                columns.setdefault(key[1], []).append(key[0])
+        for column, rows in columns.items():
+            rows.sort()
+            first = 0
+            for end in range(1, len(rows) + 1):
+                if end < len(rows) and rows[end] == rows[end - 1] + 1:
+                    continue
+                top, bottom = rows[first], rows[end - 1]
+                first = end
+                if not 2 <= bottom - top + 1 <= MAX_BLOCK:
+                    continue
+                if any(
+                    a[1] <= column <= a[3] and a[2] <= top and bottom <= a[4]
+                    for a in covering.get(sheet, [])
+                ):
+                    continue
+                total = sum(
+                    book.grids[sheet][(r, column)] for r in range(top, bottom + 1)
+                )
+                add(total, (sheet, column, top, column, bottom), BLOCK)
+    if len(book.order) > MAX_SUMMED_SHEETS:
+        return index
+    for family in _families(book):
+        for key, values in numbers.items():
+            group = tuple(sheet for sheet in family if sheet in values)
+            if len(group) < MIN_SHEETS:
+                continue
+            if any(set(group) <= read for read in together.get(key, [])):
+                continue
+            area = (group[0], key[1], key[0], key[1], key[0])
+            add(sum(values[sheet] for sheet in group), area, SHEETS, group)
+    return index
+
+
+def _families(book: _Book) -> list[tuple[str, ...]]:
+    """Parallel sheets (twelve months): sheets of MIN_SHEETS or more with the
+    same layout, most of their texts at the same cells."""
+    families: list[list[str]] = []
+    for sheet in book.order:
+        for family in families:
+            if _same_layout(book, sheet, family[0]) and _same_layout(
+                book, family[0], sheet
+            ):
+                family.append(sheet)
+                break
+        else:
+            families.append([sheet])
+    return [tuple(family) for family in families if len(family) >= MIN_SHEETS]
+
+
+def _near(index: dict[int, list[Any]], value: float) -> list[Any]:
+    cents = _cents(value)
+    return [
+        entry
+        for step in (cents - 1, cents, cents + 1)
+        for entry in index.get(step, [])
+        if _equal(value, entry[0])
+    ]
+
+
+def _roles(grid: dict[Key, Any], key: Key) -> set[str]:
+    """The names of a cell's role: its line's name and its column's header."""
+    row, column = key
+    above = next(
+        (
+            str(grid[(r, column)])
+            for r in range(row - 1, 0, -1)
+            if _text(grid.get((r, column)))
+        ),
+        "",
+    )
+    return {
+        name
+        for name in (_normal(_left_label(grid, row, column)), _normal(above))
+        if name
+    }
+
+
+def _copies(book: _Book) -> list[Finding]:
+    """Typed numbers that equal a result of another sheet, two or more in
+    one row or column of a sheet. A copy needs a result as its source, never
+    another typed input: the same value typed on another sheet in the same
+    role (a line or column of the same name) is an input, such as a salary
+    typed every month."""
+    reads = _reads_by_sheet(book)
+    if reads is None:
+        return []
+    index = _sources(book)
+    if not index:
+        return []
+    typed: dict[int, list[tuple[float, str, Key]]] = {}
+    for sheet in book.order:
+        for key, value in book.grids[sheet].items():
+            if _constant_number(book, sheet, key) and abs(value) >= MIN_COPIED:
+                typed.setdefault(_cents(value), []).append((float(value), sheet, key))
+    cache: dict[tuple[str, Key], Inputs | None] = {}
+
+    def result_of(sheet: str, key: Key, origin: str, cell: Key) -> bool:
+        """Whether a formula cell is a result not computed from the typed cell."""
+        found = _computed_from(book, origin, cell, cache)
+        return found is not None and (sheet, *key) not in found
+
+    def source_fits(sheet: str, key: Key, source: Source) -> bool:
+        _, area, kind, sheets = source
+        cell = (area[2], area[1])
+        if kind == SHEETS:
+            # Summed over parallel sheets, none of them computed from the
+            # typed value (a share of it).
+            return sheet not in sheets and all(
+                cell not in book.formulas[other] or result_of(sheet, key, other, cell)
+                for other in sheets
+            )
+        if area[0] == sheet:
+            return False
+        if kind == BLOCK:
+            return True
+        # A result the copying sheet never refers to.
+        return (area[0], *cell) not in reads[sheet] and result_of(
+            sheet, key, area[0], cell
+        )
+
+    from .formulas import quote_sheet
+
+    findings: list[Finding] = []
+    for sheet in book.order:
+        grid = book.grids[sheet]
+        matched: dict[Key, list[Source]] = {}
+        for key, value in grid.items():
+            if not _constant_number(book, sheet, key) or abs(value) < MIN_COPIED:
+                continue
+            if not _label(grid, *key):
+                continue
+            near = _near(index, value)
+            if not near:
+                continue
+            roles = _roles(grid, key)
+            if any(
+                other != sheet and roles & _roles(book.grids[other], place)
+                for _, other, place in _near(typed, value)
+            ):
+                continue
+            kept = [source for source in near if source_fits(sheet, key, source)]
+            if kept:
+                matched[key] = kept
+        rows = Counter(key[0] for key in matched)
+        columns = Counter(key[1] for key in matched)
+        used: set[tuple[Area, tuple[str, ...]]] = set()
+        kinds = (RESULT, BLOCK, SHEETS)
+        for key in sorted(matched):
+            if rows[key[0]] < MIN_COPIES and columns[key[1]] < MIN_COPIES:
+                continue
+            options = sorted(
+                matched[key],
+                key=lambda option: (
+                    kinds.index(option[2]),
+                    (option[1], option[3]) in used,
+                    book.order.index(option[1][0]),
+                    option[1][2],
+                    option[1][1],
+                ),
+            )
+            _, area, kind, sheets = options[0]
+            used.add((area, sheets))
+            address = _reference(area[0], area)
+            if kind == SHEETS:
+                cells = [f"{quote_sheet(other)}!{address}" for other in sheets]
+                suggestion = "=SUM(" + ",".join(cells) + ")"
+                parts = [
+                    f"{quote_sheet(other)} "
+                    + (book.texts[other].get((area[2], area[1])) or "(empty)")
+                    for other in sheets
+                ]
+                if len(parts) > 4:
+                    parts = parts[:2] + [f"… {len(parts) - 3} more"] + parts[-1:]
+                source = f"the sum of {address} on {len(sheets)} sheets: " + ", ".join(
+                    parts
+                )
+            elif kind == BLOCK:
+                suggestion = f"=SUM({_reference(sheet, area)})"
+                source = "the typed numbers " + _reads(book, sheet, area)
+            else:
+                suggestion = f"={_reference(sheet, area)}"
+                source = _line(book, area[0], (area[2], area[1]))
+            label = _label(grid, *key)
+            value = book.texts[sheet].get(key, "")
+            findings.append(
+                Finding(
+                    COPIED,
+                    sheet,
+                    _coordinate(*key),
+                    area[0],
+                    address,
+                    value,
+                    kind,
+                    suggestion,
+                    len(sheets) if kind == SHEETS else len(options),
+                    f"{quote_sheet(sheet)}!{_coordinate(*key)}"
+                    + (f" [{_short(label)}]" if label else "")
+                    + f" = {value} (typed) equals {source}",
                 )
             )
     return findings
@@ -908,4 +1402,5 @@ def findings(raw: bytes) -> list[Finding]:
             ),
             finding,
         )
-    return list(found.values()) + _empty_inputs(book)
+    copies = _copies(book) if dependencies_enabled() else []
+    return list(found.values()) + copies + _empty_inputs(book)

@@ -340,7 +340,13 @@ SUBSTANCE_HELP = {
         "same range of the other sheets does not leave out{there}"
     ),
     "formula_reads_only_empty_cells": (
-        "every cell it reads is empty, so its result means nothing"
+        "every cell it reads is empty, so its result means nothing{there}"
+    ),
+    "value_copied_from_formula": (
+        "{found} is typed here and equals {source}: "
+        "it is right only until a number there changes. Write {suggestion} "
+        "instead; a summary refers to the cells it summarises and never "
+        "copies their values"
     ),
 }
 SUBSTANCE_REPAIR = (
@@ -376,7 +382,19 @@ def substance_refusal(found: list[Any]) -> str:
             if item.code == "parallel_reference_misaligned" and item.suggestion
             else f"; that range is {item.suggestion} there"
             if item.code == "parallel_range_misses_row" and item.suggestion
+            else f"; the numbers are on sheets {item.found}: read them there, "
+            "with references to their cells or their totals"
+            if item.code == "formula_reads_only_empty_cells" and item.found
             else ""
+        )
+        source = (
+            f"the sum of the typed numbers {item.target} of sheet {item.target_sheet}"
+            if item.expected == "sum"
+            else f"the sum of {item.target} on {item.sheets} sheets, from sheet "
+            f"{item.target_sheet}"
+            if item.expected == "sheets"
+            else f"the result of the formula at {item.target} of sheet "
+            f"{item.target_sheet}"
         )
         meaning = SUBSTANCE_HELP[item.code].format(
             found=item.found,
@@ -387,6 +405,7 @@ def substance_refusal(found: list[Any]) -> str:
             expected=item.expected,
             row="".join(character for character in item.target if character.isdigit()),
             there=there,
+            source=source,
         )
         parts.append(f"{item.reason}: {meaning}. Now: {item.view}")
     more = len(found) - SUBSTANCE_LISTED
