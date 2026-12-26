@@ -438,6 +438,9 @@ async def run(
     empty_retried = False
     # The answer sent back by the review: kept if the extra round cannot finish.
     reviewed_answer: str | None = None
+    # The answer the number check sent back, its gap count and the publications
+    # made so far: kept if the revision is worse and no file changed since.
+    number_review: tuple[str, int, int] | None = None
     retrieved: set[str] = set()
     tool_urls: set[str] = set()
     answer_parts: list[str] = []
@@ -978,6 +981,13 @@ async def run(
                             from services.orchestrator import number_provenance
 
                             reviewed_answer = complete_text
+                            tracker = number_provenance.current.get()
+                            number_review = (
+                                complete_text,
+                                getattr(tracker, "first_gaps", 0) or 0,
+                                counts["publish_document"]
+                                + counts["build_office_file"],
+                            )
                             messages.append(
                                 {"role": "assistant", "content": complete_text}
                             )
@@ -991,6 +1001,40 @@ async def run(
                             )
                             answer_parts.clear()
                             continue
+                    if limits.code_mode and number_review is not None:
+                        # A revision with more proven number gaps than the answer
+                        # it replaces, while no file was published since, is worse:
+                        # the first answer is kept (staging 383: 1 gap became 7).
+                        from services.orchestrator import (
+                            answer_numbers,
+                            number_provenance,
+                        )
+
+                        first_answer, first_gaps, published = number_review
+                        number_review = None
+                        tracker = number_provenance.current.get()
+                        if (
+                            tracker is not None
+                            and counts["publish_document"] + counts["build_office_file"]
+                            == published
+                        ):
+                            conversation = [
+                                str(m.get("content", "")) for m in history or []
+                            ]
+                            after = answer_numbers.checked(
+                                tracker, complete_text, [*conversation, query.question]
+                            )
+                            if len(after) > first_gaps:
+                                logging.getLogger(__name__).info(
+                                    json.dumps(
+                                        {
+                                            "event": "number_revision_discarded",
+                                            "gaps_before": first_gaps,
+                                            "gaps_after": len(after),
+                                        }
+                                    )
+                                )
+                                complete_text = first_answer
                     if limits.code_mode:
                         # Work preserves its prose when no external URL needs
                         # filtering; otherwise it removes only that URL.

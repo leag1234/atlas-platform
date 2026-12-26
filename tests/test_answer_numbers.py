@@ -255,8 +255,10 @@ def work_limits() -> Limits:
 
 
 class WorkSendBack(unittest.TestCase):
-    def play(self, flag: str, first: str) -> tuple[Any, Scripted, list[str]]:
-        model = Scripted([Turn(first), Turn("Corrected: 9 + 14 + 6 = 29.")])
+    def play(
+        self, flag: str, first: str, second: str = "Corrected: 9 + 14 + 6 = 29."
+    ) -> tuple[Any, Scripted, list[str]]:
+        model = Scripted([Turn(first), Turn(second)])
         with (
             patch.dict(os.environ, {"ATLAS_NUMBER_PROVENANCE": flag}),
             self.assertLogs(number_provenance.LOGGER, "INFO") as logs,
@@ -292,6 +294,15 @@ class WorkSendBack(unittest.TestCase):
             (fields["mode"], fields["revised"], fields["gaps"], fields["gaps_after"]),
             ("revise", True, 1, 0),
         )
+
+    def test_a_worse_revision_keeps_the_first_answer(self) -> None:
+        # One proven gap sent back; the revision brought two: the first stays.
+        first = "Crates: 9 + 14 + 6 = 31."
+        result, model, _ = self.play(
+            "revise", first, "Crates: 9 + 14 + 6 = 31, and 7 + 8 = 16."
+        )
+        self.assertEqual(len(model.seen), 2)
+        self.assertEqual(result.text, first)
 
     def test_log_mode_never_sends_back(self) -> None:
         result, model, lines = self.play("log", "Crates: 9 + 14 + 6 = 31.")
