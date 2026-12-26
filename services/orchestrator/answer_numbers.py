@@ -80,7 +80,9 @@ def workbook_values(raw: bytes, name: str) -> FileValues:
     builds cache every formula, packages/doc_render/formulas.py); a formula
     without a cached value is skipped, never guessed. Its labels are the row's
     first text cell to its left and the nearest text cell above it in its
-    column; each comes with every number of that row or column.
+    column; each comes with every number of that row or column. The numbers
+    written in text cells and formulas, and the sizes of each sheet, serve the
+    request's given values (Provenance.given_gaps).
     """
     from openpyxl import load_workbook
     from openpyxl.utils import get_column_letter
@@ -88,14 +90,21 @@ def workbook_values(raw: bytes, name: str) -> FileValues:
     formulas = load_workbook(io.BytesIO(raw), data_only=False)
     values = load_workbook(io.BytesIO(raw), data_only=True)
     found = FileValues(name)
+    found.counts.add(Decimal(len(formulas.worksheets)))
     try:
         cells = 0
         for written, computed in zip(formulas.worksheets, values.worksheets):
-            cells += (written.max_row or 0) * (written.max_column or 0)
+            rows, width = written.max_row or 0, written.max_column or 0
+            cells += rows * width
             if cells > MAX_CELLS:
                 raise ValueError("workbook_cells")
+            found.counts |= {Decimal(size) for size in (rows, rows - 1, width)}
             grid = [list(row) for row in computed.iter_rows()]
             texts = [list(row) for row in written.iter_rows(values_only=True)]
+            for line in texts:
+                for text in line:
+                    if isinstance(text, str):
+                        found.written |= number_provenance.numbers(text)
             numbers = [[_decimal(cell.value) for cell in row] for row in grid]
             columns: dict[int, list[Decimal]] = {}
             for numbered in numbers:
@@ -205,7 +214,9 @@ def values_of(raw: bytes, suffix: str, name: str) -> FileValues | None:
         if suffix == ".pptx":
             from pptx import Presentation
 
-            found.values.add(Decimal(len(Presentation(io.BytesIO(raw)).slides)))
+            slides = Decimal(len(Presentation(io.BytesIO(raw)).slides))
+            found.values.add(slides)
+            found.counts.add(slides)
         return found
     except Exception as error:  # noqa: BLE001 - an unreadable file adds no values
         LOGGER.warning("number_provenance_file_unread error=%s", type(error).__name__)
@@ -263,6 +274,16 @@ def checked(
     """The answer's gaps; a detector failure is no gap."""
     try:
         return tracker.gaps(answer, conversation)
+    except (ArithmeticError, ValueError, RecursionError, IndexError):
+        LOGGER.warning("number_provenance_failed")
+        return []
+
+
+def missing(tracker: Provenance) -> list[number_provenance.Gap]:
+    """The request's given values in none of the delivered files; a detector
+    failure is no gap."""
+    try:
+        return tracker.given_gaps(tracker.request or "")[1]
     except (ArithmeticError, ValueError, RecursionError, IndexError):
         LOGGER.warning("number_provenance_failed")
         return []
