@@ -246,7 +246,9 @@ class Publication(unittest.IsolatedAsyncioTestCase):
 
     async def test_switched_off_the_arguments_are_read_as_before(self) -> None:
         self.workspace.files["plan.xlsx"] = scripted_workbook()
-        with patch.dict(os.environ, {"ATLAS_USE_GATE": "0"}):
+        with patch.dict(
+            os.environ, {"ATLAS_USE_GATE": "0", "ATLAS_SPREADSHEET_RECALC": "0"}
+        ):
             with self.assertRaises(ValueError) as refused:
                 await self.publish(path="/workspace/plan.xlsx")
             self.assertEqual(
@@ -262,6 +264,14 @@ class Publication(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [spreadsheet_values.formula_state(raw) for raw in self.checked], [(2, 2)]
         )
+
+    async def test_gate_off_a_workbook_still_opens_with_its_values(self) -> None:
+        # The recalculation belongs to the delivered file, not to the use gate.
+        self.workspace.files["plan.xlsx"] = scripted_workbook()
+        with patch.dict(os.environ, {"ATLAS_USE_GATE": "0"}):
+            with self.assertRaises(base.Published):
+                await self.publish(path="plan.xlsx")
+        self.assertEqual(self.workspace.recalculations, 1)
 
     async def test_a_file_changed_after_its_use_is_to_be_used_again(self) -> None:
         self.workspace.files["plan.xlsx"] = computed_workbook()
