@@ -144,7 +144,8 @@ class WorkSelectionTests(unittest.IsolatedAsyncioTestCase):
                 "error": "tool_not_selected",
                 "tool": "web_fetch",
                 "group": "files",
-                "declared_tools": list(GROUPS["files"]),
+                # The files group publishes what it writes (reach).
+                "declared_tools": [*GROUPS["files"], "publish_document"],
                 "next_step": "web_fetch is not available in this turn. Use one of declared_tools.",
             },
         )
@@ -245,7 +246,7 @@ class WorkSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["group"], "code")
         self.assertNotEqual(before, after)
         self.assertIn("edit_file", str(after))
-        self.assertNotIn("publish_document", str(after))
+        self.assertNotIn("read_document", str(after))
         execution.check.assert_awaited_once()
         invalid = await tools.execute(
             Call("bad", "switch_tool_group", '{"group":"everything"}'), 10
@@ -253,7 +254,7 @@ class WorkSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(invalid["error"], "invalid_tool_group")
         self.assertEqual(model.available_tools([]), after)
 
-        unavailable = await tools.execute(Call("outside", "publish_document", "{}"), 10)
+        unavailable = await tools.execute(Call("outside", "read_document", "{}"), 10)
         self.assertEqual(unavailable["error"], "tool_not_selected")
         workspace.invoke.assert_not_called()
 

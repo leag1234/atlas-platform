@@ -131,6 +131,11 @@ def named_text_suffix(text: str) -> str | None:
 _DECLARATION = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)", re.I)
 
 
+def named_files(text: str) -> set[str]:
+    """The file names a request gives (poster-v2.png, notes.md), lowercased."""
+    return {match.group(0).lower() for match in _NAMED_FILE.finditer(text)}
+
+
 def svg_root(text: str) -> ElementTree.Element:
     """The root element of an SVG document, or a named TextDeliverableError."""
     if _DECLARATION.search(text):

@@ -286,7 +286,7 @@ class PublicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(document.content, SNAIL.encode())
 
     async def test_a_format_no_publication_writes_is_named(self) -> None:
-        for path in ("poster.png", "plan.dwg", "notes.odt"):
+        for path in ("scan.tiff", "plan.dwg", "notes.odt"):
             with self.subTest(path=path):
                 with self.assertRaises(ValueError) as refused:
                     await execute(
