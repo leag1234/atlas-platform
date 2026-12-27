@@ -259,6 +259,10 @@ def response(
         queue: asyncio.Queue[dict[str, object] | None] = asyncio.Queue(maxsize=8)
         pending = ""
         received_content = False
+        # The answer text the sink received, raw, and the answer text sent to
+        # the person: the final assembly checks the service blocks against them.
+        answer_received: list[str] = []
+        answer_sent: list[str] = []
         # Answer text of the model call under way that reached the person, and
         # the text written by that call (time_cut.py), for a turn cut by time.
         call_shown = False
@@ -471,6 +475,7 @@ def response(
             # persistence. Its source authority is unrelated to legacy project IDs.
             if payload.org_id:
                 if final:
+                    answer_sent.append(text)
                     await queue.put(
                         {
                             "delta": {"content": text},
@@ -591,12 +596,40 @@ def response(
             )
             if temporary.reponse:
                 call_shown = True
+            answer_sent.append(temporary.reponse)
             await queue.put(
                 {
                     "delta": {"content": temporary.reponse},
                     "atlas": {"turn": turn, "phase": "generating"},
                 }
             )
+
+        def missing_service_blocks(tail: str) -> str:
+            """The folds code wrote in the stored answer that never reached the
+            stream (a sources list appended after the answer streamed): the
+            final assembly sends them whole, from the complete item text."""
+            from services.orchestrator import protected_text
+
+            received = "".join(answer_received) + tail
+            missing = ""
+            for fold in protected_text.segments(item.reponse, item).details:
+                if fold.split("</summary>", 1)[0] not in received:
+                    missing += "\n\n" + fold
+            return missing
+
+        async def close_service_blocks() -> None:
+            """A fold opened in the stream is closed before the turn ends."""
+            from services.orchestrator.source_truth import fold_closing
+
+            closing = fold_closing("".join(answer_sent))
+            if closing:
+                answer_sent.append(closing)
+                await queue.put(
+                    {
+                        "delta": {"content": closing},
+                        "atlas": {"turn": turn, "phase": "generating"},
+                    }
+                )
 
         async def work_status(event: dict[str, object]) -> None:
             # One Work step (work_progress.py): the kind of step, never its content.
@@ -951,6 +984,7 @@ def response(
             if "content" in delta:
                 activity = "answering"
                 pending += str(delta["content"])
+                answer_received.append(str(delta["content"]))
                 suffix = re.search(r"(?<!\w)[`\[]?[a-f0-9]{1,64}$|[`\[]$", pending)
                 end = suffix.start() if suffix else len(pending)
                 if only_turn:
@@ -1007,6 +1041,8 @@ def response(
                 # at the end: the text written so far, rendered as an answer.
                 await content(text, final=True)
             pending = ""
+            # The closing sentence never lands inside a fold left open.
+            await close_service_blocks()
             sentence = time_cut.closing(
                 payload.answer_language,
                 written=written,
@@ -1018,8 +1054,10 @@ def response(
             # What code wrote before the cut (a stored version's link, a
             # file's receipt) stays in the stored answer (protected_text.py).
             kept = protected_text.segments(item.reponse, item)
+            from services.orchestrator.source_truth import closed_folds
+
             item.reponse = protected_text.restore(
-                time_cut.answer(text, sentence), kept, "time_cut"
+                time_cut.answer(closed_folds(text), sentence), kept, "time_cut"
             )
             await queue.put(
                 {
@@ -1162,22 +1200,26 @@ def response(
                         item.reponse = protected_text.restore(
                             item.reponse, code_written, "internal_text"
                         )
+                    from services.orchestrator.source_truth import closed_folds
+
+                    # Every fold the stored answer opens is closed (a cut
+                    # sources list showed as raw markup).
+                    item.reponse = closed_folds(item.reponse)
                     if not payload.atlas_ui and not payload.code_mode:
                         await content(item.reponse, final=True)
                     elif payload.code_mode:
+                        answer_sent.append(item.reponse)
                         await queue.put({"delta": {"content": item.reponse}})
+                    elif routed_file_request() or not received_content or only_turn:
+                        await content(item.reponse, final=True)
                     else:
-                        await content(
-                            item.reponse
-                            if routed_file_request()
-                            or not received_content
-                            or only_turn
-                            else pending
+                        tail = (
+                            pending
                             + protocol.feed(narration.finish())
                             + protocol.finish()
-                            + plan_text,
-                            final=True,
+                            + plan_text
                         )
+                        await content(tail + missing_service_blocks(tail), final=True)
                     if (
                         payload.atlas_ui
                         and not payload.code_mode
@@ -1197,6 +1239,7 @@ def response(
                                 ),
                             )
                         )
+                    await close_service_blocks()
                 await queue.put({"finish": True})
             except asyncio.CancelledError:
                 item.state = "cancelled"

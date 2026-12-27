@@ -1,13 +1,19 @@
-"""Technical diagrams use text generation and the existing local Markdown viewer."""
+"""Technical diagrams use text generation and the existing local Markdown viewer.
+
+Whether a turn wants a diagram is the request router's decision
+(``Decision.diagram``), never words found in the message: a word list read
+"schema" in a request for a JSON schema as a diagram request, and the
+completion pass then repeated the JSON answer and added a failure sentence
+nobody asked for (production 383). The completion below only adds a Mermaid
+block that passes the check, never the model's prose.
+"""
 
 import logging
 import re
 import time
 from decimal import Decimal
 
-from packages.attached_blocks import BLOCKS as ATTACHED_FILES
 from services.orchestrator.appearance import (
-    _normalized,
     is_spatial_drawing_request,
     spatial_drawing_instruction,
 )
@@ -17,56 +23,6 @@ from services.orchestrator.loop import Limits, Message, Query, Result, Tools, ru
 from services.orchestrator.model import GatewayError, GatewayModel
 from services.orchestrator.mermaid_check import FENCE, checked
 from services.orchestrator.stream_client import Sink
-
-_DIAGRAM = (
-    r"(?:diagram\w*|schema\w*|flowchart\w*|schaubild\w*|esquema\w*|organigram\w*)"
-)
-
-
-_NOT_DRAW = re.compile(
-    r"\b(?:do not|don't|nicht|non)\s+(?:draw|dessine|zeichne|disegna)\b"
-)
-# "ne ... pas dessine" is read from the line's first "ne " (atomic): the former
-# alternation retried ".*" from every "ne " (quadratic on a repeated word).
-_NE_PAS_DRAW = re.compile(
-    r"^(?>.*?\bne ).*pas\s+(?:draw|dessine|zeichne|disegna)\b", re.MULTILINE
-)
-
-
-def requested(question: str) -> bool:
-    question = ATTACHED_FILES.sub("", question)
-    question = re.sub(r"^\[Attachment: [^\n]*\]$", "", question, flags=re.M)
-    if is_spatial_drawing_request(question):
-        return False
-    text = _normalized(question)
-    if re.search(
-        r"\b(?:picture|photo|image|illustration|portrait|poster|logo|bild|foto|imagen|immagine)\b",
-        text,
-    ):
-        return False
-    if (
-        re.search(
-            r"\b(?:without|no|not|sans|pas de|ohne|kein\w*|sin|senza)\s+(?:a\s+|any\s+)?"
-            + _DIAGRAM,
-            text,
-        )
-        or _NOT_DRAW.search(text)
-        or _NE_PAS_DRAW.search(text)
-    ):
-        return False
-    if re.search(r"\b" + _DIAGRAM + r"\b", text):
-        return True
-    return bool(
-        re.search(
-            r"\b(?:draw|sketch|map|visually|dessine\w*|zeichne\w*|dibuja\w*|disegna\w*)\b",
-            text,
-        )
-        and re.search(
-            r"\b(?:works?|fonctionnement|fonctionne|function\w*|architecture|connections?|"
-            r"flow|travel|cycle|process|workflow|ablauf|prozess|funciona\w*|funziona\w*)\b",
-            text,
-        )
-    )
 
 
 def instruction() -> str:
@@ -93,8 +49,17 @@ async def complete_diagram(
     cost_limit: Decimal,
     wall_clock_limit: float,
     history: list[Message],
+    *,
+    decided: bool,
 ) -> None:
-    """One bounded completion may add the missing diagram, never replace the prose."""
+    """One bounded completion may add a checked diagram, never replace the prose.
+
+    ``decided``: the router decided the person wants a diagram. Without that
+    decision the pass only repairs a diagram the answer itself wrote and that
+    failed the check; it never adds a diagram nobody asked for, and never a
+    notice about one. Only fenced Mermaid blocks that pass the check are taken
+    from the completion: its prose (a repeat of the answer) is dropped.
+    """
     from services.orchestrator.source_truth import (
         drawing_references,
         without_unretrieved,
@@ -119,8 +84,10 @@ async def complete_diagram(
 
     original = sourced(result.text)
     result.text, failures = await checked(original)
-    if not failures and has_diagram(result.text):
+    missing = decided and not has_diagram(result.text)
+    if not failures and not missing:
         return
+    added: list[str] = []
     remaining = max(Decimal(0), cost_limit - result.cost)
     seconds = max(0, wall_clock_limit - (time.monotonic() - started))
     if remaining > 0 and seconds > 0:
@@ -133,10 +100,11 @@ async def complete_diagram(
                 tools,
                 instruction()
                 + (
-                    "\nRepair the invalid Mermaid blocks in the previous answer. Return only corrected fenced diagrams."
+                    "\nRepair the invalid Mermaid blocks in the previous answer."
                     if failures
-                    else ""
-                ),
+                    else "\nThe previous answer has no diagram."
+                )
+                + " Return only the fenced mermaid diagram, with no other text.",
                 Limits(
                     profile=request.model,
                     tokens=None,
@@ -151,18 +119,21 @@ async def complete_diagram(
             )
             result.cost += completion.cost
             if completion.state == "done" and completion.text:
-                fixed, rejected = await checked(sourced(completion.text))
+                # The check drops a block it cannot accept: what is left
+                # are blocks the viewer renders.
+                fixed, _ = await checked(completion.text)
+                added = [match[0] for match in FENCE.finditer(fixed)]
                 if failures:
-                    blocks = list(FENCE.finditer(fixed))
-                    result.text += "\n\n" + "\n\n".join(m[0] for m in blocks)
-                    failures = failures[len(blocks) :] + rejected
-                else:
-                    result.text += "\n\n" + fixed
-                    failures = rejected
+                    added = added[: len(failures)]
+                elif added:
+                    added = added[:1]
         except (GatewayError, TimeoutError):
             # Unknown provider usage stays reserved; the first answer remains usable.
             result.cost += remaining
-    if failures or not has_diagram(result.text):
+    if added:
+        result.text = result.text.rstrip() + "\n\n" + "\n\n".join(added)
+    if decided and not has_diagram(result.text):
+        # The person asked for a diagram (router decision): say it is missing.
         item.erreurs.append("diagram_not_produced")
         notices = {
             "en": "The diagram could not be produced; the explanation above is preserved.",
@@ -173,7 +144,10 @@ async def complete_diagram(
         }
         result.text += "\n\n" + notices.get(request.lang, notices["en"])
     logging.getLogger(__name__).info(
-        "diagram_completion rendered=%s cost_eur=%s",
+        "diagram_completion decided=%s repaired=%d added=%d rendered=%s cost_eur=%s",
+        decided,
+        len(failures),
+        len(added),
         has_diagram(result.text),
         result.cost,
     )

@@ -40,7 +40,6 @@ from services.orchestrator import (
     citation_fragments,
     code_verification,
     code_workspace,
-    diagram,
     exact_tools,
     file_content,
     file_results,
@@ -611,15 +610,6 @@ DIFFERENTIAL.update(
                 or appearance._SPATIAL_NE_PAS.search(t)
             ),
         ),
-        "not draw": (
-            WORD_PIECES,
-            former_bool(
-                r"\b(?:do not|don't|ne .*pas|nicht|non)\s+(?:draw|dessine|zeichne|disegna)\b"
-            ),
-            lambda t: bool(
-                diagram._NOT_DRAW.search(t) or diagram._NE_PAS_DRAW.search(t)
-            ),
-        ),
         "svg elements": (
             SVG_PIECES,
             regex_groups(r"<svg\b[^>]*>.*?</svg\s*>", re.I | re.S),
@@ -1159,7 +1149,6 @@ ADVERSARIAL.update(
         ],
         "no visual": ["ne " * 30_000, "e n" * 30_000, "not " * 25_000],
         "spatial refusal": ["ne " * 30_000],
-        "not draw": ["ne " * 30_000 + "pas"],
         "svg elements": ["<svg" * 25_000, "<svg>" * 20_000],
         "first numbered line": ["\n" * 100_000, " \n" * 50_000 + "x"],
         "svg tags": ["</x--" + "é" * 100_000, "<a" * 50_000],
@@ -1248,9 +1237,7 @@ PRODUCTION: dict[str, Callable[[str], object]] = {
     "appearance cues": appearance.is_appearance_request,
     "no visual": appearance.is_appearance_request,
     "spatial refusal": appearance.is_spatial_drawing_request,
-    "not draw": diagram.requested,
     "first numbered line": appearance.mechanical_prose,
-    "attached blocks": diagram.requested,
     "prompt tail": rewrite.enforce,
     "json fences": image_prompt.candidates,
     "table rules": lambda t: tts.spoken_text(t[: tts.MAX_INPUT_CHARS], "en"),

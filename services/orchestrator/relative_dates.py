@@ -10,6 +10,9 @@ day tomorrow is. Two pieces close the class, both deterministic:
   weekday, the weekend, next week, in N days...) gets the calendar around today,
   computed by code in the person's time zone, with the dates also written in the
   answer language. The model reads its dates there instead of working them out.
+  The calendar covers dates counted from now only: a weekday that belongs to a
+  day of unknown date (a meeting's, a document's) stays unresolved, since
+  production 383 turned such a weekday into an invented absolute date.
   Other turns keep the request they have always sent, so recorded provider
   exchanges stay valid.
 - ``repair`` and ``Gate``: every answer is checked. A relative day word followed
@@ -335,9 +338,15 @@ def calendar(zone_name: str | None, language: str, now: datetime | None = None) 
     lines = [
         "Calendar computed by code from the clock, in the person's time zone "
         f"{zone} (UTC{offset[:3]}:{offset[3:]}), where it is now {instant:%H:%M}. "
-        "Read every relative date from it (today, tomorrow, yesterday, a weekday, "
-        "this weekend, next week, in N days): never work out a date or a weekday "
-        "yourself, and write a date with the weekday listed here."
+        "It applies to dates the person counts from now (today, tomorrow, "
+        "yesterday, this weekend, next week, in N days, a coming or past weekday "
+        "such as next Friday or last Monday): read those from it, never work out "
+        "a date or a weekday yourself, and write a date with the weekday listed "
+        "here. A weekday that belongs to another day whose date is not known "
+        "from the conversation (the day of a meeting, a trip, a deadline or a "
+        "document) is not counted from now: keep it as that weekday and leave "
+        "its date unresolved (null in structured output) instead of taking one "
+        "from this calendar."
     ]
     for shift in range(-2, 14):
         lines.append(
