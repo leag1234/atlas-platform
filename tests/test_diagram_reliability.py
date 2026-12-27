@@ -42,6 +42,7 @@ class DiagramReliabilityTests(unittest.TestCase):
                     (EXPLANATION + "```mermaid\nthis is invalid\n```", False),
                     (DIAGRAM, False),
                 ],
+                delivery.ANSWER_DECIDED,
             )
             self.assertIn(DIAGRAM, answer)
             self.assertNotIn("this is invalid", answer)
@@ -61,7 +62,8 @@ class DiagramReliabilityTests(unittest.TestCase):
             self.assertIn(DIAGRAM, answer)
             self.assertIn(EXPLANATION.strip(), answer)
             self.assertNotIn(broken, answer)
-            self.assertIn("diagram could not be produced", answer)
+            # A diagram was delivered: no notice says it could not be.
+            self.assertNotIn("diagram could not be produced", answer)
             self.assertEqual(len(calls), 2)
 
     def test_partial_correction_keeps_valid_block_and_reports_rejected_block(
@@ -75,7 +77,7 @@ class DiagramReliabilityTests(unittest.TestCase):
         )
         self.assertIn(DIAGRAM, answer)
         self.assertNotIn(bad, answer)
-        self.assertIn("diagram could not be produced", answer)
+        self.assertNotIn("diagram could not be produced", answer)
         self.assertEqual(len(calls), 2)
 
     def test_correction_announcement_does_not_trigger_another_model_call(self) -> None:
@@ -144,6 +146,7 @@ class DiagramReliabilityTests(unittest.TestCase):
                         False,
                     )
                 ],
+                None,
             )
             self.assertIn("Useful explanation.", answer)
             self.assertNotIn("YouTube", answer)
@@ -366,6 +369,7 @@ class ParserAndBudgetTests(unittest.IsolatedAsyncioTestCase):
                     Decimal("0.1"),
                     120,
                     [],
+                    decided=True,
                 )
             run.assert_not_awaited()
             self.assertIn("Explanation.", result.text)

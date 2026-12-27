@@ -584,3 +584,99 @@ def source_footer(retrieved: list[str], language: str) -> str:
         )
         + "\n</details>"
     )
+
+
+_OPEN_FOLD = "<details"
+_CLOSE_FOLD = "</details"
+
+
+def _fold_tags(text: str) -> list[tuple[int, bool]]:
+    """Each fold tag outside code, in order: (offset, opens).
+
+    A tag inside a fenced block or an inline code span is code the answer
+    shows, not markup. Read by position, never by the words around it.
+    """
+    tags: list[tuple[int, bool]] = []
+    fence = ""
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        stripped = line.lstrip()
+        if fence:
+            if stripped.rstrip() and set(stripped.rstrip()) == {fence[0]}:
+                if len(stripped.rstrip()) >= len(fence):
+                    fence = ""
+            offset += len(line)
+            continue
+        if stripped[:3] in ("```", "~~~"):
+            mark = stripped[0]
+            fence = mark * (len(stripped) - len(stripped.lstrip(mark)))
+            offset += len(line)
+            continue
+        lower = line.lower()
+        position = 0
+        for index, segment in enumerate(lower.split("`")):
+            if index % 2 == 0:
+                cursor = 0
+                while True:
+                    opening = segment.find(_OPEN_FOLD, cursor)
+                    closing = segment.find(_CLOSE_FOLD, cursor)
+                    found = [value for value in (opening, closing) if value >= 0]
+                    if not found:
+                        break
+                    first = min(found)
+                    after = segment[
+                        first + len(_OPEN_FOLD) : first + len(_OPEN_FOLD) + 1
+                    ]
+                    if first == closing:
+                        tags.append((offset + position + first, False))
+                    elif after in (">", " ", "\t", "\n", ""):
+                        tags.append((offset + position + first, True))
+                    cursor = first + 1
+            position += len(segment) + 1
+        offset += len(line)
+    return tags
+
+
+def unclosed_folds(text: str) -> list[int]:
+    """The offsets of the folds (``<details>``) the text opens and never closes."""
+    opened: list[int] = []
+    for offset, opens in _fold_tags(text):
+        if opens:
+            opened.append(offset)
+        elif opened:
+            opened.pop()
+    return opened
+
+
+def fold_closing(text: str) -> str:
+    """What ends every fold left open in text already sent (a stream)."""
+    return "\n</details>" * len(unclosed_folds(text))
+
+
+def closed_folds(text: str) -> str:
+    """The answer with every fold it opens closed: service blocks stay well-formed.
+
+    A stored answer ended with a sources fold's opening and summary and nothing
+    after it; the interface then showed the raw markup. A fold left open is
+    closed; one left open with nothing under its summary is removed, since it
+    holds nothing to show.
+    """
+    for start in reversed(unclosed_folds(text)):
+        end = text.find(">", start)
+        inner = text[end + 1 :] if end >= 0 else ""
+        stripped = inner.lstrip()
+        closing = "\n</details>"
+        if stripped.lower().startswith("<summary"):
+            summary_end = stripped.lower().find("</summary>")
+            if summary_end >= 0:
+                inner = stripped[summary_end + len("</summary>") :]
+            else:
+                # The summary itself was cut: its text stays, closed.
+                tag_end = stripped.find(">")
+                inner = stripped[tag_end + 1 :] if tag_end >= 0 else ""
+                closing = "</summary>" + closing
+        if inner.strip():
+            text = text.rstrip() + closing
+        else:
+            text = text[:start].rstrip()
+    return text

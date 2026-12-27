@@ -1,5 +1,10 @@
-"""Owner regression 2026-10-22: diagrams and prose survive JSON and SSE delivery."""
+"""Owner regression 2026-10-22: diagrams and prose survive JSON and SSE delivery.
 
+Production 383: whether a diagram is wanted is the router's decision, never
+words of the message; the completion adds only a checked Mermaid block.
+"""
+
+from collections.abc import Mapping
 from decimal import Decimal
 import json
 import os
@@ -11,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from services.orchestrator.chat_api import app
 from services.orchestrator.model import Configuration, GatewayModel
+from services.orchestrator.request_router import DECISION_KEY, Decision
 from services.orchestrator.stream_client import Sink
 
 STIRLING = "Explain how a Stirling engine works with a diagram"
@@ -26,11 +32,28 @@ DIAGRAM = (
 )
 
 
+DIAGRAM_DECIDED = {"kind": "drawing", "diagram": True}
+ANSWER_DECIDED = {"kind": "answer"}
+
+
 class DiagramDeliveryTests(unittest.TestCase):
     def request(
-        self, stream: bool, question: str, replies: list[tuple[str, bool]]
+        self,
+        stream: bool,
+        question: str,
+        replies: list[tuple[str, bool]],
+        decision: Mapping[str, object] | None = DIAGRAM_DECIDED,
     ) -> tuple[str, list[dict[str, object]]]:
+        """One turn; ``decision`` is the router's (None: router off)."""
         calls: list[dict[str, object]] = []
+
+        async def route(request: object) -> Decision | None:
+            if decision is None:
+                return None
+            routed = Decision.model_validate(decision)
+            request.__dict__[DECISION_KEY] = routed
+            return routed
+
         model = GatewayModel(
             "http://unused",
             Configuration(
@@ -43,6 +66,18 @@ class DiagramDeliveryTests(unittest.TestCase):
         async def complete(
             url: str, payload: dict[str, object], timeout: float
         ) -> dict[str, object]:
+            messages = payload.get("messages")
+            if isinstance(messages, list) and not any(
+                isinstance(m, dict) and m.get("role") == "system" for m in messages
+            ):
+                # A service check after the answer (no system prompt): not a
+                # turn of the answer, it neither counts nor takes a reply.
+                return {
+                    "text": "{}",
+                    "calls": [],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+                    "cost_eur": "0",
+                }
             calls.append(payload)
             text, image = replies[len(calls) - 1]
             return {
@@ -80,8 +115,10 @@ class DiagramDeliveryTests(unittest.TestCase):
                     "ATLAS_INTERACTION_DIR": root,
                     "ATLAS_WEB_CACHE": root + "/cache",
                     "ATLAS_IMAGE_DIR": root + "/images",
+                    "ATLAS_MODEL_ROUTER": "" if decision is None else "1",
                 },
             ),
+            patch("services.orchestrator.request_router.route", side_effect=route),
             patch.object(GatewayModel, "connect", AsyncMock(return_value=model)),
             patch.object(GatewayModel, "post", side_effect=complete),
             patch("services.orchestrator.model.receive", side_effect=receive),
@@ -174,30 +211,90 @@ class DiagramDeliveryTests(unittest.TestCase):
             for stream in (False, True):
                 with self.subTest(text=text, stream=stream):
                     answer, _ = self.request(
-                        stream, "Explain this notation", [(text, False)]
+                        stream, "Explain this notation", [(text, False)], None
                     )
                     self.assertEqual(answer, text)
 
-    def test_diagram_phrasings_and_picture_control(self) -> None:
-        from services.orchestrator.diagram import requested
+    def test_completion_adds_only_the_checked_block_never_its_prose(self) -> None:
+        repeated = EXPLANATION + "Again, the gas is heated and cooled.\n\n" + DIAGRAM
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                answer, calls = self.request(
+                    stream, STIRLING, [(EXPLANATION, False), (repeated, False)]
+                )
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(answer.count(EXPLANATION.strip()), 1)
+                self.assertNotIn("Again, the gas", answer)
+                self.assertEqual(answer.count("```mermaid"), 1)
+
+    def test_data_structure_requests_never_start_the_diagram_pass(self) -> None:
+        # Invented requests for a data format: "schema" in several languages
+        # is not a diagram; the router decides an answer.
+        cases = (
+            (
+                "Donne-moi le schéma JSON d'une commande de la librairie Orvane",
+                '{"type": "object", "properties": {"id": {"type": "string"}}}',
+            ),
+            (
+                "Write the JSON schema for a Quillmere invoice",
+                '```json\n{"type": "object", "required": ["total"]}\n```',
+            ),
+            (
+                "Erstelle ein Datenbankschema für die Bibliothek Tannwald",
+                "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT);",
+            ),
+            (
+                "Dame el esquema de datos de un pedido de Velarta",
+                "- pedido: id, fecha, total\n- linea: producto, cantidad",
+            ),
+        )
+        for question, reply in cases:
+            for decision in (ANSWER_DECIDED, None):
+                for stream in (False, True):
+                    with self.subTest(
+                        question=question, decision=decision, stream=stream
+                    ):
+                        answer, calls = self.request(
+                            stream, question, [(reply, False)], decision
+                        )
+                        self.assertEqual(len(calls), 1)
+                        self.assertEqual(answer.count(reply.strip()[:30]), 1)
+                        self.assertNotIn("could not be produced", answer)
+                        self.assertNotIn("n’a pas pu", answer)
+
+    def test_diagram_words_without_a_router_decision_start_no_pass(self) -> None:
+        for question in (
+            "Explain the Brindle relay architecture with a diagram",
+            "Explique le schéma de câblage du relais Corvel",
+            "Erkläre das Flussdiagramm der Pumpe Halden",
+        ):
+            for stream in (False, True):
+                with self.subTest(question=question, stream=stream):
+                    answer, calls = self.request(
+                        stream, question, [(EXPLANATION, False)], None
+                    )
+                    self.assertEqual(len(calls), 1)
+                    self.assertEqual(answer.strip(), EXPLANATION.strip())
+
+    def test_failed_repair_without_decision_adds_no_prose_and_no_notice(self) -> None:
+        broken = EXPLANATION + "```mermaid\nnot a diagram ((\n```"
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                answer, calls = self.request(
+                    stream,
+                    "Explain how the Halden pump works",
+                    [(broken, False), ("The pump moves water.", False)],
+                    ANSWER_DECIDED,
+                )
+                self.assertEqual(len(calls), 2)
+                self.assertIn(EXPLANATION.strip(), answer)
+                self.assertNotIn("The pump moves water.", answer)
+                self.assertNotIn("could not be produced", answer)
+                self.assertNotIn("not a diagram", answer)
+
+    def test_picture_control(self) -> None:
         from services.orchestrator.image_tool import explicit_image_request
 
-        for question in (
-            STIRLING,
-            "Architecture flowchart",
-            "SHOW THE COOLING CYCLE VISUALLY",
-            "Map how requests travel between the browser and database",
-            "Dessine le fonctionnement du moteur",
-            "Sketch the connections between these services",
-        ):
-            self.assertTrue(requested(question), question)
-        for question in (
-            "Explain the engine without a diagram",
-            "Create a picture of an engine",
-            "Create an illustration of the engine",
-            "Explain the engine",
-        ):
-            self.assertFalse(requested(question), question)
         with patch.dict(os.environ, {"ATLAS_STABLE": "0"}):
             self.assertTrue(
                 explicit_image_request("Create a picture of a Stirling engine")
@@ -258,7 +355,10 @@ class DiagramDeliveryTests(unittest.TestCase):
         for stream in (False, True):
             with self.subTest(stream=stream):
                 answer, _ = self.request(
-                    stream, "Show the result", [("![invented](/images/missing)", False)]
+                    stream,
+                    "Show the result",
+                    [("![invented](/images/missing)", False)],
+                    None,
                 )
                 self.assertIn("could not produce an answer", answer)
                 self.assertNotIn("/images/missing", answer)
@@ -303,11 +403,3 @@ class TerminalTextTests(unittest.IsolatedAsyncioTestCase):
             result.text, "First explanation. Then the diagram introduction."
         )
         self.assertEqual(result.tool_calls, 2)
-
-    def test_attachment_metadata_does_not_request_a_diagram(self) -> None:
-        from services.orchestrator.diagram import requested
-
-        metadata = '<attached_files><file name="diagram.pdf" url="/work/diagram/report.pdf" /></attached_files>\n'
-        self.assertFalse(requested(metadata + "Summarize the attached report"))
-        self.assertTrue(requested(metadata + "Explain the architecture with a diagram"))
-        self.assertFalse(requested("[Attachment: diagram.pdf]\nSummarize this report"))

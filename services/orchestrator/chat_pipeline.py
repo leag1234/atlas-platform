@@ -2742,8 +2742,9 @@ async def _process(
             wall_clock_limit=wall_clock_limit,
         )
         return
-    technical_diagram = not request.continuation and diagram.requested(
-        request.user_text
+    # A diagram is the router's decision (diagram.py), never words of the message.
+    technical_diagram = (
+        not request.continuation and routed is not None and routed.diagram
     )
     explaining_image = image_explanation(request.user_text) and (
         image_topic(request.user_text) or len(image_dialogue(request.messages)) > 1
@@ -3624,6 +3625,7 @@ async def _process(
                 if wall_clock_limit is None
                 else wall_clock_limit,
                 attachment_history,
+                decided=technical_diagram,
             )
         if (
             images_enabled()

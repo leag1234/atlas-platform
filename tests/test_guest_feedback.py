@@ -256,7 +256,6 @@ class RoutingTests(unittest.TestCase):
 
     def test_spatial_requests_select_svg(self) -> None:
         from services.orchestrator.appearance import is_simple_drawing_request
-        from services.orchestrator.diagram import requested
 
         for question in (
             "draw me a diagram of a regular 1-floor apartment in the Netherlands",
@@ -267,7 +266,6 @@ class RoutingTests(unittest.TestCase):
         ):
             with self.subTest(question=question):
                 self.assertTrue(is_simple_drawing_request(question))
-                self.assertFalse(requested(question))
         self.assertFalse(is_simple_drawing_request("Do not draw a floor plan"))
 
 

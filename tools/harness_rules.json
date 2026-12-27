@@ -160,6 +160,11 @@
       "regex": 5,
       "word_tables": 3
     },
+    "packages/doc_render/references.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
     "packages/doc_render/renderer.py": {
       "language_tables": 0,
       "regex": 0,
@@ -305,6 +310,11 @@
       "regex": 0,
       "word_tables": 0
     },
+    "packages/reasoning_history.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
     "packages/session_context.py": {
       "language_tables": 0,
       "regex": 0,
@@ -391,6 +401,16 @@
       "word_tables": 0
     },
     "services/orchestrator/action_claims.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
+    "services/orchestrator/answer_numbers.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
+    "services/orchestrator/api_continue.py": {
       "language_tables": 0,
       "regex": 0,
       "word_tables": 0
@@ -655,6 +675,11 @@
       "regex": 0,
       "word_tables": 0
     },
+    "services/orchestrator/connector_effects.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
     "services/orchestrator/connector_tools.py": {
       "language_tables": 0,
       "regex": 0,
@@ -686,8 +711,8 @@
       "word_tables": 0
     },
     "services/orchestrator/constraints/pipeline.py": {
-      "language_tables": 5,
-      "regex": 15,
+      "language_tables": 0,
+      "regex": 13,
       "word_tables": 2
     },
     "services/orchestrator/constraints/verify.py": {
@@ -802,7 +827,7 @@
     },
     "services/orchestrator/diagram.py": {
       "language_tables": 1,
-      "regex": 10,
+      "regex": 2,
       "word_tables": 0
     },
     "services/orchestrator/dictation.py": {
@@ -935,6 +960,11 @@
       "regex": 0,
       "word_tables": 1
     },
+    "services/orchestrator/handoff_review.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
     "services/orchestrator/hosted_tools.py": {
       "language_tables": 0,
       "regex": 1,
@@ -947,7 +977,7 @@
     },
     "services/orchestrator/image_store.py": {
       "language_tables": 0,
-      "regex": 4,
+      "regex": 5,
       "word_tables": 0
     },
     "services/orchestrator/image_tool.py": {
@@ -1027,7 +1057,7 @@
     },
     "services/orchestrator/loop_nudge.py": {
       "language_tables": 0,
-      "regex": 3,
+      "regex": 2,
       "word_tables": 0
     },
     "services/orchestrator/machine_connect.py": {
@@ -1104,6 +1134,11 @@
       "language_tables": 0,
       "regex": 25,
       "word_tables": 1
+    },
+    "services/orchestrator/office_build.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
     },
     "services/orchestrator/only_request.py": {
       "language_tables": 0,
@@ -1397,7 +1432,7 @@
     },
     "services/orchestrator/relative_dates.py": {
       "language_tables": 0,
-      "regex": 24,
+      "regex": 25,
       "word_tables": 4
     },
     "services/orchestrator/reminder_ics.py": {
@@ -1439,6 +1474,11 @@
       "language_tables": 0,
       "regex": 2,
       "word_tables": 1
+    },
+    "services/orchestrator/running_version.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
     },
     "services/orchestrator/schedule_tools.py": {
       "language_tables": 0,
@@ -1545,6 +1585,11 @@
       "regex": 27,
       "word_tables": 2
     },
+    "services/orchestrator/spreadsheet_values.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
     "services/orchestrator/stray_script.py": {
       "language_tables": 0,
       "regex": 0,
@@ -1557,6 +1602,11 @@
     },
     "services/orchestrator/substitution_notice.py": {
       "language_tables": 1,
+      "regex": 0,
+      "word_tables": 0
+    },
+    "services/orchestrator/svg_blocks.py": {
+      "language_tables": 0,
       "regex": 0,
       "word_tables": 0
     },
@@ -1579,6 +1629,11 @@
       "language_tables": 0,
       "regex": 20,
       "word_tables": 1
+    },
+    "services/orchestrator/things.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
     },
     "services/orchestrator/time_cut.py": {
       "language_tables": 0,
@@ -1629,6 +1684,16 @@
       "language_tables": 4,
       "regex": 44,
       "word_tables": 3
+    },
+    "services/orchestrator/use_evidence.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
+    "services/orchestrator/use_tools.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
     },
     "services/orchestrator/user_memory.py": {
       "language_tables": 11,
@@ -1716,7 +1781,7 @@
       "word_tables": 0
     },
     "services/orchestrator/work_machine_tools.py": {
-      "language_tables": 41,
+      "language_tables": 43,
       "regex": 9,
       "word_tables": 4
     },
@@ -1809,8 +1874,8 @@
     }
   ],
   "totals": {
-    "language_tables": 349,
-    "regex": 1737,
+    "language_tables": 346,
+    "regex": 1728,
     "word_tables": 284
   }
 }
