@@ -44,6 +44,7 @@ The default decision is therefore *not to host GPUs unless the load justifies it
 | `26-app-edits-in-place.md` | App follow-ups as checked edits in place instead of whole rewrites: measured cost of rewrites, survey of edit formats, proposal and benchmark | Backend / product |
 | `34-harness-rules.md` | Lexical-rule counter and the principle that code measures and executes while the model reads meaning | All / agents |
 | `35-local-connector-agent.md` | MCP servers of the member's own computer reached through an outbound agent, policy per tool and argument | Engineering / security |
+| `38-harness.md` | The harness: request routing, the Work loop, tools, publication, checks and revision; its strategy, the switches in service and its limits | All / agents |
 
 ## 2. Normative Conventions (RFC 2119)
 
