@@ -497,6 +497,7 @@ async def wait_for_approval(
     # response is never a capability or permission to bypass the broker.
     deadline = time.monotonic() + min(timeout, 120)
     decision = "expired"
+    current: dict[str, Any] | None = None
     while time.monotonic() < deadline:
         await execution.check()
         status, session = await execution.broker.public(
@@ -517,12 +518,16 @@ async def wait_for_approval(
             decision = current["decision"]
             break
         await asyncio.sleep(min(0.25, max(0, deadline - time.monotonic())))
+    recorded = current if current is not None else approval
     await tools.emit(
         "approval",
         tool="request_approval",
         label="Approval " + decision,
         status="completed",
-        output=dict(approval=approval),
+        # The card follows the decision the broker recorded. The request as it
+        # was asked kept "pending", so a decided card showed dead buttons
+        # under "Pending approvals" (production 2026-12-27).
+        output=dict(approval=dict(recorded, decision=decision)),
     )
     return decision
 

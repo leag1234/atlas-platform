@@ -183,6 +183,36 @@ const atlasId = () =>
   new MutationObserver(() => { if (!locationScan) locationScan = requestAnimationFrame(() => { locationScan = 0; locationLinks(); }); }).observe(document.documentElement, { childList: true, subtree: true });
   window.atlasLocation = { needs: nearbyIntent, request: requestLocation, async revoke() { const id = await locationIdentity(); if (id) localStorage.removeItem(permissionKey(id)); } };
 
+  // A link to a file Atlas serves downloads that file where it is. The answers' Markdown links
+  // open with target="_blank": a saved file opened a new tab, and in Atlas Desktop a blank window
+  // that saved nothing (2026-12-27); project cards already link with `download` and no target.
+  // Known by the route alone (same origin): these routes always answer with the file as an
+  // attachment named by the server, so an empty `download` keeps the server's file name.
+  const FILE_ROUTES = [
+    /^\/api\/atlas\/orgs\/[^/]+\/projects\/[^/]+\/deliverables\/[^/]+\/download$/,
+    /^\/api\/atlas\/orgs\/[^/]+\/projects\/[^/]+\/files\/[^/]+\/content$/,
+    /^\/api\/v1\/terminals\/atlas-files\/files\/serve\/[^?#]+$/,
+  ];
+  const fileLink = link => {
+    let url;
+    try { url = new URL(link.getAttribute('href') || '', window.location.href); } catch { return false; }
+    if (url.origin !== window.location.origin || !FILE_ROUTES.some(route => route.test(url.pathname))) return false;
+    if (!link.hasAttribute('download')) {
+      const served = url.pathname.startsWith('/api/v1/terminals/');
+      let name = '';
+      try { name = served ? decodeURIComponent(url.pathname.split('/').pop()) : ''; } catch { /* the server names it */ }
+      link.setAttribute('download', name);
+    }
+    if (link.hasAttribute('target')) link.removeAttribute('target');
+    return true;
+  };
+  const fileLinks = () => { for (const link of document.querySelectorAll('a[href]:not([download]), a[href][target]')) fileLink(link); };
+  // Also at the click itself, for a link rendered between two scans.
+  document.addEventListener('click', event => { const link = event.target instanceof Element ? event.target.closest('a[href]') : null; if (link) fileLink(link); }, true);
+  let fileScan = 0;
+  new MutationObserver(() => { if (!fileScan) fileScan = requestAnimationFrame(() => { fileScan = 0; fileLinks(); }); }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['href', 'target'] });
+  window.atlasFileLinks = { scan: fileLinks, routes: FILE_ROUTES };
+
   let activeCancellation = null;
   const stopMark = () => {
     const messages = [...document.querySelectorAll(".chat-assistant")].filter(item => !item.closest('[id^="chat-preview-"]'));

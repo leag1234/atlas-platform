@@ -98,18 +98,42 @@ class Work:
         for base in value["base_file_versions"]:
             file, version = self.files.version(base["file_id"], base["version_id"])
             self.folder(file["folder_id"])
-            if file["version_id"] != version["id"]:
-                from services.retrieval.project_schedules import Schedules
-
-                scheduled = Schedules(self.scope).binding(value["id"])
-                if (
-                    scheduled is not None
-                    and scheduled["run_data"].get("published") == file["version_id"]
-                ):
-                    current = self.files.get("version", file["version_id"])
-                    if current["parent_version_id"] == version["id"]:
-                        continue
+            if file["version_id"] != version["id"] and not self.published_here(
+                value["id"], version["id"], file["version_id"]
+            ):
                 raise ProjectError(409, "revision_conflict", revision=file["revision"])
+
+    def published_here(self, session: str, base: str, current: str) -> bool:
+        """True when every version after the base was published by this session.
+
+        A turn that saved an approved new version of one of its base files took
+        its own write for a foreign change: the next progress event, renewal and
+        end-of-turn check answered revision_conflict, and the turn whose file
+        was saved was shown failed (production 2026-12-27). A version is this
+        session's when one of its deliverables, or its scheduled run, published
+        it; a change by anyone else anywhere in the chain is still a conflict.
+        """
+        from services.retrieval.project_schedules import Schedules
+
+        scheduled = Schedules(self.scope).binding(session)
+        published = scheduled["run_data"].get("published") if scheduled else None
+        seen: set[str] = set()
+        while current != base:
+            if current in seen:
+                return False
+            seen.add(current)
+            own = current == published or (
+                self.db.execute(
+                    "SELECT 1 FROM atlas_projects.resources WHERE org_id=%s AND project_id=%s AND kind='deliverable' AND data->>'session_id'=%s AND data->>'file_version_id'=%s LIMIT 1",
+                    (self.org, self.project, session, current),
+                ).fetchone()
+                is not None
+            )
+            parent = self.files.get("version", current)["parent_version_id"]
+            if not own or parent is None:
+                return False
+            current = parent
+        return True
 
     def folder(self, identifier: str) -> None:
         folder = self.files.get("folder", identifier)

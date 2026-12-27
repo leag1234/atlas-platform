@@ -585,6 +585,7 @@
     projectActions: ['Project actions','Actions sur le projet','Aktionen für das Projekt','Acciones del proyecto','Azioni sul progetto'],
     rename: ['Rename','Renommer','Umbenennen','Cambiar nombre','Rinomina'],
     dictate: ['Dictate','Dicter','Diktieren','Dictar','Dettare'],
+    approvalClosed: ['No longer pending','Plus en attente','Nicht mehr ausstehend','Ya no está pendiente','Non più in attesa'],
     voiceUnavailable: ['Voice is not available on this installation.','La voix n’est pas disponible sur cette installation.','Sprache ist auf dieser Installation nicht verfügbar.','La voz no está disponible en esta instalación.','La voce non è disponibile su questa installazione.']
   };
   for (const [key, values] of Object.entries(additional)) { keys.push(key); Object.keys(rows).forEach((language, index) => rows[language].push(values[index])); }
