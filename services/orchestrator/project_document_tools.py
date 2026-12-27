@@ -23,6 +23,7 @@ from services.orchestrator.project_document_input import (
     explained,
     normalize,
 )
+from services.orchestrator.image_deliverables import IMAGE_FORMATS
 from packages.text_deliverables import (
     TEXT_CHARACTER_LIMIT,
     TEXT_MIMES,
@@ -207,7 +208,21 @@ DESCRIPTIONS["publish_document"] += (
     "content, one well-formed <svg> element with no DOCTYPE; the words it "
     "must show are <text> elements inside it. It is delivered as a download."
 )
-PUBLISHED_SUFFIXES = (*RENDERED_SUFFIXES, *TEXT_MIMES)
+DESCRIPTIONS["publish_document"] += (
+    " An image file (.png, .jpg, .jpeg, .webp, .gif) is delivered as a file of "
+    "its own, with its preview: give its path and either no content, to publish "
+    "the image a command or script saved at that path in the workspace (a "
+    "poster, a chart, panels composed into one strip), or as content one picture "
+    "reference drawn by make_pictures in this conversation (picture-<12 hex>), "
+    "to deliver that picture in the format of the path. Code checks that it is "
+    "a readable image of that format and measures its size and aspect ratio; "
+    "the picture is then checked against the request. An SVG, MD, CSV, TXT or "
+    "HTML file already written in the workspace is published the same way, by "
+    "its path without content. Only the files published (or named by the "
+    "request) are delivered: scripts, test renders and other working files stay "
+    "in the workspace."
+)
+PUBLISHED_SUFFIXES = (*RENDERED_SUFFIXES, *TEXT_MIMES, *IMAGE_FORMATS)
 UNSUPPORTED_FORMAT = (
     "unsupported_format: publish_document cannot write {suffix} files. It "
     "writes {formats}: publish the file in one of them, or say plainly that "
@@ -623,10 +638,28 @@ async def _execute(
                     suffix=asked, formats=", ".join(PUBLISHED_SUFFIXES)
                 )
             )
+    if name == "publish_document" and isinstance(value, dict):
+        # The file the turn means to deliver, whatever happens to this call:
+        # the end of the turn delivers it if it is in the workspace
+        # (work_save.designation), a stopped turn included.
+        designate(tools, value.get("path"))
+    if name == "publish_document" and image_output(value):
+        await tools.execution.check()
+        return await publish_image(tools, value, timeout)
     if name == "publish_document" and text_output(value):
+        # Without content, the text file written in the workspace at path.
+        read_from_workspace = False
+        if not isinstance(value.get("content"), str):
+            text = await workspace_text(tools, str(value["path"]), timeout)
+            # Not in the workspace: the content form's refusal says what to send.
+            read_from_workspace = text is not None
+            if text is not None:
+                value = dict(value, content=text)
         with explained(TextPublish):
             text_args = TextPublish.model_validate(value).model_dump(exclude_none=True)
         await tools.execution.check()
+        if read_from_workspace:
+            return await publish(tools, text_args, timeout, read_from_workspace=True)
         return await publish(tools, text_args, timeout)
     missing: list[str] = []
     if name == "publish_document":
@@ -761,6 +794,254 @@ async def build_and_publish(
         left,
         raw=raw,
     )
+
+
+def image_output(value: Any) -> bool:
+    return (
+        isinstance(value, dict)
+        and isinstance(value.get("path"), str)
+        and PurePosixPath(value["path"]).suffix.lower() in IMAGE_FORMATS
+    )
+
+
+def designate(tools: Any, path: Any) -> None:
+    """Record a workspace path the turn asked to publish (work_save)."""
+    from services.orchestrator import use_evidence
+
+    key = use_evidence.relative(path) if isinstance(path, str) else ""
+    if not key:
+        return
+    named = getattr(tools, "designated_files", None)
+    if not isinstance(named, set):
+        named = set()
+        tools.designated_files = named
+    named.add(key)
+
+
+WORKSPACE_FILE_MISSING = (
+    "workspace_file_missing: {path} could not be read in the workspace ({error}). "
+    "Build the file there first (a command or a script that saves it at that "
+    "path), or send its content."
+)
+
+
+async def workspace_bytes(tools: Any, path: str, timeout: float) -> bytes:
+    """The bytes of a workspace file, or a refusal naming what to do."""
+    workspace = getattr(tools, "workspace", None)
+    if workspace is None:
+        raise ValueError(
+            WORKSPACE_FILE_MISSING.format(path=json.dumps(path), error="no workspace")
+        )
+    read = await workspace.invoke("read_file_bytes", {"path": path}, timeout)
+    await tools.execution.check()
+    if read.get("error"):
+        raise ValueError(
+            WORKSPACE_FILE_MISSING.format(
+                path=json.dumps(path), error=str(read["error"])[:120]
+            )
+        )
+    return base64.b64decode(read["content"], validate=True)
+
+
+async def workspace_text(tools: Any, path: str, timeout: float) -> str | None:
+    """The text of a workspace text file published without content; None when
+    no such file can be read there (the content form then applies)."""
+    invoke = getattr(getattr(tools, "workspace", None), "invoke", None)
+    if not callable(invoke):
+        return None
+    try:
+        read = await invoke("read_file_bytes", {"path": path}, timeout)
+    except Exception:  # noqa: BLE001 - no readable file: the content form applies
+        return None
+    if not isinstance(read, dict) or read.get("error"):
+        return None
+    content = read.get("content")
+    if not isinstance(content, str):
+        return None
+    raw = base64.b64decode(content, validate=True)
+    failure = "Text deliverable verification failed: "
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError(failure + "text_not_utf8") from None
+    if len(text) > TEXT_CHARACTER_LIMIT:
+        raise ValueError(failure + "text_size_limit")
+    return text
+
+
+class ImagePublish(Arguments):
+    """An image file: a workspace file at path, or a drawn picture as content."""
+
+    path: str = Field(min_length=1, max_length=1024)
+    content: str | None = Field(default=None, min_length=1, max_length=4000)
+    sources: list[Input] = Field(default_factory=list, max_length=100)
+    strategy: Literal["created", "regenerated", "edited_in_place"] = "created"
+
+
+IMAGE_CONTENT = (
+    "image_content: for an image file, content is one picture reference drawn "
+    "by make_pictures in this conversation (picture-<12 hex>), or no content to "
+    "publish the image saved at {path} in the workspace. A description, "
+    "Markdown text or SVG markup is not an image: draw the picture with "
+    "make_pictures, or build the image with a command, then publish it."
+)
+
+
+async def publish_image(
+    tools: Any, value: dict[str, Any], timeout: float
+) -> dict[str, Any]:
+    """Publish an image as a deliverable of its own (image_deliverables.py).
+
+    The image is a file a command built in the workspace (path, no content)
+    or a picture make_pictures drew (its reference as content), converted to
+    the format of the path. Code reads and measures it, the deliverable check
+    looks at it against the request (one refusal a turn, then the measured
+    gaps are said), and it is published like every deliverable (deliver):
+    same names, versions, approvals and receipts, the image as its preview.
+    """
+    from services.orchestrator import deliverable_check, image_deliverables
+    from services.orchestrator import use_evidence, work_pictures
+    from services.orchestrator.file_results import project_deliverable_links
+    from services.orchestrator.terminal_client import VerifiedDocument
+    from services.orchestrator.work_save import project_file_paths
+
+    began = time.monotonic()
+    deadline = began + timeout
+    checks_end = deadline - PUBLISH_RESERVE_SECONDS
+    # Fields that shape a written document (title, slides, formulas) shape
+    # nothing in an image: set aside and logged, never a refusal.
+    ignored_fields = sorted(
+        key for key in value if key not in ImagePublish.model_fields
+    )
+    if ignored_fields:
+        logging.getLogger(__name__).info(
+            json.dumps({"event": "image_fields_ignored", "fields": ignored_fields})
+        )
+    with explained(ImagePublish):
+        args = ImagePublish.model_validate(
+            {key: item for key, item in value.items() if key not in ignored_fields}
+        ).model_dump(exclude_none=True)
+    path = deliverable_path(args["path"])
+    wanted = getattr(tools, "requested_suffix", None)
+    if wanted and path.suffix != wanted and not tools.deliverables:
+        raise ValueError(
+            f"The request asks for a {wanted} file: call publish_document with a "
+            f"path ending in {wanted} (not {path.suffix})."
+        )
+    execution = tools.execution
+    folder = await deliverables_folder_of(execution)
+    receipts = tools.deliverables if isinstance(tools.deliverables, list) else []
+    versions = [
+        (await resolve(execution, source, receipts))["version"]
+        for source in args["sources"]
+        if file_reference(source)
+    ]
+    content = args.get("content")
+    from_workspace = content is None
+    if content is None:
+        raw = await workspace_bytes(tools, args["path"], max(1.0, checks_end - began))
+    else:
+        found = work_pictures.REFERENCE.search(content)
+        if found is None:
+            raise ValueError(IMAGE_CONTENT.format(path=json.dumps(str(path))))
+        drawn = work_pictures.original(tools, found.group(0))
+        raw = await asyncio.to_thread(image_deliverables.converted, drawn, path.suffix)
+    facts = await asyncio.to_thread(
+        image_deliverables.inspect, raw, path.suffix, str(path)
+    )
+    await execution.check()
+    checked = await image_deliverables.review(
+        tools, facts, raw, checks_end - time.monotonic()
+    )
+    keep_for_delivery(tools, time.monotonic() - began)
+    lacking = deliverable_check.decide(tools, checked)
+    document = VerifiedDocument(raw, raw, hashlib.sha256(raw).hexdigest())
+    delivered: dict[str, dict[str, Any]] = {}
+    if not getattr(tools, "numbered_copies", False):
+        delivered = await project_file_paths(execution, str(folder["id"]))
+    delivery = await deliver(
+        tools,
+        document,
+        path,
+        folder,
+        delivered,
+        args["strategy"],
+        list(dict.fromkeys(versions)),
+        deadline,
+    )
+    if isinstance(delivery, dict):
+        return delivery
+    receipt, note, revised = delivery
+    if lacking:
+        note["note"] = " ".join(filter(None, (note.get("note"), lacking)))
+    record_delivery(tools, receipt, path, revised)
+    if from_workspace:
+        published_from_workspace(tools, args["path"], raw)
+        use_evidence.delivered(tools, use_evidence.relative(args["path"]), raw)
+    verification = deliverable_check.verification(checked)
+    tools.file_unverified = bool(getattr(tools, "file_unverified", False)) or (
+        verification.get("status") != "passed"
+    )
+    logging.getLogger(__name__).warning(
+        json.dumps(
+            {
+                "event": "image_published",
+                "format": facts.format,
+                "from_workspace": from_workspace,
+                "verification": verification.get("status"),
+            }
+        )
+    )
+    return dict(
+        deliverable=receipt,
+        text=project_deliverable_links(
+            receipt, execution.broker.org, execution.broker.project
+        ),
+        image=facts.measured(),
+        file_version_ids=[receipt["file_version_id"]],
+        read_input=dict(file_id=receipt["id"], version=receipt["file_version_id"]),
+        **note,
+        **(dict(gaps=deliverable_check.announced(checked)) if lacking else {}),
+        verification=verification,
+    )
+
+
+def deliverable_path(given: str) -> PurePosixPath:
+    """The path a file is published under, or the refusal naming its form."""
+    path = PurePosixPath(given)
+    path = path.with_suffix(path.suffix.lower())
+    if (
+        path.is_absolute()
+        or any(part in {"", ".", ".."} for part in given.split("/"))
+        or "\\" in given
+        or path.suffix not in PUBLISHED_SUFFIXES
+    ):
+        raise ValueError(
+            INVALID_PATH.format(
+                path=json.dumps(str(given)[:200]),
+                formats=", ".join(PUBLISHED_SUFFIXES),
+            )
+        )
+    return path
+
+
+async def deliverables_folder_of(execution: Any) -> dict[str, Any]:
+    """The project's deliverables folder (with its revision)."""
+    from services.retrieval.project_identity import ProjectError
+
+    status, project = await execution.broker.public("GET", "")
+    if status != 200:
+        raise ProjectError(status, str(project.get("error", "not_found")))
+    status, folders = await execution.broker.public("GET", "folders")
+    if status != 200:
+        raise ProjectError(status, str(folders.get("error", "not_found")))
+    folder = next(
+        (f for f in folders["items"] if f["id"] == project["deliverables_folder_id"]),
+        None,
+    )
+    if folder is None:
+        raise ProjectError(404, "not_found")
+    return dict(folder)
 
 
 def text_output(value: Any) -> bool:
@@ -960,14 +1241,13 @@ async def publish(
     append_sources: bool = False,
     left_out: list[str] | None = None,
     raw: bytes | None = None,
+    read_from_workspace: bool = False,
 ) -> dict[str, Any]:
     """raw, when given, is a file the office engine built (build_and_publish):
     it is published as a file built in the workspace is."""
     from services.orchestrator.presentation_delivery import build_project_document
-    from services.orchestrator.terminal_client import ProjectPublisher
     from services.orchestrator.file_results import project_deliverable_links
     from services.retrieval.project_files import reopen_artifact
-    from services.retrieval.project_identity import ProjectError
 
     began = time.monotonic()
     deadline = began + timeout
@@ -980,20 +1260,7 @@ async def publish(
             raise TimeoutError("document_tool_timeout")
         return seconds
 
-    path = PurePosixPath(args["path"])
-    path = path.with_suffix(path.suffix.lower())
-    if (
-        path.is_absolute()
-        or any(part in {"", ".", ".."} for part in args["path"].split("/"))
-        or "\\" in args["path"]
-        or path.suffix not in PUBLISHED_SUFFIXES
-    ):
-        raise ValueError(
-            INVALID_PATH.format(
-                path=json.dumps(str(args["path"])[:200]),
-                formats=", ".join(PUBLISHED_SUFFIXES),
-            )
-        )
+    path = deliverable_path(args["path"])
     wanted = getattr(tools, "requested_suffix", None)
     if wanted and path.suffix != wanted and not tools.deliverables:
         # The request names one office format: the first file delivered is that one.
@@ -1015,18 +1282,7 @@ async def publish(
     )
 
     execution = tools.execution
-    status, project = await execution.broker.public("GET", "")
-    if status != 200:
-        raise ProjectError(status, str(project.get("error", "not_found")))
-    status, folders = await execution.broker.public("GET", "folders")
-    if status != 200:
-        raise ProjectError(status, str(folders.get("error", "not_found")))
-    folder = next(
-        (f for f in folders["items"] if f["id"] == project["deliverables_folder_id"]),
-        None,
-    )
-    if folder is None:
-        raise ProjectError(404, "not_found")
+    folder = await deliverables_folder_of(execution)
 
     source_sheets: list[list[dict[str, Any]]] = []
     source_texts: list[str] = []
@@ -1061,7 +1317,7 @@ async def publish(
 
     pictures: dict[str, bytes] = {}
     # A file read from the workspace is already where the agent can use it.
-    from_workspace = False
+    from_workspace = read_from_workspace
     if path.suffix in TEXT_MIMES:
         document = text_document(args["content"], path.suffix)
         content = None
@@ -1328,122 +1584,19 @@ async def publish(
             + checked.measured
         )
     lacking = deliverable_check.decide(tools, checked)
-    publisher = ProjectPublisher(execution)
-    note: dict[str, str] = {}
-    if getattr(tools, "numbered_copies", False):
-        # The hidden chat project: a taken name becomes a numbered copy, and a
-        # folder moved by another conversation's publication is retried.
-        from services.orchestrator.chat_file_names import (
-            folder_names,
-            folder_revision,
-            publish_copy,
-        )
-        from services.orchestrator.work_save import project_file_paths
-
-        folder_id = str(folder["id"])
-        existing = await project_file_paths(execution, folder_id)
-        revised = await publish_revision(
-            tools,
-            publisher,
-            document,
-            path,
-            folder_id,
-            existing,
-            args["strategy"],
-            list(dict.fromkeys(versions)),
-            deadline,
-        )
-        if revised is not None:
-            receipt, saved = revised
-            note["note"] = (
-                f"This change of {saved}, delivered earlier in this conversation, "
-                f"was saved as its new version (the earlier versions are kept). "
-                f"Name it {saved} in the answer, as the updated file."
-            )
-        else:
-            from services.orchestrator.work_save import taken_names
-
-            # A chat has no folders: "deliverables/deck.pptx" (the model naming
-            # the folder) is saved and shown as deck.pptx.
-            wanted = path.name
-            try:
-                receipt, saved = await publish_copy(
-                    lambda name, revision: publisher.publish(
-                        document,
-                        name,
-                        args["strategy"],
-                        list(dict.fromkeys(versions)),
-                        revision,
-                        str(uuid4()),
-                        remaining(),
-                    ),
-                    wanted,
-                    folder_names(existing, folder_id),
-                    lambda: folder_revision(execution, folder_id),
-                    lambda: taken_names(execution, folder_id),
-                )
-            except ProjectError as error:
-                if "path_conflict" not in error.args:
-                    raise
-                # Never the same bare refusal again and again (staging
-                # 2026-11-21: six path_conflict in a row, then no file).
-                raise ValueError(
-                    f"path_conflict: no free name was found for {wanted} among "
-                    "the chat files after several tries. Publish the same content "
-                    "once more with another, more specific file name."
-                ) from None
-            if saved != wanted:
-                note["note"] = (
-                    f"{wanted} already exists in the chat files: this file was saved "
-                    f"as {saved}. Nothing was overwritten. Name it {saved} in the "
-                    "answer."
-                )
-        # The link names the file actually saved.
-        receipt = dict(receipt, relative_path=saved)
-    else:
-        folder_id = str(folder["id"])
-        try:
-            revised = await publish_revision(
-                tools,
-                publisher,
-                document,
-                path,
-                folder_id,
-                delivered,
-                args["strategy"],
-                list(dict.fromkeys(versions)),
-                deadline,
-            )
-        except RevisionNotApproved as refused:
-            if refused.path not in tools.not_published:
-                tools.not_published.append(refused.path)
-            return dict(
-                not_published=dict(path=refused.path, reason=refused.reason),
-                note=NOT_APPROVED.format(path=refused.path, reason=refused.reason),
-            )
-        if revised is not None:
-            receipt, saved = revised
-            receipt = dict(receipt, relative_path=saved)
-            note["note"] = (
-                f"This change of {saved}, delivered earlier in this project, was "
-                f"saved as its new version after the person approved the overwrite "
-                f"(the earlier versions are kept). Name it {saved} in the answer, "
-                f"as the updated file."
-            )
-        else:
-            receipt = await publish_with_free_name(
-                lambda name: publisher.publish(
-                    document,
-                    name,
-                    args["strategy"],
-                    list(dict.fromkeys(versions)),
-                    folder["revision"],
-                    str(uuid4()),
-                    remaining(),
-                ),
-                path,
-                args["strategy"],
-            )
+    delivery = await deliver(
+        tools,
+        document,
+        path,
+        folder,
+        delivered,
+        args["strategy"],
+        list(dict.fromkeys(versions)),
+        deadline,
+    )
+    if isinstance(delivery, dict):
+        return delivery
+    receipt, note, revised = delivery
     if calculated:
         note["note"] = " ".join(filter(None, (note.get("note"), calculated)))
     if lacking:
@@ -1484,30 +1637,9 @@ async def publish(
     links = project_deliverable_links(
         receipt, execution.broker.org, execution.broker.project
     )
-    saved_name = str(receipt.get("relative_path") or path)
-    turn_files = getattr(tools, "turn_files", None)
-    if not isinstance(turn_files, dict):
-        turn_files = {}
-        tools.turn_files = turn_files
-    turn_files[str(path)] = turn_files[saved_name] = saved_name
-    if revised is None:
-        # Created by this turn: Atlas's own retries replace it freely.
-        created = getattr(tools, "turn_created", None)
-        if not isinstance(created, set):
-            created = set()
-            tools.turn_created = created
-        created.add(saved_name)
-    # One link per file: a later version of a file of this turn replaces the
-    # receipt of the earlier one.
-    tools.deliverables[:] = [
-        earlier
-        for earlier in tools.deliverables
-        if not (
-            isinstance(earlier, dict) and earlier.get("relative_path") == saved_name
-        )
-    ]
-    tools.deliverables.append(receipt)
-    # The workspace file this publication delivered (use_evidence.py).
+    record_delivery(tools, receipt, path, revised)
+    if from_workspace:
+        published_from_workspace(tools, used or str(path), made)
     use_evidence.delivered(tools, used, made)
     return dict(
         deliverable=receipt,
@@ -1535,6 +1667,199 @@ async def publish(
         # the plan and the closing may say of it (deliverable_check.py).
         verification=deliverable_check.verification(checked),
     )
+
+
+async def deliver(
+    tools: Any,
+    document: Any,
+    path: PurePosixPath,
+    folder: dict[str, Any],
+    delivered: dict[str, dict[str, Any]],
+    strategy: str,
+    versions: list[str],
+    deadline: float,
+) -> tuple[dict[str, Any], dict[str, str], Any] | dict[str, Any]:
+    """Publish a checked file: (receipt, note, revised), or the result of a
+    new version the person did not approve (project mode).
+
+    In the chat, a taken name becomes a numbered copy and a change of a
+    delivered file its next version; in project mode a new file takes the
+    next free name and a new version waits for the person's approval. Shared
+    by every kind of deliverable (documents, text files, images).
+    """
+    from services.orchestrator.terminal_client import ProjectPublisher
+    from services.retrieval.project_identity import ProjectError
+
+    execution = tools.execution
+
+    def remaining() -> float:
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError("document_tool_timeout")
+        return seconds
+
+    publisher = ProjectPublisher(execution)
+    note: dict[str, str] = {}
+    if getattr(tools, "numbered_copies", False):
+        # The hidden chat project: a taken name becomes a numbered copy, and a
+        # folder moved by another conversation's publication is retried.
+        from services.orchestrator.chat_file_names import (
+            folder_names,
+            folder_revision,
+            publish_copy,
+        )
+        from services.orchestrator.work_save import project_file_paths
+
+        folder_id = str(folder["id"])
+        existing = await project_file_paths(execution, folder_id)
+        revised = await publish_revision(
+            tools,
+            publisher,
+            document,
+            path,
+            folder_id,
+            existing,
+            strategy,
+            versions,
+            deadline,
+        )
+        if revised is not None:
+            receipt, saved = revised
+            note["note"] = (
+                f"This change of {saved}, delivered earlier in this conversation, "
+                f"was saved as its new version (the earlier versions are kept). "
+                f"Name it {saved} in the answer, as the updated file."
+            )
+        else:
+            from services.orchestrator.work_save import taken_names
+
+            # A chat has no folders: "deliverables/deck.pptx" (the model naming
+            # the folder) is saved and shown as deck.pptx.
+            wanted = path.name
+            try:
+                receipt, saved = await publish_copy(
+                    lambda name, revision: publisher.publish(
+                        document,
+                        name,
+                        strategy,
+                        versions,
+                        revision,
+                        str(uuid4()),
+                        remaining(),
+                    ),
+                    wanted,
+                    folder_names(existing, folder_id),
+                    lambda: folder_revision(execution, folder_id),
+                    lambda: taken_names(execution, folder_id),
+                )
+            except ProjectError as error:
+                if "path_conflict" not in error.args:
+                    raise
+                # Never the same bare refusal again and again (staging
+                # 2026-11-21: six path_conflict in a row, then no file).
+                raise ValueError(
+                    f"path_conflict: no free name was found for {wanted} among "
+                    "the chat files after several tries. Publish the same content "
+                    "once more with another, more specific file name."
+                ) from None
+            if saved != wanted:
+                note["note"] = (
+                    f"{wanted} already exists in the chat files: this file was saved "
+                    f"as {saved}. Nothing was overwritten. Name it {saved} in the "
+                    "answer."
+                )
+        # The link names the file actually saved.
+        receipt = dict(receipt, relative_path=saved)
+    else:
+        folder_id = str(folder["id"])
+        try:
+            revised = await publish_revision(
+                tools,
+                publisher,
+                document,
+                path,
+                folder_id,
+                delivered,
+                strategy,
+                versions,
+                deadline,
+            )
+        except RevisionNotApproved as refused:
+            if refused.path not in tools.not_published:
+                tools.not_published.append(refused.path)
+            return dict(
+                not_published=dict(path=refused.path, reason=refused.reason),
+                note=NOT_APPROVED.format(path=refused.path, reason=refused.reason),
+            )
+        if revised is not None:
+            receipt, saved = revised
+            receipt = dict(receipt, relative_path=saved)
+            note["note"] = (
+                f"This change of {saved}, delivered earlier in this project, was "
+                f"saved as its new version after the person approved the overwrite "
+                f"(the earlier versions are kept). Name it {saved} in the answer, "
+                f"as the updated file."
+            )
+        else:
+            receipt = await publish_with_free_name(
+                lambda name: publisher.publish(
+                    document,
+                    name,
+                    strategy,
+                    versions,
+                    folder["revision"],
+                    str(uuid4()),
+                    remaining(),
+                ),
+                path,
+                strategy,
+            )
+    return receipt, note, revised
+
+
+def record_delivery(
+    tools: Any, receipt: dict[str, Any], path: PurePosixPath, revised: Any
+) -> None:
+    """What the turn keeps of a publication: its names (a later publication
+    of the same file is its next version), the files it created, and one
+    receipt per file (a later version replaces the receipt of the earlier)."""
+    saved_name = str(receipt.get("relative_path") or path)
+    turn_files = getattr(tools, "turn_files", None)
+    if not isinstance(turn_files, dict):
+        turn_files = {}
+        tools.turn_files = turn_files
+    turn_files[str(path)] = turn_files[saved_name] = saved_name
+    if revised is None:
+        # Created by this turn: Atlas's own retries replace it freely.
+        created = getattr(tools, "turn_created", None)
+        if not isinstance(created, set):
+            created = set()
+            tools.turn_created = created
+        created.add(saved_name)
+    tools.deliverables[:] = [
+        earlier
+        for earlier in tools.deliverables
+        if not (
+            isinstance(earlier, dict) and earlier.get("relative_path") == saved_name
+        )
+    ]
+    tools.deliverables.append(receipt)
+
+
+def published_from_workspace(tools: Any, path: str, content: bytes) -> None:
+    """Record a workspace file this turn published, with the digest of the
+    bytes published: the end of the turn does not save it a second time
+    (work_save.designation), whether or not the use gate is on."""
+    from services.orchestrator import use_evidence
+
+    key = use_evidence.relative(path)
+    if not key:
+        return
+    published = getattr(tools, "published_workspace_files", None)
+    if not isinstance(published, dict):
+        published = {}
+        tools.published_workspace_files = published
+    published[key] = hashlib.sha256(content).hexdigest()
 
 
 def asked_title_set(tools: Any, path: PurePosixPath, content: Content) -> Content:

@@ -61,18 +61,25 @@ SIDE = 768
 QUALITY = 85
 
 DESCRIPTION = (
-    "Draw pictures for a document, one per item, before writing the document. "
-    "Use it whenever the requested file is to show pictures, illustrations, "
-    "drawings or photos of things (a picture book, a menu with each dish, "
-    "slides presenting animals, a catalogue): emoji and symbols are not "
-    "pictures, use them only when the person asks for emoji. Give each item a "
+    "Draw pictures with the open image model, one per item, and keep them for "
+    "this conversation. Use it whenever the person wants pictures, "
+    "illustrations, drawings or photos of things: in a file (a picture book, a "
+    "menu with each dish, slides presenting animals, a catalogue) or as image "
+    "files of their own (a poster, an illustration, the panels of a comic). "
+    "Emoji and symbols are not pictures: use them only when the person asks for "
+    "emoji. The fields are items (1 to 16, each with label, description and "
+    "optional text) and optional style; nothing else. Give each item a "
     "short label (the word or name as the document shows it) and a "
     "description in English of what the picture shows, concrete and visual; "
     "give the common look (style) once. A picture holds no writing: titles, "
     "dates and names go in the document's text; set text only when the "
     "person asks for words inside the picture. The tool returns a reference per "
     "picture drawn: place each one in its section of publish_document as a "
-    "Markdown line ![label](reference), and nowhere else. Pictures take about "
+    "Markdown line ![label](reference); or deliver it as an image file with "
+    "publish_document, path name.png (or .jpg, .webp) and the reference as "
+    "content. Each picture is also saved in the workspace (workspace_path) for "
+    "a command to compose (several panels in one strip, a poster with its "
+    "title set in the layout), the result then published by its path. Pictures take about "
     "25 seconds each: the tool draws what fits in the time of this turn and "
     "names the items left with the time they need; deliver the document with "
     "the pictures drawn, say which are missing and offer to continue. Calling "
@@ -156,6 +163,50 @@ class MakePictures(BaseModel):
 
     items: list[Item] = Field(min_length=1, max_length=16)
     style: str = Field(default="", max_length=300)
+
+
+# What a refused call is told: the whole expected shape, with its limits.
+EXPECTED = (
+    "make_pictures takes exactly these fields: items, a list of 1 to 16 "
+    "objects, each with label (1 to 120 characters: the item as the file or "
+    "caption names it), description (1 to 600 characters, in English: what the "
+    "picture shows) and optional text (at most 120 characters: words drawn "
+    "inside the picture, only when the person asks for them); and optional "
+    "style (at most 300 characters: the shared look). No other field, at the "
+    "top or in an item: a layout, a size, a format or a file name belongs to "
+    "the file that shows the pictures (publish_document, or a command that "
+    "composes them)."
+)
+
+
+def arguments_of(arguments: str) -> MakePictures:
+    """The call's arguments, or a refusal stating the expected schema.
+
+    A standalone comic asked with extra keys (panels, layout, aspect ratio)
+    came back with pydantic's six raw errors and the turn stopped (production
+    383): the refusal names what is wrong and the whole expected shape."""
+    from pydantic import ValidationError
+
+    from services.orchestrator.project_document_input import explain
+
+    try:
+        value = json.loads(arguments)
+    except ValueError:
+        raise ValueError(
+            "invalid_arguments: the arguments are not JSON. " + EXPECTED
+        ) from None
+    try:
+        return MakePictures.model_validate(value)
+    except ValidationError as error:
+        found = explain(error, MakePictures).removeprefix(
+            "Invalid document arguments. "
+        )
+        raise ValueError(
+            "invalid_arguments: "
+            + found.removesuffix(" Correct these fields and call the tool again.")
+            + " "
+            + EXPECTED
+        ) from None
 
 
 def enabled() -> bool:
@@ -292,15 +343,25 @@ def _purge(root: Path, now: float) -> None:
             continue
 
 
-def _save(folder: Path, key: str, label: str, jpeg: bytes, checked: str) -> str:
+def _save(
+    folder: Path,
+    key: str,
+    label: str,
+    jpeg: bytes,
+    checked: str,
+    original: bytes = b"",
+) -> str:
+    """Keep a picture: the JPEG documents place, and the drawn PNG (original)
+    an image file delivers at its full size."""
     root = folder.parent
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     folder.mkdir(exist_ok=True, mode=0o700)
     reference = "picture-" + os.urandom(6).hex()
-    path = folder / (reference + ".jpg")
-    with path.open("xb") as output:
-        os.fchmod(output.fileno(), 0o600)
-        output.write(jpeg)
+    kept = [(".jpg", jpeg)] + ([(".png", original)] if original else [])
+    for suffix, raw in kept:
+        with (folder / (reference + suffix)).open("xb") as output:
+            os.fchmod(output.fileno(), 0o600)
+            output.write(raw)
     index = _index(folder)
     index[key] = {"reference": reference, "label": label, "checked": checked}
     staged = folder / "index.json.tmp"
@@ -322,6 +383,54 @@ def resolve(tools: Any, reference: str) -> bytes:
             "by make_pictures in this conversation"
         )
     return path.read_bytes()
+
+
+def original(tools: Any, reference: str) -> bytes:
+    """A picture of this conversation at the size it was drawn (PNG), else
+    the JPEG documents place (pictures kept before originals were)."""
+    jpeg = resolve(tools, reference)
+    folder = conversation_dir(tools)
+    path = folder / (reference + ".png") if folder is not None else None
+    if path is not None and path.is_file() and not path.is_symlink():
+        return path.read_bytes()
+    return jpeg
+
+
+# Where the pictures of a call are saved in the workspace.
+WORKSPACE_FOLDER = "pictures"
+WORKSPACE_SECONDS = 20.0
+
+
+async def workspace_copies(
+    tools: Any, pictures: list[dict[str, Any]], end: float
+) -> None:
+    """Save each picture in the workspace (pictures/<reference>.png) and name
+    the path in its result: a command composes them (panels into one strip, a
+    title set on a poster), and the image built is published by its path.
+    Without a workspace writer, or out of time, the references still serve."""
+    workspace = getattr(tools, "workspace", None)
+    write = getattr(workspace, "write_bytes", None)
+    if not callable(write):
+        return
+    from services.orchestrator.image_deliverables import converted
+
+    for picture in pictures:
+        left = end - time.monotonic()
+        if left < 2:
+            return
+        reference = str(picture.get("reference", ""))
+        path = f"{WORKSPACE_FOLDER}/{reference}.png"
+        try:
+            raw = await asyncio.to_thread(converted, original(tools, reference), ".png")
+            await write(path, raw, min(WORKSPACE_SECONDS, left))
+        except Exception as error:  # noqa: BLE001 - the reference still serves
+            logging.getLogger(__name__).warning(
+                json.dumps(
+                    {"event": "picture_copy_failed", "error": type(error).__name__}
+                )
+            )
+            continue
+        picture["workspace_path"] = path
 
 
 def described(tools: Any) -> dict[str, dict[str, str]]:
@@ -348,6 +457,22 @@ def _jpeg(png_base64: str) -> bytes:
         output = io.BytesIO()
         picture.save(output, "JPEG", quality=QUALITY, optimize=True)
         return output.getvalue()
+
+
+def _png(png_base64: str) -> bytes:
+    """The drawn picture as PNG bytes; empty when it is not a readable image."""
+    from PIL import Image
+
+    try:
+        raw = base64.b64decode(png_base64, validate=True)
+        with Image.open(io.BytesIO(raw)) as image:
+            if image.format == "PNG":
+                return raw
+            output = io.BytesIO()
+            image.save(output, "PNG")
+            return output.getvalue()
+    except (OSError, ValueError):
+        return b""
 
 
 STATUS = {
@@ -404,9 +529,16 @@ def _deadline(tools: Any, timeout: float, started: float) -> float:
 
 
 async def execute(
-    tools: Any, arguments: str, timeout: float, *, server: Any = None, call: Any = None
+    tools: Any,
+    arguments: str,
+    timeout: float,
+    *,
+    server: Any = None,
+    call: Any = None,
+    copies: bool = True,
 ) -> dict[str, Any]:
-    """Draw, check and keep the pictures; server and call are injectable."""
+    """Draw, check and keep the pictures; server and call are injectable;
+    copies saves them in the workspace too (workspace_copies)."""
     from services.orchestrator.pictures import cpu_checks
     from services.orchestrator.pictures import cpu_server as default_server
     from services.orchestrator.pictures.cpu_turn import shown
@@ -422,7 +554,7 @@ async def execute(
     server = server or default_server
     call = call or _gateway
     started = time.monotonic()
-    request = MakePictures.model_validate(json.loads(arguments))
+    request = arguments_of(arguments)
     folder = conversation_dir(tools)
     if folder is None:
         raise ValueError("pictures_unavailable: this turn has no conversation")
@@ -556,7 +688,13 @@ async def execute(
                 break
             continue
         reference = await asyncio.to_thread(
-            _save, folder, key, item.label, _jpeg(picture.image), verdict
+            _save,
+            folder,
+            key,
+            item.label,
+            _jpeg(picture.image),
+            verdict,
+            _png(picture.image),
         )
         results[position] = dict(
             label=item.label, reference=reference, checked=verdict, reused=False
@@ -585,8 +723,11 @@ async def execute(
     if isinstance(pending, list):
         # Neither kind can be repaired in this turn: the answer says them.
         pending[:] = left_items + omitted
+    kept = [r for r in results if "reference" in r]
+    if copies:
+        await workspace_copies(tools, kept, end)
     output: dict[str, Any] = dict(
-        pictures=[r for r in results if "reference" in r],
+        pictures=kept,
         seconds_per_picture=round(per_picture, 1),
     )
     notes = []
@@ -906,7 +1047,7 @@ async def _prepare(
     )
     try:
         result = await execute(
-            tools, arguments, max(0.0, budget), server=server, call=call
+            tools, arguments, max(0.0, budget), server=server, call=call, copies=False
         )
     except ValueError as error:
         if shown is not None:

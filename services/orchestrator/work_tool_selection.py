@@ -47,6 +47,13 @@ SCHEDULED_DELIVERY = "publish_scheduled_file"
 # extras have yielded theirs. The other group tools then yield from the end of
 # the group, whose order lists the essential tools first.
 YIELD_FIRST = ("compare_documents", "convert_document")
+# Owner rule (2026-12-27): a capability available for one scenario is findable
+# and usable for any other; a group presents tools in batches (the gateway's
+# 16 declarations), it never withholds one. Publication (images included) and
+# pictures are added "for reach" to the groups that do not centre on them
+# (WorkToolSelection.reach): declared while there is room, they yield before
+# the extras, and are kept when they are the focus (or, for a delivery tool,
+# while the file is pending).
 GROUPS: dict[str, tuple[str, ...]] = {
     # The user's own machines are set up in the conversation, so their tools sit
     # with the commands that use them (owner decision 2026-11-11).
@@ -263,7 +270,10 @@ class WorkToolSelection:
             self.groups["connectors"] = connector_tools.NAMES
         from services.orchestrator.work_pictures import enabled as pictures_enabled
 
-        if pictures_enabled():
+        # The tools a group offers for reach, by group (reach()).
+        self.reachable: dict[str, set[str]] = {}
+        pictures = pictures_enabled()
+        if pictures:
             # A document that shows pictures draws them first (work_pictures.py).
             for name in ("documents", "presentations"):
                 self.groups[name] = (*self.groups[name], "make_pictures")
@@ -339,6 +349,14 @@ class WorkToolSelection:
                             if tool not in tools and tool in self.catalog
                         ),
                     )
+        for name in list(self.groups):
+            if "write_file" not in self.groups[name]:
+                continue
+            # A group that writes files delivers them, images included
+            # (image_deliverables.py), and draws the pictures they show.
+            self.reach(name, "publish_document")
+            if pictures:
+                self.reach(name, "make_pictures")
         switch_schema = Switch.model_json_schema()
         switch_schema["properties"]["group"]["enum"] = [
             g for g in self.groups if g not in {"remote", "research"}
@@ -365,6 +383,17 @@ class WorkToolSelection:
                     "to keep it declared when the list is full",
                     1,
                 )
+        reach = self.catalog["switch_tool_group"]["function"]
+        # Said with the declarations that keep what may run (the earlier
+        # five-slot cut, ATLAS_DELIVERY_TOOLS_DECLARED=0, keeps its wording).
+        if isinstance(reach, dict) and delivery_tools_declared():
+            reach["description"] += (
+                " Every group that writes or publishes files also publishes "
+                "them, images included (publish_document)"
+                + (" and draws pictures (make_pictures)" if pictures else "")
+                + "; a tool of a group that is not declared in this step is "
+                "declared by switching to that group with the tool as focus."
+            )
         if "connectors" in self.groups:
             switch = self.catalog["switch_tool_group"]["function"]
             if isinstance(switch, dict):
@@ -378,6 +407,13 @@ class WorkToolSelection:
             self.enable_remote()
         if self.research_enabled:
             self.enable_research()
+
+    def reach(self, group: str, tool: str) -> None:
+        """Offer tool in group for reach, when the group lacks it."""
+        if tool in self.groups[group]:
+            return
+        self.groups[group] = (*self.groups[group], tool)
+        self.reachable.setdefault(group, set()).add(tool)
 
     def offered_groups(self) -> list[str]:
         return [
@@ -513,11 +549,17 @@ class WorkToolSelection:
         Kept whatever the room: the delivery tools of a group that builds files,
         the tools that use the file while it is pending (the harness names them
         as the next call: work_delivery.next_call), and the focus. When the list
-        does not fit, the extras yield first (the last one first, a scheduled
-        publication never), then YIELD_FIRST, then the other group tools from the
-        end of the group.
+        does not fit, the tools offered for reach yield first (reach: kept as
+        the focus, and a delivery tool while the file is pending), then the
+        extras (the last one first, a scheduled publication never), then
+        YIELD_FIRST, then the other group tools from the end of the group.
         """
-        kept = {name for name in group if name in DELIVERY}
+        reachable = getattr(self, "reachable", {}).get(group_name, set())
+        kept = {
+            name
+            for name in group
+            if name in DELIVERY and (name not in reachable or pending)
+        }
         if not self.builds_files(group_name):
             kept = set()
         if pending:
@@ -527,6 +569,13 @@ class WorkToolSelection:
         selected = list(group)
         extras = list(extra)
         while len(CORE) + len(extras) + len(selected) > GATEWAY_CAPACITY:
+            offered = [
+                name for name in selected if name in reachable and name not in kept
+            ]
+            if offered:
+                # Declared again by a switch with it as focus (reach).
+                selected.remove(offered[-1])
+                continue
             yielding_extras = [name for name in extras if name != SCHEDULED_DELIVERY]
             if yielding_extras:
                 extras.remove(yielding_extras[-1])
@@ -598,13 +647,21 @@ class WorkToolSelection:
         self.shown = self.names
         return [self.catalog[name] for name in self.shown]
 
+    def own_tools(self, group: str) -> tuple[str, ...]:
+        """A group's tools without those it offers only for reach."""
+        offered = getattr(self, "reachable", {}).get(group, set())
+        return tuple(name for name in self.groups.get(group, ()) if name not in offered)
+
     def builds_files(self, group: str) -> bool:
         """Whether a group can produce the pending file: it publishes one, or it
         writes and runs a script whose office file is saved to the project
         (work_save.office_preview). The script route was refused while a file
         was pending, and the turn repeated the switch until it was stopped
-        (production 368, a budget workbook)."""
-        tools = self.groups.get(group, ())
+        (production 368, a budget workbook). Judged on the group's own tools:
+        the publication a group offers for reach (the files group) delivers a
+        file from there, while a pending file still keeps the turn in a group
+        made to build it."""
+        tools = self.own_tools(group)
         return "publish_document" in tools or (
             "write_file" in tools and "run_command" in tools
         )
@@ -642,7 +699,7 @@ class WorkToolSelection:
         # 2026-11-11, a CSV with no link and a Markdown file for a PDF request).
         origin = (
             current
-            if "publish_document" in self.groups.get(current, ())
+            if "publish_document" in self.own_tools(current)
             else self.research_origin
             if current == "research"
             else None
