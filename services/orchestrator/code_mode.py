@@ -230,6 +230,7 @@ WORK_FAILURE = {
         "provider": "the AI model service returned an error{detail}; the request is fine and can be sent again as it is for another try",
         "limit": "a usage limit of the AI model service was reached{detail}; this is a limit, not an outage, and the work can be tried again later",
         "project_gone": "the project or conversation this work was in was removed during the turn; nothing was delivered, and sending the request again starts it over",
+        "changed_elsewhere": "a file this work started from was changed elsewhere in the meantime; the files linked above are saved",
     },
     "fr": {
         "template": "Le travail n'a pas abouti : {reason}.",
@@ -246,6 +247,7 @@ WORK_FAILURE = {
         "provider": "le service de modèles d'IA a renvoyé une erreur{detail} ; la demande n'est pas en cause et peut être renvoyée telle quelle pour un nouvel essai",
         "limit": "une limite d'utilisation du service de modèles d'IA a été atteinte{detail} ; c'est une limite, pas une panne, et le travail pourra être relancé plus tard",
         "project_gone": "le projet ou la conversation dans lequel ce travail se trouvait a été supprimé pendant le tour ; rien n'a été livré, et renvoyer la demande la relance",
+        "changed_elsewhere": "un fichier dont ce travail partait a été modifié ailleurs entre-temps ; les fichiers en lien ci-dessus sont enregistrés",
     },
     "de": {
         "template": "Die Arbeit wurde nicht abgeschlossen: {reason}.",
@@ -262,6 +264,7 @@ WORK_FAILURE = {
         "provider": "der KI-Modelldienst hat einen Fehler zurückgegeben{detail}; an der Anfrage liegt es nicht, sie kann unverändert erneut gesendet werden",
         "limit": "ein Nutzungslimit des KI-Modelldienstes wurde erreicht{detail}; das ist ein Limit, keine Störung, und die Arbeit kann später erneut versucht werden",
         "project_gone": "das Projekt oder die Unterhaltung, in dem diese Arbeit lief, wurde während des Durchgangs entfernt; nichts wurde geliefert, und erneutes Senden startet sie neu",
+        "changed_elsewhere": "eine Datei, von der diese Arbeit ausging, wurde inzwischen an anderer Stelle geändert; die oben verlinkten Dateien sind gespeichert",
     },
     "es": {
         "template": "El trabajo no se completó: {reason}.",
@@ -278,6 +281,7 @@ WORK_FAILURE = {
         "provider": "el servicio de modelos de IA devolvió un error{detail}; la solicitud no es la causa y se puede enviar de nuevo tal cual para otro intento",
         "limit": "se alcanzó un límite de uso del servicio de modelos de IA{detail}; es un límite, no una avería, y el trabajo se puede intentar de nuevo más tarde",
         "project_gone": "el proyecto o la conversación en la que estaba este trabajo se eliminó durante el turno; no se entregó nada, y reenviar la solicitud la inicia de nuevo",
+        "changed_elsewhere": "un archivo del que partía este trabajo se modificó en otro lugar mientras tanto; los archivos enlazados arriba están guardados",
     },
     "it": {
         "template": "Il lavoro non è stato completato: {reason}.",
@@ -294,6 +298,7 @@ WORK_FAILURE = {
         "provider": "il servizio dei modelli di IA ha restituito un errore{detail}; la richiesta non è la causa e può essere inviata di nuovo così com'è per un altro tentativo",
         "limit": "è stato raggiunto un limite di utilizzo del servizio dei modelli di IA{detail}; è un limite, non un guasto, e il lavoro potrà essere ritentato più tardi",
         "project_gone": "il progetto o la conversazione in cui si trovava questo lavoro è stato rimosso durante il turno; non è stato consegnato nulla e inviare di nuovo la richiesta la riavvia",
+        "changed_elsewhere": "un file da cui partiva questo lavoro è stato modificato altrove nel frattempo; i file collegati sopra sono salvati",
     },
 }
 
@@ -304,6 +309,23 @@ def mark_project_gone(item: Interaction) -> None:
     item.state = "failed"
     item.work_failure = dict(category=PROJECT_GONE, answer="", question="")
     item.erreurs.append(PROJECT_GONE)
+
+
+def mark_saved_then_changed(
+    item: Interaction, saved: list[str], reason: str, lang: str
+) -> None:
+    """A turn stopped by a conflict after it saved files says what it saved.
+
+    The write had succeeded, then the turn was shown "failed: revision
+    conflict" with no word of the saved file (production 2026-12-27). The
+    answer gives the saved files first, then why the work stopped.
+    """
+    item.state = "failed"
+    item.erreurs.append(reason)
+    item.work_failure = dict(
+        category="changed_elsewhere", answer="\n\n".join(saved), question=""
+    )
+    item.reponse = work_failure_reply(item, lang) or item.reponse
 
 
 # A Work turn the model service stopped is said as such, with what failed
@@ -1940,7 +1962,22 @@ async def process_work(
     except ProjectError as exc:
         if exc.status == 404 or exc.body["error"] == "not_found":
             mark_project_gone(item)
-        raise
+            raise
+        if exc.body["error"] != "revision_conflict" or not tools.deliverables:
+            raise
+        from services.orchestrator.file_results import project_deliverable_links
+
+        mark_saved_then_changed(
+            item,
+            [
+                project_deliverable_links(
+                    receipt, broker.org, broker.project, request.lang
+                )
+                for receipt in tools.deliverables
+            ],
+            "revision_conflict",
+            request.lang,
+        )
     finally:
         item.verification = tools.verification.status().model_dump()
         renewal.cancel()

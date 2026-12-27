@@ -461,11 +461,10 @@ class ProjectIntegrationTests(unittest.TestCase):
         self.assertEqual(decisions, [{"allow": False, "action_digest": "a" * 64}])
         self.approvals[0]["expires_at"] = "2000-01-01T00:00:00Z"
         self.page.reload()
-        expect(
-            self.page.locator("[data-approval]").get_by_role(
-                "button", name="Accepter", exact=True
-            )
-        ).to_be_disabled()
+        # An expired request is shown expired, without buttons to press.
+        expired = self.page.locator("[data-approval]")
+        expect(expired).to_have_attribute("data-decision", "expired")
+        expect(expired.get_by_role("button")).to_have_count(0)
 
     def test_instructions_and_removals_are_done_at_once_without_a_model(self) -> None:
         writes: list[tuple[str, str, str | None, object]] = []

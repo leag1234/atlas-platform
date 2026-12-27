@@ -2481,6 +2481,160 @@ class ProjectDeliverableTests(ProjectWorkTests):
             {r["deliverable"]["file_version_id"] for r in (replies[0], replies[2])},
         )
 
+    def test_a_turn_keeps_its_own_approved_version_of_a_base_file(self) -> None:
+        """A turn that saves an approved new version of one of its base files
+        does not take its own write for a foreign change: its progress events,
+        renewal and end-of-turn check still pass (production 2026-12-27, the
+        turn was shown failed with "revision conflict" after the file was
+        saved). The approval card's last event carries the recorded decision.
+        A change by anyone else, or by another session, is still a conflict."""
+        from services.orchestrator.code_api import ExecutionBroker
+        from services.orchestrator.code_mode import WorkExecution
+        from services.orchestrator.code_tools import WorkTools
+        from services.orchestrator.code_worker import perform
+        from services.orchestrator.loop import Call
+        from services.retrieval.project_work import Work
+
+        self.publication_setup()
+        other_session = self.session["id"]
+        with store(self.app_dsn).scope(
+            self.identity("editor"), self.org, self.project
+        ) as scope:
+            files = ProjectFiles(scope)
+            delivered = scope.project_data["deliverables_folder_id"]
+            survey = files.create_file(
+                delivered,
+                "Harbour_Survey.md",
+                b"# Harbour survey\n\nTide gauges: four.\n",
+                files.get("folder", delivered)["revision"],
+                origin="work",
+            )
+            inputs = files.folder(
+                dict(name="Inputs", locality="server", model_use="allow")
+            )
+            readings = files.create_file(
+                inputs["id"], "gauges.txt", b"Gauge readings, week one", 0
+            )
+        created = self.request(
+            "POST",
+            self.project_path() + "/work-sessions",
+            "editor",
+            dict(
+                conversation_id=self.conversation,
+                folder_ids=[delivered, inputs["id"]],
+                base_versions=[
+                    dict(file_id=f["id"], version_id=f["version_id"])
+                    for f in (survey, readings)
+                ],
+            ),
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        self.session = created.json()
+        acquired = self.acquire()
+        self.assertEqual(acquired.status_code, 200, acquired.text)
+        execution = WorkExecution(
+            ExecutionBroker("editor", self.org, self.project),
+            acquired.json()["session"],
+            self.turn_id,
+        )
+        decided: list[dict[str, Any]] = []
+
+        def allow(approval: dict[str, Any]) -> None:
+            session = self.request(
+                "GET",
+                self.project_path() + "/work-sessions/" + self.session["id"],
+                "editor",
+            ).json()
+            digest = next(
+                a["action_digest"]
+                for a in session["pending_approvals"]
+                if a["id"] == approval["id"]
+            )
+            reply = self.request(
+                "POST",
+                self.project_path() + "/approvals/" + approval["id"] + "/decision",
+                "editor",
+                dict(allow=True, action_digest=digest),
+                key="decision-" + approval["id"],
+            )
+            self.assertEqual(reply.status_code, 200, reply.text)
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(
+                os.environ,
+                {
+                    "ATLAS_RETRIEVAL_URL": self.retrieval_url,
+                    "ATLAS_PROJECT_IDENTITY_SECRET": os.urandom(32).hex(),
+                },
+            ),
+        ):
+            workspace = MagicMock()
+            workspace.invoke = AsyncMock(
+                side_effect=lambda name, data, timeout: perform(
+                    Path(directory), name, data
+                )
+            )
+            project = WorkTools(workspace, execution)
+            emit = project.emit
+
+            async def answered(kind: str, **event: Any) -> Any:
+                if kind == "approval" and event.get("status") == "running":
+                    await asyncio.to_thread(allow, event["output"]["approval"])
+                if kind == "approval" and event.get("status") == "completed":
+                    decided.append(event["output"]["approval"])
+                return await emit(kind, **event)
+
+            project.emit = answered  # type: ignore[method-assign]
+            reply = asyncio.run(
+                project.execute(
+                    Call(
+                        str(uuid4()),
+                        "publish_document",
+                        json.dumps(
+                            dict(
+                                path="Harbour_Survey.md",
+                                content="# Harbour survey\n\nTide gauges: five.\n",
+                                sources=[],
+                                strategy="edited_in_place",
+                            )
+                        ),
+                    ),
+                    60,
+                )
+            )
+        self.assertNotIn("error", reply, reply)
+        published: Any = reply["deliverable"]
+        own = published["file_version_id"]
+        self.assertNotEqual(own, survey["version_id"])
+        # The card's last event says what was decided, never "pending".
+        self.assertEqual([a["decision"] for a in decided], ["allowed"])
+        self.assertEqual(decided[0]["action_kind"], "overwrite")
+        # The turn goes on and ends cleanly after its own write.
+        for operation in ("renew", "check"):
+            answer = self.turn(operation)
+            self.assertEqual(answer.status_code, 200, answer.text)
+        with store(self.app_dsn).scope(
+            self.identity("editor"), self.org, self.project
+        ) as scope:
+            work = Work(scope)
+            self.assertTrue(
+                work.published_here(self.session["id"], survey["version_id"], own)
+            )
+            # Another session's view of the same chain: not its publication.
+            self.assertFalse(
+                work.published_here(other_session, survey["version_id"], own)
+            )
+            # Someone else changes the other base file.
+            files = ProjectFiles(scope)
+            current = files.get("file", readings["id"])
+            version = files.add_version(current, b"Gauge readings, week two")
+            current.update(version_id=version["id"])
+            files.save(current)
+        conflict = self.turn("renew")
+        self.assertEqual(conflict.status_code, 409, conflict.text)
+        self.assertEqual(conflict.json()["error"], "revision_conflict")
+
     def test_web_pages_declared_as_sources_are_ignored_not_refused(self) -> None:
         """Staging corpus 2026-11-12: a researched report listed its web pages
         as sources with invented identifiers and was refused twice."""

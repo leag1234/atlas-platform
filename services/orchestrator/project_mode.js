@@ -798,22 +798,35 @@ const atlasId = () =>
     renderTurns();
     transcript.querySelectorAll('details[data-steps]').forEach(n => {n.open = opened.has(n.dataset.steps);});
     activity.replaceChildren();
-    const approvals = new Map();
+    const approvals = new Map(), asked = new Map();
     for (const event of [...events.values()].sort((a,b) => a.seq - b.seq)) {
       if (!turns.some(turn => turn.request_id === event.request_id) && !liveRequests.has(event.request_id)) continue;
       if (event.conversation_id && event.conversation_id !== scope.conversation) continue;
-      if (event.version && event.output?.approval) approvals.set(event.output.approval.id, event.output.approval);
+      if (event.version && event.output?.approval) { approvals.set(event.output.approval.id, event.output.approval); asked.set(event.output.approval.id, event.request_id); }
     }
-    for (const value of approvals.values()) activity.append(approval(value));
+    for (const [id, value] of approvals) activity.append(approval(value, turns.some(turn => turn.request_id === asked.get(id) && ['completed','failed','cancelled'].includes(turn.state))));
+  }
+  // A card shows the decision as recorded: the latest event's, else the work
+  // session's record. A request no longer pending in its own session, once its
+  // turn has finished, is closed: a card kept "pending" with dead buttons after
+  // the person had answered (production 2026-12-27).
+  function approvalDecision(value, finished) {
+    if (value.decision !== 'pending') return value.decision;
+    const recorded = session?.id === value.session_id ? (session.pending_approvals || []).find(a => a.id === value.id) : undefined;
+    if (recorded && recorded.decision !== 'pending') return recorded.decision;
+    if (Date.parse((recorded || value).expires_at) <= Date.now()) return 'expired';
+    return recorded || !finished || !session ? 'pending' : 'approvalClosed';
   }
   function refreshApprovals() {
     if (!root) return;
     const pending = new Set((session?.pending_approvals || []).filter(value => value.decision === 'pending' && Date.parse(value.expires_at) > Date.now()).map(value => value.id));
     root.querySelectorAll('[data-approval]').forEach(card => card.querySelectorAll('button').forEach(control => { control.disabled = card.dataset.decided === 'true' || !pending.has(card.dataset.approval); }));
   }
-  function approval(value) {
-    const card = node('section', null, 'atlas-project-approval'); card.dataset.approval = value.id;
-    card.append(node('strong', t('approvals')), node('p', `${t(value.action_kind)} · ${value.paths.join(', ')}`), node('p', `${t(value.destination.kind)} · ${value.maximum_bytes} ${t('bytes')}`), node('p', `${t('expires')}: ${new Intl.DateTimeFormat(window.atlasProjectLocale.language(),{dateStyle:'short',timeStyle:'short'}).format(new Date(value.expires_at))}`));
+  function approval(value, finished = false) {
+    const decision = approvalDecision(value, finished), decided = decision !== 'pending';
+    const card = node('section', null, 'atlas-project-approval'); card.dataset.approval = value.id; card.dataset.decision = decision;
+    if (decided) card.dataset.decided = 'true';
+    card.append(node('strong', decided ? `${t(value.action_kind)} · ${t(decision === 'allowed' ? 'approved' : decision)}` : t('approvals')), node('p', `${t(value.action_kind)} · ${value.paths.join(', ')}`), node('p', `${t(value.destination.kind)} · ${value.maximum_bytes} ${t('bytes')}`), node('p', `${t('expires')}: ${new Intl.DateTimeFormat(window.atlasProjectLocale.language(),{dateStyle:'short',timeStyle:'short'}).format(new Date(value.expires_at))}`));
     let alwaysAllow;
     if (value.remote) {
       const remote = value.remote;
@@ -835,14 +848,14 @@ const atlasId = () =>
       }
       card.append(changes);
     }
-    if (value.decision !== 'pending') { card.dataset.decided = 'true'; card.append(node('p', t(value.decision))); }
+    if (decided) return card;
     for (const allow of [true, false]) {
       const b = button(allow ? 'accept' : 'deny', async () => {
         root.querySelectorAll('[data-approval]').forEach(other => { if (other.dataset.approval === value.id) { other.dataset.decided = 'true'; other.querySelectorAll('button').forEach(control => { control.disabled = true; }); } });
         try { await api(base() + '/approvals/' + value.id + '/decision', 'POST', { allow, action_digest: value.action_digest, ...(value.remote ? { always_allow: allow && alwaysAllow.checked } : {}) }); card.append(node('p', t('approveRecorded'))); }
         catch (error) { card.append(node('p', t('failure'))); throw error; }
       });
-      b.disabled = value.decision !== 'pending' || !(session?.pending_approvals || []).some(a => a.id === value.id && a.decision === 'pending' && Date.parse(a.expires_at) > Date.now()); card.append(b);
+      b.disabled = !(session?.pending_approvals || []).some(a => a.id === value.id && a.decision === 'pending' && Date.parse(a.expires_at) > Date.now()); card.append(b);
     }
     return card;
   }

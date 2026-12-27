@@ -70,9 +70,85 @@ fn destination(url: &Url, proposed: &PathBuf) -> PathBuf {
     candidate
 }
 
+/// Where a download went, once it ended: in the log, and to the page as an `atlas-download`
+/// event (`detail.url`, `detail.saved`, `detail.path`), so the interface can say so.
+fn downloaded(app: &AppHandle, url: &Url, path: Option<&PathBuf>, success: bool) {
+    let saved = success && path.is_some_and(|p| p.exists());
+    let shown = path.map(|p| p.display().to_string()).unwrap_or_default();
+    eprintln!("atlas-desktop download {} {} -> {}", if saved { "saved" } else { "failed" }, url.path(), shown);
+    if let Some(window) = app.get_webview_window(MAIN) {
+        let detail = serde_json::json!({ "url": url.as_str(), "saved": saved, "path": shown });
+        let _ = window.eval(format!("window.dispatchEvent(new CustomEvent('atlas-download', {{ detail: {detail} }}));"));
+    }
+}
+
+static WINDOWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+
+/// A page of the server asked for a new window (a link with `target="_blank"`, `window.open`).
+/// WebKit's own window for it has no download handler: a file link opened a blank window and
+/// saved nothing (Atlas Desktop, 2026-12-27). The window is an Atlas window instead, with the
+/// same rules as the main one. It stays hidden until a page is shown in it, so a file only
+/// lands in the downloads folder and the window closes once the download ended.
+fn popup(app: &AppHandle, url: &Url, features: tauri::webview::NewWindowFeatures) -> NewWindowResponse<tauri::Wry> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use tauri::webview::PageLoadEvent;
+    let label = format!("page-{}", WINDOWS.fetch_add(1, Ordering::Relaxed));
+    let shown = Arc::new(AtomicBool::new(false));
+    let (nav, opener, saver) = (app.clone(), app.clone(), app.clone());
+    let (loaded, ended) = (shown.clone(), shown.clone());
+    let built = WebviewWindowBuilder::new(app, &label, WebviewUrl::External("about:blank".parse().expect("blank page")))
+        .window_features(features)
+        .title("Atlas")
+        .visible(false)
+        .on_navigation(move |url| {
+            let stay = ours(&nav, url);
+            if !stay {
+                elsewhere(url);
+            }
+            stay
+        })
+        .on_new_window(move |url, features| {
+            if ours(&opener, &url) {
+                popup(&opener, &url, features)
+            } else {
+                elsewhere(&url);
+                NewWindowResponse::Deny
+            }
+        })
+        .on_page_load(move |window, payload| {
+            if payload.event() == PageLoadEvent::Started && payload.url().scheme() != "about" && !loaded.swap(true, Ordering::Relaxed) {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        })
+        .on_download(move |webview, event| {
+            match event {
+                DownloadEvent::Requested { url, destination: to } => *to = destination(&url, to),
+                DownloadEvent::Finished { url, path, success } => {
+                    downloaded(&saver, &url, path.as_ref(), success);
+                    if !ended.load(Ordering::Relaxed) {
+                        let _ = webview.window().close();
+                    }
+                }
+                _ => {}
+            }
+            true
+        })
+        .build();
+    match built {
+        Ok(window) => NewWindowResponse::Create { window },
+        Err(why) => {
+            eprintln!("atlas-desktop window {} not opened: {why}", url.path());
+            NewWindowResponse::Deny
+        }
+    }
+}
+
 fn open_main(app: &AppHandle) -> tauri::Result<()> {
     let nav = app.clone();
-    let popup = app.clone();
+    let opener = app.clone();
+    let saver = app.clone();
     WebviewWindowBuilder::new(app, MAIN, start_url(app))
         .title("Atlas")
         .inner_size(1200.0, 820.0)
@@ -89,17 +165,19 @@ fn open_main(app: &AppHandle) -> tauri::Result<()> {
             }
             stay
         })
-        .on_new_window(move |url, _features| {
-            if ours(&popup, &url) {
-                NewWindowResponse::Allow
+        .on_new_window(move |url, features| {
+            if ours(&opener, &url) {
+                popup(&opener, &url, features)
             } else {
                 elsewhere(&url);
                 NewWindowResponse::Deny
             }
         })
-        .on_download(|_webview, event| {
-            if let DownloadEvent::Requested { url, destination: to } = event {
-                *to = destination(&url, to);
+        .on_download(move |_webview, event| {
+            match event {
+                DownloadEvent::Requested { url, destination: to } => *to = destination(&url, to),
+                DownloadEvent::Finished { url, path, success } => downloaded(&saver, &url, path.as_ref(), success),
+                _ => {}
             }
             true
         })
