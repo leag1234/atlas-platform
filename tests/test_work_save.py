@@ -531,15 +531,18 @@ class SettingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["saved"], [])
         self.assertEqual(workspace.invocations, [])
 
-    async def test_nothing_runs_when_turn_not_done(self) -> None:
+    async def test_a_stopped_turn_saves_the_new_files_it_made(self) -> None:
+        # What exists is handed over with the turn's honest status; a project
+        # file the turn changed is never overwritten without its approval.
         workspace = FakeWorkspace(PATCH, {})
         with mock.patch.dict(os.environ, {"ATLAS_WORK_SAVE": "1"}):
             self.assertTrue(enabled())
             report = await save_turn_files(
                 FakeExecution(), workspace, FakeTools(), [], "failed"
             )
-        self.assertEqual(report["saved"], [])
-        self.assertEqual(workspace.invocations, [])
+        self.assertEqual(report["modified"], [])
+        self.assertEqual(report["turn_state"], "failed")
+        self.assertEqual([name for name, _ in workspace.invocations], ["export"])
 
     async def test_runs_when_setting_on_and_done(self) -> None:
         files = {"folder-a/new.py": b"x = 1\n"}

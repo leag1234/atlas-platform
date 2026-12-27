@@ -638,11 +638,6 @@ async def _execute(
                     suffix=asked, formats=", ".join(PUBLISHED_SUFFIXES)
                 )
             )
-    if name == "publish_document" and isinstance(value, dict):
-        # The file the turn means to deliver, whatever happens to this call:
-        # the end of the turn delivers it if it is in the workspace
-        # (work_save.designation), a stopped turn included.
-        designate(tools, value.get("path"))
     if name == "publish_document" and image_output(value):
         await tools.execution.check()
         return await publish_image(tools, value, timeout)
@@ -802,20 +797,6 @@ def image_output(value: Any) -> bool:
         and isinstance(value.get("path"), str)
         and PurePosixPath(value["path"]).suffix.lower() in IMAGE_FORMATS
     )
-
-
-def designate(tools: Any, path: Any) -> None:
-    """Record a workspace path the turn asked to publish (work_save)."""
-    from services.orchestrator import use_evidence
-
-    key = use_evidence.relative(path) if isinstance(path, str) else ""
-    if not key:
-        return
-    named = getattr(tools, "designated_files", None)
-    if not isinstance(named, set):
-        named = set()
-        tools.designated_files = named
-    named.add(key)
 
 
 WORKSPACE_FILE_MISSING = (
@@ -1849,7 +1830,7 @@ def record_delivery(
 def published_from_workspace(tools: Any, path: str, content: bytes) -> None:
     """Record a workspace file this turn published, with the digest of the
     bytes published: the end of the turn does not save it a second time
-    (work_save.designation), whether or not the use gate is on."""
+    (work_save.published_here), whether or not the use gate is on."""
     from services.orchestrator import use_evidence
 
     key = use_evidence.relative(path)
