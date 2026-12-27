@@ -2,9 +2,9 @@
 
 An image a command built in the workspace, or a picture make_pictures drew,
 is published with publish_document like any file: read and measured by code,
-checked against the request, delivered with its preview. Only the designated
-files of a file turn are saved at its end; a stopped turn still delivers the
-one it designated. Every case is invented.
+checked against the request, delivered with its preview. Everything a turn
+made is saved at its end, of a stopped turn too; no rule guesses which file
+is the deliverable. Every case is invented.
 """
 
 from __future__ import annotations
@@ -177,7 +177,6 @@ class Publication(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/preview", result["text"])
         # Delivered once: the end of the turn does not save it again.
         self.assertTrue(work_save.published_here(tools, "out/harbour-poster.png", raw))
-        self.assertIn("out/harbour-poster.png", tools.designated_files)
 
     async def test_an_svg_written_in_the_workspace_is_published_by_its_path(
         self,
@@ -209,8 +208,6 @@ class Publication(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError) as refused:
             await self.publish(tools, path="glacier.webp")
         self.assertIn("workspace_file_missing", str(refused.exception))
-        # The turn meant to deliver it: designated, for the end of the turn.
-        self.assertEqual(tools.designated_files, {"glacier.webp"})
 
     async def test_a_blank_render_is_refused_once_then_delivered_with_its_gap(
         self,
@@ -395,7 +392,7 @@ def patch_of(paths: list[str]) -> str:
 
 
 class EndOfTurn(unittest.IsolatedAsyncioTestCase):
-    """work_save: only the designated files of a file turn are delivered."""
+    """work_save: everything the turn made is delivered, never sorted by a guess."""
 
     def setUp(self) -> None:
         from test_work_save import FakeExecution, FakePublisher
@@ -436,7 +433,7 @@ class EndOfTurn(unittest.IsolatedAsyncioTestCase):
             {entry["path"]: entry["reason"] for entry in report["skipped"]},
         )
 
-    async def test_a_published_poster_keeps_its_test_render_in_the_workspace(
+    async def test_a_published_poster_is_not_saved_twice_and_nothing_is_held_back(
         self,
     ) -> None:
         poster, render = picture(), picture(flat=True)
@@ -449,62 +446,69 @@ class EndOfTurn(unittest.IsolatedAsyncioTestCase):
             published_workspace_files={
                 "poster.png": hashlib.sha256(poster).hexdigest()
             },
-            designated_files={"poster.png"},
         )
         saved, skipped = await self.saved(files, tools)
-        self.assertEqual(saved, [])
+        self.assertEqual(sorted(saved), ["make_poster.py", "test_white.png"])
         self.assertEqual(skipped["poster.png"], "published")
-        self.assertEqual(skipped["test_white.png"], "working_file")
-        self.assertEqual(skipped["make_poster.py"], "working_file")
 
-    async def test_the_file_the_request_names_is_delivered_alone(self) -> None:
+    async def test_a_code_project_that_asks_for_a_data_file_keeps_its_sources(
+        self,
+    ) -> None:
+        # Production 385: the request named a data file, the turn stopped, and
+        # the sources were held back as working files. Invented project.
         files = {
-            "drafts/festival-v2.png": picture(),
-            "drafts/check.png": picture(flat=True),
+            "beehive/cli.py": b"print('hives')\n",
+            "beehive/ledger.py": b"HIVES = 4\n",
+            "beehive/data/hives.csv": b"hive,frames\nnorth,8\n",
+            "beehive/tests/test_ledger.py": b"def test_hives():\n    assert True\n",
         }
-        tools = self.tools(request_text="Deliver just a new PNG named festival-v2.png")
-        saved, skipped = await self.saved(files, tools)
-        self.assertEqual(saved, ["drafts/festival-v2.png"])
-        self.assertEqual(skipped["drafts/check.png"], "working_file")
+        for state in ("done", "failed"):
+            with self.subTest(state=state):
+                self.publisher.instances = []
+                tools = self.tools(
+                    request_text="Build a small hive ledger with a CSV file of hives",
+                    requested_suffix=".csv",
+                )
+                saved, skipped = await self.saved(dict(files), tools, state=state)
+                self.assertEqual(sorted(saved), sorted(files))
+                self.assertEqual(skipped, {})
 
-    async def test_the_requested_format_designates_the_file(self) -> None:
-        files = {"summary.svg": SVG.encode(), "probe.png": picture()}
-        tools = self.tools(requested_suffix=".svg")
-        saved, skipped = await self.saved(files, tools)
-        self.assertEqual(saved, ["summary.svg"])
-        self.assertEqual(skipped["probe.png"], "working_file")
-
-    async def test_a_stopped_turn_still_delivers_its_designated_file(self) -> None:
+    async def test_a_stopped_turn_delivers_what_it_made(self) -> None:
         files = {"comic-strip.png": picture((900, 300)), "panel-test.png": picture()}
-        tools = self.tools(designated_files={"comic-strip.png"})
-        report_paths, skipped = await self.saved(files, tools, state="failed")
-        self.assertEqual(report_paths, ["comic-strip.png"])
-        self.assertEqual(skipped["panel-test.png"], "working_file")
+        saved, skipped = await self.saved(files, self.tools(), state="failed")
+        self.assertEqual(sorted(saved), ["comic-strip.png", "panel-test.png"])
+        self.assertEqual(skipped, {})
 
-    async def test_a_stopped_turn_with_nothing_designated_saves_nothing(self) -> None:
-        files = {"comic-strip.png": picture((900, 300))}
-        saved, _ = await self.saved(files, self.tools(), state="failed")
-        self.assertEqual(saved, [])
-
-    async def test_a_file_turn_that_designated_nothing_saves_as_before(self) -> None:
-        files = {"poster.png": picture(), "notes.md": b"# Ideas\n\nA lantern.\n"}
-        saved, _ = await self.saved(files, self.tools())
-        self.assertEqual(sorted(saved), ["notes.md", "poster.png"])
-
-    async def test_a_code_project_keeps_saving_its_workspace_files(self) -> None:
+    async def test_picture_copies_stay_back_when_the_turn_built_something(self) -> None:
         files = {
-            "app/main.py": b"print('ready')\n",
-            "app/icon.png": picture((128, 256)),
-            "app/README.md": b"# Tide app\n\nRun main.py.\n",
+            "pictures/picture-0123456789ab.png": picture(),
+            "strip.png": picture((900, 300)),
         }
-        tools = self.tools(
-            check_model=SimpleNamespace(file_requested=False),
-            request_text="Fix the tide app and add an icon",
-        )
-        saved, _ = await self.saved(files, tools)
-        self.assertEqual(
-            sorted(saved), ["app/README.md", "app/icon.png", "app/main.py"]
-        )
+        tools = self.tools(picture_copies={"pictures/picture-0123456789ab.png"})
+        saved, skipped = await self.saved(files, tools)
+        self.assertEqual(saved, ["strip.png"])
+        self.assertEqual(skipped["pictures/picture-0123456789ab.png"], "picture_copy")
+
+    async def test_pictures_drawn_alone_are_the_result(self) -> None:
+        # Drawn, never published, nothing else made: the turn does not end
+        # with nothing although the picture exists.
+        files = {"pictures/picture-0123456789ab.png": picture()}
+        for state in ("done", "failed"):
+            with self.subTest(state=state):
+                self.publisher.instances = []
+                tools = self.tools(picture_copies={"pictures/picture-0123456789ab.png"})
+                saved, _ = await self.saved(dict(files), tools, state=state)
+                self.assertEqual(saved, ["pictures/picture-0123456789ab.png"])
+
+    async def test_a_file_named_like_a_copy_but_made_by_the_turn_is_delivered(
+        self,
+    ) -> None:
+        files = {
+            "pictures/lantern.png": picture(),
+            "notes.md": b"# Ideas\n\nA lantern.\n",
+        }
+        saved, _ = await self.saved(files, self.tools())
+        self.assertEqual(sorted(saved), ["notes.md", "pictures/lantern.png"])
 
 
 class Reach(unittest.TestCase):

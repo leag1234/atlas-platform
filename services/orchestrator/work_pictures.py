@@ -431,6 +431,14 @@ async def workspace_copies(
             )
             continue
         picture["workspace_path"] = path
+        copies = getattr(tools, "picture_copies", None)
+        if not isinstance(copies, set):
+            copies = set()
+            try:
+                tools.picture_copies = copies
+            except AttributeError:
+                continue
+        copies.add(path)
 
 
 def described(tools: Any) -> dict[str, dict[str, str]]:

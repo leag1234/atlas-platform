@@ -6,16 +6,14 @@ deliverables within the requested task need no approval). Modified existing
 project files are step A2: each one is saved as a new version only after the
 owner approves the overwrite. Behind ATLAS_WORK_SAVE=1, default off.
 
-Only designated deliverables (designation): in a turn that asked for a file,
-a new workspace file is delivered when the turn published it (already
-delivered, never saved twice), asked to publish it, or when it has the name or
-the format the request gives; the other new files (scripts, test renders,
-intermediates) stay workspace files. Production 383: a poster turn delivered
-its blank test render next to the poster. A turn that designated nothing keeps
-the earlier behaviour (every new file is saved: nothing the person may need is
-lost), and so does a turn that asked for no file (a code project, whose
-workspace files are its work). A turn that stopped still delivers its
-designated files, with its honest status, instead of nothing.
+Everything the turn made is delivered: no rule guesses which new file is the
+deliverable. Production 385: a code project that asked for a data file kept
+its sources back as "working files" and the person received no code. A file
+the turn published is not saved a second time, and the copies of pictures
+the harness itself placed in the workspace (picture_copy) are delivered only
+when the turn made nothing else, so a turn never ends with nothing although
+something exists. A turn that stopped delivers its new files the same way,
+with its honest status.
 """
 
 from __future__ import annotations
@@ -29,7 +27,7 @@ import os
 import re
 import tarfile
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from pathlib import PurePosixPath
 from typing import Any
 from uuid import uuid4
@@ -205,12 +203,6 @@ def skip_reason(path: str, content: bytes) -> str | None:
     return None
 
 
-def file_turn(tools: Any) -> bool:
-    """Whether the turn asked for a file (the turn's routed decision)."""
-    model = getattr(tools, "check_model", None)
-    return getattr(model, "file_requested", False) is True
-
-
 def published_here(tools: Any, path: str, content: bytes | None) -> bool:
     """Whether this turn published this workspace file with these bytes
     (project_document_tools.published_from_workspace)."""
@@ -225,55 +217,26 @@ def published_here(tools: Any, path: str, content: bytes | None) -> bool:
     )
 
 
-def designation(
-    tools: Any, paths: list[str], state: str
-) -> Callable[[str, str], bool] | None:
-    """Which new workspace files are the turn's deliverables: a test of
-    (workspace path, path in the folder), or None when every file is.
-
-    A file is designated when the turn asked to publish it (a publish_document
-    call named it, refused or not), or when its name is one the request gives,
-    or its format the one the request names. None keeps the earlier behaviour:
-    a finished turn that asked for no file (a code project), or that published
-    and designated nothing.
-    """
-    from packages.text_deliverables import named_files
+def picture_copy(tools: Any, path: str) -> bool:
+    """Whether the harness placed this file in the workspace as the copy of a
+    picture the turn drew (work_pictures.workspace_copies): by provenance,
+    never by its name or by what the request says."""
     from services.orchestrator import use_evidence
 
-    named = getattr(tools, "designated_files", None)
-    asked = {str(name) for name in named} if isinstance(named, set) else set()
-    request = getattr(tools, "request_text", "")
-    names = named_files(request) if isinstance(request, str) else set()
-    suffix = getattr(tools, "requested_suffix", None)
-    suffix = suffix.lower() if isinstance(suffix, str) and suffix else None
+    copies = getattr(tools, "picture_copies", None)
+    return isinstance(copies, set) and use_evidence.relative(path) in copies
 
-    def designated(path: str, relative: str) -> bool:
-        key = use_evidence.relative(path)
-        return (
-            key in asked
-            or relative in asked
-            or PurePosixPath(relative).name.lower() in names
-            or (suffix is not None and PurePosixPath(relative).suffix.lower() == suffix)
-        )
 
-    if state != "done":
-        return designated
-    if not file_turn(tools):
-        return None
+def only_picture_copies(tools: Any, paths: list[str], modified: list[str]) -> bool:
+    """Whether the pictures the turn drew are all it made: nothing published,
+    no other new file, no project file changed. They are then its result."""
+    from services.orchestrator import use_evidence
+
     published = getattr(tools, "published_workspace_files", None)
-    if (
-        asked
-        or tools_published(tools)
-        or (isinstance(published, dict) and published)
-        or any(designated(path, path) for path in paths)
-    ):
-        return designated
-    return None
-
-
-def tools_published(tools: Any) -> bool:
-    """Whether the turn delivered a file by publication before its end."""
-    return bool(getattr(tools, "deliverables", None))
+    if getattr(tools, "deliverables", None) or published or modified:
+        return False
+    made = [path for path in paths if not use_evidence.harness_file(path)]
+    return bool(made) and all(picture_copy(tools, path) for path in made)
 
 
 def base_workspace_paths(base: Any) -> set[str]:
@@ -595,7 +558,7 @@ async def _export_and_save_new_files(
     default = await deliverables_folder(execution) or root_folder(
         list(folders["items"])
     )
-    designated = designation(tools, new_paths, state)
+    copies_delivered = only_picture_copies(tools, new_paths, report["modified"])
     for path in new_paths:
         if use_evidence.harness_file(path):
             # What the instruments wrote while the agent used a file (pages
@@ -619,10 +582,10 @@ async def _export_and_save_new_files(
             # Published by this turn as it is: delivered once, not twice.
             report["skipped"].append({"path": path, "reason": "published"})
             continue
-        if designated is not None and not designated(path, relative):
-            # A working file (a script, a test render): it stays in the
-            # workspace, where a later turn still finds it.
-            report["skipped"].append({"path": path, "reason": "working_file"})
+        if picture_copy(tools, path) and not copies_delivered:
+            # The harness's copy of a picture the turn drew, for a command to
+            # compose: what the turn built or published is the result.
+            report["skipped"].append({"path": path, "reason": "picture_copy"})
             continue
         numbered = bool(getattr(tools, "numbered_copies", False))
         if numbered:
@@ -873,9 +836,9 @@ async def save_modified_files(
 async def save_turn_files(
     execution: Any, workspace: Any, tools: Any, base: Any, state: str
 ) -> dict[str, Any]:
-    """Save new files when the setting is on: every designated deliverable
-    (designation), and of a stopped turn only those; modified project files
-    only after a finished turn (their overwrite asks the person)."""
+    """Save new files when the setting is on: every new file the turn made,
+    of a stopped turn too; modified project files only after a finished turn
+    (their overwrite asks the person)."""
     empty: dict[str, Any] = {
         "saved": [],
         "skipped": [],
@@ -898,29 +861,18 @@ async def save_turn_files(
 async def save_stopped_turn_files(
     execution: Any, workspace: Any, tools: Any, base: Any, state: str
 ) -> dict[str, Any]:
-    """A stopped turn delivers the files it designated, never the rest.
+    """A stopped turn delivers the new files it made, like a finished one.
 
-    The person gets the poster the turn built and named, with the turn's
-    status said as it is (the answer keeps "Work failed"), instead of nothing
-    although the file exists. Nothing is overwritten: a modified project file
-    needs an approval a stopped turn does not ask. Never raises."""
+    The person gets what exists, with the turn's status said as it is (the
+    answer keeps "Work failed"), instead of nothing. Nothing is overwritten: a
+    modified project file needs an approval a stopped turn does not ask. Never
+    raises."""
     empty: dict[str, Any] = {
         "saved": [],
         "skipped": [],
         "not_saved": [],
         "modified": [],
     }
-    from packages.text_deliverables import named_files
-
-    named = getattr(tools, "designated_files", None)
-    request = getattr(tools, "request_text", "")
-    if not (
-        (isinstance(named, set) and named)
-        or getattr(tools, "requested_suffix", None)
-        or (isinstance(request, str) and named_files(request))
-    ):
-        # Nothing could be designated: nothing to look for.
-        return empty
     try:
         report, _ = await _export_and_save_new_files(
             execution, workspace, tools, base, state
