@@ -491,7 +491,10 @@ def normalized_check(kind: str, raw: dict[str, Any]) -> tuple[str, dict[str, Any
                 "part": "size",
                 "unit": unit,
                 "count": size,
-                "relation": relation if relation in RELATIONS else "about",
+                # A count stated without approximation is exact: "five
+                # slides" read as about five accepted a deck of six (production
+                # 383). "About" only when the extraction says so.
+                "relation": relation if relation in RELATIONS else "exact",
             }
             if unit == "words" and _per_unit(raw.get("statement")):
                 check["where"] = "each"
@@ -914,7 +917,7 @@ APP_METHODS = """- "code": a test presses or sets an element in the running app.
 - "judge": only when nothing above fits (a style, a quality, a rule too complex to test)."""
 
 DOCUMENT_METHODS = """- "code": a part of the file's content. Fields: "part" (title, section, slide, table, picture, chart, text), "words" (1 to 4 words its heading or text contains, in the file's language), and "count" when the person asked for a number of such parts.
-- "code" with "part": "size" for every size or count the person asked for the whole file: "unit" (slides, pages, words, items, rows, sections, pictures), "count" (a number) and "relation" (exact, about, max, min). For example "cinq diapositives" is {"part": "size", "unit": "slides", "count": 5, "relation": "exact"}, "about one page" is {"part": "size", "unit": "pages", "count": 1, "relation": "about"}, "maximal 300 Wörter" is {"part": "size", "unit": "words", "count": 300, "relation": "max"}, "con tres fotos" is {"part": "size", "unit": "pictures", "count": 3, "relation": "exact"}. A number of pictures, images, photos or illustrations in the whole file is a size in pictures. A size is always its own requirement. A size counts only a unit the person named for the file itself; a number of things the content is about (twelve months, four people, three recipes) is never a size of the file, nor a number of its sections, slides or rows: how they are laid out is the writer's choice, so check such a number with \"judge\" (for example \"the budget covers each of the 12 months and a yearly summary\").
+- "code" with "part": "size" for every size or count the person asked for the whole file: "unit" (slides, pages, words, items, rows, sections, pictures), "count" (a number) and "relation" (exact, about, max, min); a number given without a word of approximation is exact, "about" only when the person says so. For example "cinq diapositives" is {"part": "size", "unit": "slides", "count": 5, "relation": "exact"}, "about one page" is {"part": "size", "unit": "pages", "count": 1, "relation": "about"}, "maximal 300 Wörter" is {"part": "size", "unit": "words", "count": 300, "relation": "max"}, "con tres fotos" is {"part": "size", "unit": "pictures", "count": 3, "relation": "exact"}. A number of pictures, images, photos or illustrations in the whole file is a size in pictures. A size is always its own requirement. A size counts only a unit the person named for the file itself; a number of things the content is about (twelve months, four people, three recipes) is never a size of the file, nor a number of its sections, slides or rows: how they are laid out is the writer's choice, so check such a number with \"judge\" (for example \"the budget covers each of the 12 months and a yearly summary\").
 - "code" with "part": "layout" for how the file is laid out, checked on the built file: "rule" (titles, list_style, items, item_words, contains, excludes, order, starts_with, paragraphs) with "texts" (exact texts copied from the person's words: titles in order, a text that must or must not appear), "style" (bullets, numbered, checkboxes, plain) for list_style, "count" and "relation" (exact, min, max) for items, item_words (the words of each list item) and paragraphs, and "where": "each" (on each slide or page), "slide:N" or "page:N", "last" (the last slide or page), "footer", "header", "notes" (in the speaker notes), or nothing (anywhere on the slides or pages, speaker notes not included), and "from": N when the rule applies from slide or page N to the end, not to the first ones. For example the slide titles "Seeds", "Soil", "Water" in this order is {"part": "layout", "rule": "titles", "texts": ["Seeds", "Soil", "Water"]}; three bullet points on each slide is {"part": "layout", "rule": "items", "count": 3, "relation": "exact", "where": "each"}; three bullet points on every slide except the first is the same with "from": 2; the titles of slides 2 to 4 "Goals", "Budget", "Risks" in this order is {"part": "layout", "rule": "titles", "texts": ["Goals", "Budget", "Risks"], "from": 2} and {"part": "layout", "rule": "list_style", "style": "bullets", "where": "each"}; a footer "Club du mardi" is {"part": "layout", "rule": "contains", "texts": ["Club du mardi"], "where": "footer"}; a heading "Example" on each slide itself, not in the notes, is {"part": "layout", "rule": "contains", "texts": ["Example"], "where": "each"}; four boxes to tick is {"part": "layout", "rule": "items", "count": 4} and {"part": "layout", "rule": "list_style", "style": "checkboxes"}; no bullet point longer than ten words is {"part": "layout", "rule": "item_words", "count": 10, "relation": "max", "where": "each"} (a number of words per point, never a number of points); the exact sentence "See you soon" on the last slide is {"part": "layout", "rule": "contains", "texts": ["See you soon"], "where": "last"}. One rule per requirement.
 - "judge": only when no part fits (a tone, a style, a quality). A length of the whole file (pages, slides, words, "short", "one page") is a size, never judge."""
 
@@ -1126,7 +1129,7 @@ def describe_check(item: Requirement) -> str:
             )
         return f"{target} is shown"
     if item.method == "code" and check.get("part") == "size":
-        relation = str(check.get("relation") or "about")
+        relation = str(check.get("relation") or "exact")
         size = int(check["count"])
         if relation == "exact" and check["unit"] in APPROXIMATE_UNITS:
             relation = "about"
@@ -1358,7 +1361,7 @@ def _total_or_each(
     check = item.check
     if str(check.get("unit")) != "words" or check.get("where") == "each":
         return False
-    relation = str(check.get("relation") or "about")
+    relation = str(check.get("relation") or "exact")
     size = int(check.get("count") or 0)
     if relation == "min" or size <= 0:
         return False
@@ -1399,7 +1402,7 @@ def size_result(
     """
     check = item.check
     unit, size = str(check["unit"]), int(check["count"])
-    relation = str(check.get("relation") or "about")
+    relation = str(check.get("relation") or "exact")
     if relation == "exact" and unit in APPROXIMATE_UNITS:
         relation = "about"
     if unit == "words" and check.get("where") == "each":

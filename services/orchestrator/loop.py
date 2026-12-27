@@ -24,6 +24,9 @@ from services.orchestrator.tool_failures import (
     SAME_FAILURE_STOP,
     STOP_REASON,
     RepeatedFailures,
+    declared_tools,
+    offered_now,
+    round_affordable,
 )
 
 from packages.profiles import CHAT_SECONDS, accepted_profile, chat_seconds
@@ -101,10 +104,14 @@ def error_word(code: object) -> str | None:
     Staging -179: a work_tool line read "error": "other" and the turn it came
     from could not be told (a self-check refusal, a path conflict, a render
     failure). One lower-case word says which, without quoting content.
+    A report that opens with its count ("1 validation error for X") is read
+    past the count and its separators: it logged "unknown" (production 383).
+    A message opening with anything else (a quoted name) still logs
+    "unknown", never the content.
     """
     if not isinstance(code, str) or re.fullmatch(r"[a-z_]{1,40}", code):
         return None
-    match = re.match(r"\s*([A-Za-z_]{3,40})", code)
+    match = re.match(r"[\s\d.,:;#()-]*([A-Za-z_]{3,40})", code)
     return match.group(1).lower() if match else "unknown"
 
 
@@ -1509,7 +1516,19 @@ async def run(
                     )
                 same_failures = 0
                 if failures is not None:
-                    output, same_failures = failures.record(call.name, output)
+                    # The hand-back needs the tool's declaration and what else
+                    # can be called; a call that did not fail does not.
+                    failing = "error" in output
+                    output, same_failures = failures.record(
+                        call.name,
+                        output,
+                        arguments=canonical,
+                        affordable=lambda: round_affordable(tools),
+                        schema=declared_tools(tools, model).get(call.name)
+                        if failing
+                        else None,
+                        alternatives=offered_now(tools, model) if failing else None,
+                    )
                 if call.name == "update_plan" and "error" not in output:
                     last_plan = canonical, dict(output)
                 from services.orchestrator.source_truth import tool_result_urls
@@ -1629,6 +1648,9 @@ async def run(
                                 "event": "repeated_tool_failure",
                                 "tool": call.name,
                                 "count": same_failures,
+                                "reason": failures.stop_reason
+                                if failures is not None
+                                else "",
                             }
                         )
                     )

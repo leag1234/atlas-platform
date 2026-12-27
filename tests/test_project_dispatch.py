@@ -417,8 +417,75 @@ class ScopedProjectDispatchTests(unittest.IsolatedAsyncioTestCase):
             await process_scoped_project(self.request("work"), Interaction())
         finish = calls.await_args_list[1].args[1]
         self.assertEqual(finish["state"], "failed")
-        self.assertEqual(finish["error"]["message"], "loop_detected")
-        self.assertIn("loop_detected", finish["content_refs"][0]["text"])
+        # A known stop is said with its cause, in words, not as its code.
+        reply = (
+            "The work did not complete: the same tool step failed several "
+            "times in a row and was stopped."
+        )
+        self.assertEqual(finish["error"]["message"], reply)
+        self.assertEqual(finish["error"]["error"], "dependency_unavailable")
+        self.assertIn(reply, finish["content_refs"][0]["text"])
+
+    async def test_provider_error_from_work_is_said_with_its_cause(self) -> None:
+        # A provider error that escaped a Work turn read "temporarily
+        # unavailable" in French (production 383): it is named, in every
+        # language, and a usage limit is a limit (D5).
+        from services.orchestrator.loop import GatewayError
+        from services.orchestrator.project_transcript import process_scoped_project
+
+        cases = [
+            ("fr", GatewayError("provider_error", 502), 502, "provider_failure"),
+            ("en", GatewayError("provider_error", 502), 502, "provider_failure"),
+            ("en", GatewayError("quota_exceeded", 429), 429, "quota_exceeded"),
+        ]
+        opening = {"fr": "Le travail n'a pas abouti", "en": "The work did not complete"}
+        for lang, failure, status, code in cases:
+            with self.subTest(lang=lang, code=failure.code):
+                state = self.state("work")
+                calls = AsyncMock(
+                    side_effect=[state, state["turn"], dict(state, replay=True)]
+                )
+
+                async def work(
+                    request: ChatRequest,
+                    item: Interaction,
+                    failure: GatewayError = failure,
+                    **kwargs: Any,
+                ) -> None:
+                    raise failure
+
+                request = self.request("work")
+                with (
+                    patch(
+                        "services.orchestrator.project_transcript.conversation_language",
+                        return_value=lang,
+                    ),
+                    patch(
+                        "services.orchestrator.project_transcript.TranscriptBroker.call",
+                        calls,
+                    ),
+                    patch(
+                        "services.orchestrator.code_mode.process_work",
+                        side_effect=work,
+                    ),
+                    self.assertLogs(
+                        "services.orchestrator.project_transcript", "WARNING"
+                    ) as logs,
+                ):
+                    await process_scoped_project(request, Interaction())
+                finish = calls.await_args_list[1].args[1]
+                self.assertEqual(finish["state"], "failed")
+                self.assertEqual(
+                    (finish["error"]["status"], finish["error"]["error"]),
+                    (status, code),
+                )
+                self.assertEqual(finish["error"]["provider_status"], status)
+                message = finish["error"]["message"]
+                self.assertIn(f"({failure.code}, HTTP {status})", message)
+                self.assertTrue(message.startswith(opening[lang]), message)
+                self.assertNotIn("temporairement", message)
+                self.assertNotIn("temporarily", message)
+                self.assertIn("kind=GatewayError", logs.output[0])
 
     async def test_project_error_from_work_is_logged_and_reraised(self) -> None:
         import logging

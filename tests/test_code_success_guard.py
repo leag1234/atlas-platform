@@ -13,6 +13,7 @@ from services.orchestrator.chat_schema import ChatRequest
 from services.orchestrator.code_tools import WorkTools
 from services.orchestrator.code_verification import (
     Verification,
+    VerificationStatus,
     annotate,
     explicit_tests,
 )
@@ -125,24 +126,57 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(tracker.status().status, "failed")
         self.assertIsNone(tracker.status().exit_code)
 
-    def test_append_only_correction_and_negation(self) -> None:
+    def test_note_follows_structured_state_never_the_wording(self) -> None:
         status = Verification().status()
         for text in (
             "The issue is fixed.",
             "All tests pass.",
-            "Repaired the parser.",
-            "La panne est corrigee.",
+            "The issue is not fixed.",
+            "Here is the updated parser.",
         ):
             corrected, changed = annotate(text, status)
             self.assertTrue(changed)
             self.assertTrue(corrected.startswith(text + "\n\nVerification: not_run"))
-        for text in (
-            "The issue is not fixed.",
-            "Tests did not pass.",
-            "I could not fix it.",
-            "The repair might work.",
-        ):
-            self.assertEqual(annotate(text, status), (text, False))
+            # Not code work: the answer is left as written, whatever it says.
+            self.assertEqual(annotate(text, status, False), (text, False))
+        passed = VerificationStatus(
+            status="passed", command="pytest", exit_code=0, reason="fictional"
+        )
+        self.assertEqual(annotate("Done.", passed), ("Done.", False))
+
+    def test_verification_applies_to_code_work_only(self) -> None:
+        # A poster made with a helper script and a render command: its own
+        # deliverable checks apply, never a test note.
+        poster = Verification()
+        poster.observe("write_file", {"path": "render_poster.py"}, {})
+        poster.observe(
+            "run_command",
+            {"command": "python3 render_poster.py"},
+            {"exit_code": 0, "workspace_changed": True},
+        )
+        self.assertTrue(poster.edited)
+        self.assertFalse(poster.applies(["harbour-fair-poster.png"], False))
+        self.assertFalse(poster.applies(["tide-report.pdf", "notes.md"], True))
+        # The same turn delivering program source is code work.
+        self.assertTrue(poster.applies(["render_poster.py"], False))
+        # Source written with nothing delivered yet, or a repository changed.
+        self.assertTrue(poster.applies([], False))
+        sheet = Verification()
+        sheet.observe("write_file", {"path": "ledger.csv"}, {})
+        self.assertFalse(sheet.applies([], False))
+        self.assertTrue(sheet.applies([], True))
+        # A turn that changed nothing has nothing to verify.
+        self.assertFalse(Verification().applies([], True))
+        # A test that ran, or was asked for, makes it code work.
+        tested = Verification()
+        tested.observe(
+            "run_command",
+            {"command": "pytest"},
+            {"exit_code": 1, "workspace_changed": False},
+        )
+        self.assertTrue(tested.applies(["lantern-flyer.svg"], False))
+        asked = Verification(explicit=[["./check.sh"]])
+        self.assertTrue(asked.applies([], False))
 
 
 class WorkVerificationTests(unittest.IsolatedAsyncioTestCase):

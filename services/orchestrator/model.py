@@ -49,6 +49,9 @@ from services.orchestrator.narration import (
     unfinished_announcement,
 )
 
+# The least output room of the call that follows a reasoning retry.
+RETRY_OUTPUT_TOKENS = 3000
+
 
 class Configuration(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -248,6 +251,8 @@ class GatewayModel:
         self.stream_turn = 0
         self.profile: str | None = None
         self.max_tokens = configuration.max_tokens
+        # The output room the turn was configured with (configure_quality).
+        self.output_room = configuration.max_tokens
         self.provider_model = ""
         self.spent = Decimal(0)
         self.delivery_reserve = Decimal(0)
@@ -285,6 +290,7 @@ class GatewayModel:
         if not accepted_profile(profile):
             raise ValueError("invalid_profile")
         self.profile, self.max_tokens = profile, max_tokens
+        self.output_room = max_tokens
         self.has_attachments = has_attachments
         self.produces_files = produces_files
         self.reasoning_effort = "none"
@@ -1018,9 +1024,18 @@ class GatewayModel:
             )
             if result.reasoning_retried:
                 # Recovery can request tools; its following turn must finish
-                # without restarting the reasoning that already failed.
+                # without restarting the reasoning that already failed. A
+                # file turn keeps the output room it was configured with:
+                # pinned to 3000 tokens, a file written as one tool argument
+                # (an SVG) was cut twice (finish_reason=length) and the turn
+                # ended on a provider error (production 383). The cost ceiling
+                # of the call and the turn's budget still bound it.
                 self.reasoning_effort = "none"
-                self.max_tokens = 3000
+                self.max_tokens = (
+                    max(RETRY_OUTPUT_TOKENS, self.output_room)
+                    if self.produces_files
+                    else RETRY_OUTPUT_TOKENS
+                )
         if not self.profile and result.cost_eur is not None:
             if result.cost_eur > reserved.cost:
                 raise ValueError("invalid_provider_cost")
