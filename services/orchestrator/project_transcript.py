@@ -28,7 +28,15 @@ from services.orchestrator.chat_schema import ChatRequest
 from services.orchestrator.code_api import ExecutionBroker
 from services.orchestrator.code_ui import project_mode
 from services.orchestrator.interactions import Interaction
-from services.orchestrator.loop import Call, Limits, Message, Query, Reservation, run
+from services.orchestrator.loop import (
+    Call,
+    GatewayError,
+    Limits,
+    Message,
+    Query,
+    Reservation,
+    run,
+)
 from services.orchestrator.model import GatewayModel
 from services.orchestrator.project_ui import (
     browser_origin,
@@ -105,6 +113,68 @@ def failure_message(item: Interaction, lang: str) -> str:
     if lang == "fr" or (item.work_failure and item.reponse.strip()):
         return item.reponse
     return "; ".join(item.erreurs) or item.state
+
+
+def known_failure_reply(item: Interaction, lang: str) -> str | None:
+    """The public answer of a failed turn whose cause is known, else None.
+
+    A Work failure with its category, or a turn stopped for a reason that
+    has a category (provider error, budget, time, repeated failure: see
+    code_mode.work_failure_category): said with its real cause in every
+    language. Only a stop with no known cause keeps the generic sentence.
+    """
+    from services.orchestrator.code_mode import (
+        stopped_work_reply,
+        work_failure_category,
+        work_failure_reply,
+    )
+
+    reply = work_failure_reply(item, lang)
+    if reply is not None:
+        return reply
+    reason = next((str(error) for error in reversed(item.erreurs) if error), "")
+    if not reason or work_failure_category(reason, tool_failure=False) == "other":
+        return None
+    return stopped_work_reply(item, lang)
+
+
+def provider_failure(exc: GatewayError, lang: str) -> tuple[str, dict[str, Any]]:
+    """The answer and the error of a turn the model service stopped.
+
+    Named with the service's code and status, a usage limit as a limit (D5),
+    never "temporarily unavailable": a provider error that escaped a Work
+    turn read so (production 383). The owned server's own answer (starting,
+    refused with its measures) is kept as it was given.
+    """
+    from services.orchestrator.code_mode import (
+        PROVIDER_LIMIT_CODES,
+        provider_failure_reply,
+    )
+    from services.orchestrator.loop import OwnedServerAnswer
+
+    code, status = str(exc.code), int(exc.status or 0)
+    provider_status = status if 100 <= status <= 599 else None
+    if isinstance(exc, OwnedServerAnswer) and str(exc.detail).strip():
+        reply = str(exc.detail)
+        error = ProjectError(503, "dependency_unavailable", reply).body
+        error["retryable"] = True
+    elif code in PROVIDER_LIMIT_CODES:
+        reply = provider_failure_reply(lang, code, status)
+        named = (
+            "rate_limit_exceeded"
+            if code == "rate_limit"
+            else "budget_exceeded"
+            if "budget" in code
+            else "quota_exceeded"
+        )
+        error = ProjectError(429, named, reply).body
+    else:
+        reply = provider_failure_reply(lang, code, status)
+        error = ProjectError(502, "provider_failure", reply).body
+        error["retryable"] = True
+    error["provider_status"] = provider_status
+    error["provider_outcome"] = "failed"
+    return reply, error
 
 
 def recurring_guidance(question: str, language: str) -> str | None:
@@ -614,9 +684,8 @@ async def process_scoped_project(request: ChatRequest, item: Interaction) -> Non
                 )
                 if item.state == "failed":
                     from packages.configuration import temporarily_unavailable
-                    from services.orchestrator.code_mode import work_failure_reply
 
-                    reply = work_failure_reply(item, scoped.lang)
+                    reply = known_failure_reply(item, scoped.lang)
                     if reply is not None:
                         item.reponse = reply
                     elif scoped.lang == "fr":
@@ -755,9 +824,14 @@ async def process_scoped_project(request: ChatRequest, item: Interaction) -> Non
         if terminal == "failed":
             from packages.configuration import temporarily_unavailable
 
-            if scoped.lang == "fr" and not item.work_failure:
+            known = (
+                None if item.work_failure else known_failure_reply(item, scoped.lang)
+            )
+            if known is not None:
+                item.reponse = known
+            elif scoped.lang == "fr" and not item.work_failure:
                 item.reponse = temporarily_unavailable(scoped.lang)
-            message = failure_message(item, scoped.lang)
+            message = known or failure_message(item, scoped.lang)
             if item.work_failure:
                 error = ProjectError(422, "invalid_request", message).body
             else:
@@ -791,9 +865,23 @@ async def process_scoped_project(request: ChatRequest, item: Interaction) -> Non
             exc.capability,
         )
         raise refusal from exc
+    except GatewayError as exc:
+        # After StrictPrivacyUnavailable: a privacy refusal keeps its own name.
+        logging.getLogger(__name__).warning(
+            "project_turn_failed kind=%s code=%s status=%s at=%s",
+            type(exc).__name__,
+            exc.code,
+            exc.status,
+            failure_location(exc),
+        )
+        item.state = "failed"
+        item.work_failure = {}
+        item.erreurs.append(str(exc.code))
+        item.reponse, error = provider_failure(exc, scoped.lang)
     except Exception as exc:
         from packages.configuration import temporarily_unavailable
 
+        # Truly unexpected: the generic sentence, the class in the log.
         logging.getLogger(__name__).warning(
             "project_turn_failed kind=%s at=%s",
             type(exc).__name__,

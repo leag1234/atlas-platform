@@ -91,7 +91,11 @@ class PublicFailureTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("tool_calls", item.reponse)
                 self.assertNotIn("RuntimeError", item.reponse)
                 self.assertNotIn("CANARY", item.reponse)
+                # A known stop is said with its cause; only an unexpected
+                # exception keeps the generic sentence.
                 self.assertEqual(
                     item.reponse,
-                    "Cette fonctionnalité est temporairement indisponible.",
+                    "Cette fonctionnalité est temporairement indisponible."
+                    if unexpected
+                    else "Le travail n'a pas abouti : la limite d'étapes a été atteinte.",
                 )

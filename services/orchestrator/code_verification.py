@@ -173,11 +173,40 @@ def explicit_tests(task: str) -> list[list[str]]:
     return commands
 
 
+def source_path(path: object) -> bool:
+    """A file of program source, by its suffix (work_tool_selection.SOURCE_SUFFIXES)."""
+    from services.orchestrator.work_tool_selection import SOURCE_SUFFIXES
+
+    name = str(path or "").rsplit("/", 1)[-1].lower()
+    return "." in name and name.rsplit(".", 1)[-1] in SOURCE_SUFFIXES
+
+
 @dataclass
 class Verification:
     runs: list[dict[str, Any]] = field(default_factory=list)
     explicit: list[list[str]] = field(default_factory=list)
     edited: bool = False
+    # Program source written or edited in this turn (write_file, edit_file).
+    sources: set[str] = field(default_factory=set)
+
+    def applies(self, delivered: list[str], repository: bool) -> bool:
+        """Whether test verification applies to this turn: code work only.
+
+        Code work is a turn that ran a test command or was asked for one,
+        delivered program source, or changed a repository or source files
+        without delivering anything else. A poster, document, spreadsheet or picture delivered by a turn
+        that wrote a helper script and ran it is checked by its own
+        deliverable checks, never by a test note (production 383: "render
+        verified", then "Verification: not_run. No test command recorded").
+        A turn that changed nothing has nothing to verify.
+        """
+        if self.runs or self.explicit:
+            return True
+        if not self.edited:
+            return False
+        if delivered:
+            return any(source_path(path) for path in delivered)
+        return repository or bool(self.sources)
 
     def is_test(self, command: str) -> bool:
         return any(
@@ -237,6 +266,8 @@ class Verification:
             changed = result.get("workspace_changed", True)
         if changed:
             self.edited = True
+            if name in {"edit_file", "write_file"} and source_path(args.get("path")):
+                self.sources.add(str(args.get("path")))
         if name == "run_command" and self.is_test(args["command"]):
             failed = result.get("exit_code") != 0 or bool(
                 result.get("error") or result.get("timed_out")
@@ -298,28 +329,18 @@ class Verification:
         )
 
 
-def claims_repair(text: str) -> bool:
-    from services.orchestrator.code_mode import claims_success
+def annotate(
+    text: str, status: VerificationStatus, applies: bool = True
+) -> tuple[str, bool]:
+    """Append the test state to the answer of code work whose tests did not pass.
 
-    if claims_success(text):
-        return True
-    for match in re.finditer(
-        r"\b(?:fixed|resolved|repaired|works|working|successfully|corrig[eé]\w*|r[eé]solu\w*)\b",
-        text,
-        re.I,
-    ):
-        context = text[max(0, match.start() - 60) : match.end()]
-        if not re.search(
-            r"\b(?:not|never|no|isn't|isn’t|cannot|can't|couldn't|would|should|may|might|hope|if|pas|non|nicht)\b",
-            context,
-            re.I,
-        ):
-            return True
-    return False
-
-
-def annotate(text: str, status: VerificationStatus) -> tuple[str, bool]:
-    if status.status == "passed" or not claims_repair(text):
+    Structured signals only: whether verification applies to the turn
+    (Verification.applies) and what the test commands returned. The answer's
+    wording is never read: a regex over its words ("works", "fixed",
+    "corrigé") put a test note on non-code deliveries and missed code answers
+    phrased otherwise.
+    """
+    if not applies or status.status == "passed":
         return text, False
     command = f"; {status.command} exited {status.exit_code}" if status.command else ""
     return text + f"\n\nVerification: {status.status}{command}. {status.reason}.", True

@@ -26,12 +26,17 @@ from services.orchestrator.loop import (
     run,
 )
 from services.orchestrator.tool_failures import (
+    IDENTICAL_AFTER_HANDBACK,
     NOTE_KEY,
     SAME_FAILURE_NUDGE,
     SAME_FAILURE_STOP,
+    STOP_IDENTICAL,
     STOP_REASON,
+    STOP_THRESHOLD,
+    STOP_UNAFFORDABLE,
     RepeatedFailures,
     error_code,
+    handback_enabled,
     relayed_failure_tools,
 )
 
@@ -83,7 +88,7 @@ class RepeatedFailureTests(unittest.TestCase):
         self.assertEqual((SAME_FAILURE_NUDGE, SAME_FAILURE_STOP), (3, 5))
 
     def test_same_failure_is_noted_then_stops(self) -> None:
-        failures = RepeatedFailures()
+        failures = RepeatedFailures(handback=False)
         seen = [
             failures.record("publish_document", {"error": FORMULA})
             for _ in range(SAME_FAILURE_STOP)
@@ -101,7 +106,7 @@ class RepeatedFailureTests(unittest.TestCase):
         self.assertEqual(seen[2][0]["error"], FORMULA)
 
     def test_a_different_error_each_time_is_never_cut(self) -> None:
-        failures = RepeatedFailures()
+        failures = RepeatedFailures(handback=False)
         for number in range(12):
             output, stop = failures.record(
                 "edit_file", {"error": f"old_text not found in notes/file_{number}.py"}
@@ -110,7 +115,7 @@ class RepeatedFailureTests(unittest.TestCase):
             self.assertEqual(stop, 0)
 
     def test_a_success_of_the_tool_clears_its_counts(self) -> None:
-        failures = RepeatedFailures()
+        failures = RepeatedFailures(handback=False)
         for _ in range(10):
             for _ in range(SAME_FAILURE_NUDGE - 1):
                 output, stop = failures.record("publish_document", {"error": FORMULA})
@@ -124,7 +129,7 @@ class RepeatedFailureTests(unittest.TestCase):
         self.assertIn(NOTE_KEY, output)
 
     def test_counts_are_per_tool(self) -> None:
-        failures = RepeatedFailures()
+        failures = RepeatedFailures(handback=False)
         for tool in ("publish_document", "edit_file", "write_file") * 2:
             output, stop = failures.record(tool, {"error": "invalid_tool_arguments"})
             self.assertNotIn(NOTE_KEY, output)
@@ -132,7 +137,7 @@ class RepeatedFailureTests(unittest.TestCase):
     def test_alternating_refusals_of_one_tool_still_stop(self) -> None:
         # The order of the refused publications of the staging turn of
         # 2026-11-12: two reasons alternate, so neither is ever five in a row.
-        failures = RepeatedFailures()
+        failures = RepeatedFailures(handback=False)
         stops = [
             failures.record(
                 "publish_document",
@@ -149,7 +154,7 @@ class RepeatedFailureTests(unittest.TestCase):
         for tool in ("web_fetch", "read_file", "machine_run"):
             if tool not in relayed_failure_tools():
                 continue
-            failures = RepeatedFailures()
+            failures = RepeatedFailures(handback=False)
             for number in range(1, 9):
                 output, stop = failures.record(tool, {"error": "timeout"})
                 self.assertEqual(stop, 0)
@@ -157,7 +162,7 @@ class RepeatedFailureTests(unittest.TestCase):
             self.assertNotIn("the turn stops", str(output[NOTE_KEY]))
 
     def test_a_machine_limit_keeps_its_own_explanation(self) -> None:
-        failures = RepeatedFailures()
+        failures = RepeatedFailures(handback=False)
         for _ in range(SAME_FAILURE_STOP + 2):
             output, stop = failures.record(
                 "remote_run", {"error": "runner_concurrency_limit"}
@@ -182,7 +187,7 @@ class RepeatedFailureTests(unittest.TestCase):
         # the machine tools share their count.
         for code in ("machine_local_network", "runner_target_address_denied"):
             with self.subTest(code=code):
-                failures = RepeatedFailures()
+                failures = RepeatedFailures(handback=False)
                 stops = [
                     failures.record(tool, {"error": code, "message": "m"})[1]
                     for tool in ("machine_add", "machine_verify") * 3
@@ -191,7 +196,7 @@ class RepeatedFailureTests(unittest.TestCase):
                 self.assertEqual(stops[SAME_FAILURE_STOP - 1], SAME_FAILURE_STOP)
 
     def test_a_machine_refusal_the_person_fixes_never_stops(self) -> None:
-        failures = RepeatedFailures()
+        failures = RepeatedFailures(handback=False)
         for _ in range(SAME_FAILURE_STOP + 3):
             output, stop = failures.record(
                 "machine_verify", {"error": "credential_unavailable"}
@@ -285,9 +290,11 @@ def tool_messages(messages: list[Message]) -> list[dict[str, object]]:
 
 class LoopTests(unittest.IsolatedAsyncioTestCase):
     async def test_same_refusal_with_changing_arguments_stops_the_turn(self) -> None:
+        # ATLAS_REPEAT_HANDBACK=off keeps the stop at five.
         model = Model(["publish_document"] * 17)
         tools = Tools([{"error": FORMULA}] * 17)
-        result = await work_turn(model, tools)
+        with patch.dict(os.environ, {"ATLAS_REPEAT_HANDBACK": "off"}):
+            result = await work_turn(model, tools)
         assert isinstance(result, CodeResult)
         self.assertEqual((result.state, result.reason), ("stopped", STOP_REASON))
         # Five publications ran, not seventeen.
@@ -352,6 +359,202 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(
             any(NOTE_KEY in output for output in tool_messages(model.seen[-1]))
         )
+
+
+PICTURE_SCHEMA = {
+    "name": "draw_scene",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "subject": {"type": "string"},
+            "count": {"type": "integer", "minimum": 1},
+        },
+        "required": ["subject", "count"],
+        "additionalProperties": False,
+    },
+}
+INVALID = "1 validation error for SceneRequest\ncount\n  Field required"
+
+
+class HandbackTests(unittest.TestCase):
+    def test_switch_defaults_on(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertTrue(handback_enabled())
+            self.assertTrue(RepeatedFailures().handback)
+        for value in ("0", "off", "OFF"):
+            with patch.dict(os.environ, {"ATLAS_REPEAT_HANDBACK": value}):
+                self.assertFalse(handback_enabled())
+
+    def test_validation_failures_hand_back_with_schema_and_alternatives(
+        self,
+    ) -> None:
+        failures = RepeatedFailures(handback=True)
+        seen = [
+            failures.record(
+                "draw_scene",
+                {"error": INVALID},
+                arguments=json.dumps({"subject": f"lighthouse {index}"}),
+                affordable=lambda: True,
+                schema=PICTURE_SCHEMA,
+                alternatives=["draw_scene", "write_file", "publish_document"],
+            )
+            for index in range(8)
+        ]
+        # Time and budget remain and no call was sent twice: never a stop.
+        self.assertEqual([stop for _, stop in seen], [0] * 8)
+        self.assertEqual(
+            [NOTE_KEY in output for output, _ in seen], [False, False] + [True] * 6
+        )
+        note = str(seen[2][0][NOTE_KEY])
+        self.assertIn("draw_scene has failed 3 times", note)
+        self.assertIn("(# validation error for SceneRequest)", note)
+        self.assertIn('"required": ["subject", "count"]', note)
+        self.assertIn("(write_file, publish_document)", note)
+        self.assertIn("deliver what already exists", note)
+        self.assertNotIn("At 5 such failures", note)
+
+    def test_schema_only_for_a_validation_error(self) -> None:
+        failures = RepeatedFailures(handback=True)
+        for _ in range(SAME_FAILURE_NUDGE):
+            output, _ = failures.record(
+                "publish_document", {"error": FORMULA}, schema=PICTURE_SCHEMA
+            )
+        self.assertNotIn("declared schema", str(output[NOTE_KEY]))
+
+    def test_no_affordable_round_stops_as_before(self) -> None:
+        failures = RepeatedFailures(handback=True)
+        stops = [
+            failures.record(
+                "publish_document",
+                {"error": FORMULA},
+                arguments=str(index),
+                affordable=lambda: False,
+            )[1]
+            for index in range(SAME_FAILURE_STOP)
+        ]
+        self.assertEqual(stops, [0, 0, 0, 0, SAME_FAILURE_STOP])
+        self.assertEqual(failures.stop_reason, STOP_UNAFFORDABLE)
+
+    def test_calls_sent_again_after_the_handback_stop(self) -> None:
+        failures = RepeatedFailures(handback=True)
+        sent = ["a", "b", "c", "a", "d", "b"]
+        stops = [
+            failures.record(
+                "publish_document",
+                {"error": FORMULA},
+                arguments=arguments,
+                affordable=lambda: True,
+            )[1]
+            for arguments in sent
+        ]
+        self.assertEqual(IDENTICAL_AFTER_HANDBACK, 2)
+        self.assertEqual(stops, [0, 0, 0, 0, 0, 6])
+        self.assertEqual(failures.stop_reason, STOP_IDENTICAL)
+        # A repeat before the hand-back is not counted against it.
+        failures = RepeatedFailures(handback=True)
+        stops = [
+            failures.record("publish_document", {"error": FORMULA}, arguments=a)[1]
+            for a in ["a", "a", "b", "c", "d"]
+        ]
+        self.assertEqual(stops, [0] * 5)
+
+    def test_off_keeps_the_threshold_stop(self) -> None:
+        failures = RepeatedFailures(handback=False)
+        stops = [
+            failures.record(
+                "publish_document",
+                {"error": FORMULA},
+                arguments=str(index),
+                affordable=lambda: True,
+            )[1]
+            for index in range(SAME_FAILURE_STOP)
+        ]
+        self.assertEqual(stops[-1], SAME_FAILURE_STOP)
+        self.assertEqual(failures.stop_reason, STOP_THRESHOLD)
+
+
+class Selection:
+    """The declarations of a Work turn (WorkToolSelection.catalog / shown)."""
+
+    def __init__(self) -> None:
+        self.catalog = {
+            name: {"type": "function", "function": dict(PICTURE_SCHEMA, name=name)}
+            for name in ("draw_scene", "write_file")
+        }
+        self.shown = ("draw_scene", "write_file")
+
+
+class SceneModel(Model):
+    """Sends arguments missing a field, then the corrected call."""
+
+    def __init__(self, arguments: list[dict[str, object]]) -> None:
+        super().__init__(["draw_scene"] * len(arguments))
+        self.arguments = arguments
+
+    async def complete(self, messages: list[Message], timeout: float) -> Turn:
+        self.seen.append(list(messages))
+        if self.calls >= len(self.arguments):
+            return Turn("The scene is ready.", ())
+        arguments = self.arguments[self.calls]
+        self.calls += 1
+        return Turn("", (Call(str(self.calls), "draw_scene", json.dumps(arguments)),))
+
+
+class HandbackLoopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_validation_failures_hand_back_and_a_later_call_completes(
+        self,
+    ) -> None:
+        arguments: list[dict[str, object]] = [
+            {"subject": f"orchard at dusk, take {index}"} for index in range(6)
+        ]
+        arguments.append({"subject": "orchard at dusk", "count": 2})
+        model = SceneModel(arguments)
+        outputs: list[Message] = [{"error": INVALID}] * 6
+        tools = Tools([*outputs, {"picture": "scene.png"}])
+        tools.selection = Selection()  # type: ignore[attr-defined]
+        with patch.dict(os.environ, {"ATLAS_REPEAT_HANDBACK": "1"}):
+            result = await work_turn(model, tools)
+        self.assertEqual((result.state, result.reason), ("done", ""))
+        self.assertEqual(result.text, "The scene is ready.")
+        self.assertEqual(tools.calls, 7)
+        read = tool_messages(model.seen[-1])
+        note = str(read[2][NOTE_KEY])
+        self.assertIn('"required": ["subject", "count"]', note)
+        self.assertIn("(write_file)", note)
+
+    async def test_calls_sent_again_after_the_handback_still_stop(self) -> None:
+        arguments: list[dict[str, object]] = [
+            {"subject": name}
+            for name in ("pier", "dune", "reef", "pier", "cove", "dune")
+        ]
+        model = SceneModel(arguments)
+        refused: list[Message] = [{"error": INVALID}] * 6
+        tools = Tools(refused)
+        with patch.dict(os.environ, {"ATLAS_REPEAT_HANDBACK": "1"}):
+            result = await work_turn(model, tools)
+        self.assertEqual((result.state, result.reason), ("stopped", STOP_REASON))
+        self.assertEqual(tools.calls, 6)
+
+    async def test_no_affordable_round_stops_at_five(self) -> None:
+        model = Model(["publish_document"] * 9)
+        tools = Tools([{"error": FORMULA}] * 9)
+        with patch.dict(os.environ, {"ATLAS_PROJECT_MODE": "1"}):
+            result = await run(
+                Query(question="Add a column for February.", lang="en"),
+                model,
+                tools,
+                "system",
+                Limits(
+                    profile=code_profile(),
+                    tokens=None,
+                    code_mode=True,
+                    tool_calls=40,
+                    model_calls=6,
+                    cost=Decimal(1),
+                ),
+            )
+        self.assertEqual((result.state, result.reason), ("stopped", STOP_REASON))
+        self.assertEqual(tools.calls, SAME_FAILURE_STOP)
 
 
 class ExplanationTests(unittest.TestCase):

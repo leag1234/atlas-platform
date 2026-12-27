@@ -437,6 +437,11 @@ def work_failure_category(reason: str, *, tool_failure: bool) -> str | None:
         return "repeated_failure"
     if reason in {"cost", "tokens"}:
         return "budget"
+    if reason.endswith("_budget"):
+        # A limit the turn measured (packages.limits.LimitError codes such as
+        # cost_budget, output_budget, timeout_budget): said as the limit it
+        # is, never as an unexplained stop.
+        return "time_limit" if reason.startswith("timeout") else "budget"
     return "other"
 
 
@@ -712,15 +717,18 @@ async def _turn(
             )
     if isinstance(tools, WorkTools):
         result.verification = tools.verification.status()
-        if (
-            workspace_context is not None
-            and not workspace_context.get("repository")
-            and not tools.verification.runs
-            and not tools.verification.edited
-        ):
-            result.text, replaced = redact(result.text), False
-        else:
-            result.text, replaced = annotate(redact(result.text), result.verification)
+        # Test verification is for code work only (Verification.applies).
+        applies = tools.verification.applies(
+            [
+                str(receipt.get("relative_path") or "")
+                for receipt in tools.deliverables
+                if isinstance(receipt, dict)
+            ],
+            bool(workspace_context and workspace_context.get("repository")),
+        )
+        result.text, replaced = annotate(
+            redact(result.text), result.verification, applies
+        )
     else:
         result.text, replaced = honest(
             redact(result.text), tools.test_evidence, request.lang
