@@ -393,6 +393,7 @@ STEPS = {
     "run_command": "running_command",
     "bash": "running_command",
     "publish_document": "publishing",
+    "build_office_file": "publishing",
     "publish_scheduled_file": "publishing",
     # The examination of the delivered result (examiner_govern.STATUS_TOOL).
     "examine_result": "checking",
@@ -414,7 +415,10 @@ SILENT = frozenset(
     }
 )
 
-PUBLISHING = frozenset({"publish_document", "publish_scheduled_file"})
+# The tools that hand a file to the person (work_tool_selection.DELIVERY and
+# SCHEDULED_DELIVERY): once one succeeded the status is the final check, and
+# the plan counts the file as made and published (work_plan.PUBLICATIONS).
+PUBLISHING = frozenset(tool for tool, kind in STEPS.items() if kind == "publishing")
 
 # The status changes at most this often; the stream heartbeat shows the latest one.
 MINIMUM_INTERVAL_SECONDS = 1.0

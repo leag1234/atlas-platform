@@ -52,9 +52,10 @@ ROTA = [
 
 
 def one_call_file_turn(examined: str = "", checked: str = "passed") -> ChatPlan:
-    """A file turn as one was seen: the writer builds and publishes the whole
-    workbook in one call of a tool the plan has no type for, reports every
-    step done in one report, then the result is examined."""
+    """A file turn as one was seen: the writer makes and hands over the whole
+    workbook in one call of a tool the plan has no type for (here a tool of
+    a connector), reports every step done in one report, then the result is
+    examined."""
     plan = ChatPlan("en", "atlas-test", route="work-file")
     plan.propose(ROTA, source="model")
 
@@ -65,7 +66,7 @@ def one_call_file_turn(examined: str = "", checked: str = "passed") -> ChatPlan:
         ]
 
     plan.update(report("in_progress", "pending", "pending", "pending", "pending"))
-    plan.tool("build_office_file", "completed", "not_run")
+    plan.tool("ledger_export", "completed", "not_run")
     plan.update(report(*["completed"] * 5))
     plan.tool(examiner_govern.STATUS_TOOL, "completed", checked)
     plan.examined = examined

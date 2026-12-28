@@ -493,6 +493,9 @@ async def escalate_to_work(request: ChatRequest, item: Interaction) -> bool:
 # Work turn for its plan (True: delivered; False: stopped and explained).
 _PLANNING_KEY = "work_planning"
 _PLAN_OUTCOME_KEY = "work_plan_outcome"
+# The Work request of the turn: its receipts (DELIVERABLES_KEY) tell the plan
+# which files the person received, whatever tool or save delivered them.
+_PLAN_WORK_KEY = "work_plan_request"
 
 
 def _start_plan(request: ChatRequest, kind: str | None) -> None:
@@ -544,6 +547,7 @@ async def _close_plan(request: ChatRequest, item: Interaction) -> None:
             cost = task.result() if not task.cancelled() else Decimal(0)
             if cost:
                 item.cout_eur = float(Decimal(str(item.cout_eur)) + cost)
+    scoped = request.__dict__.pop(_PLAN_WORK_KEY, None)
     plan = work_plan.current.get()
     if plan is None or plan.finished:
         return
@@ -552,6 +556,14 @@ async def _close_plan(request: ChatRequest, item: Interaction) -> None:
         # Not handed to Work after all, or failed before an answer.
         plan.discard()
         return
+    receipts = getattr(scoped, "__dict__", {}).get(DELIVERABLES_KEY) or []
+    plan.delivered(
+        [
+            str(receipt.get("relative_path") or "")
+            for receipt in receipts
+            if isinstance(receipt, dict)
+        ]
+    )
     plan.finish(bool(outcome), item.cout_eur)
 
 
@@ -748,6 +760,7 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
     # The person's own messages, without the hints added above for Work: what
     # the examiner writes its exam from (examiner_turn.start).
     scoped.__dict__["person_messages"] = list(request.person_texts)
+    request.__dict__[_PLAN_WORK_KEY] = scoped
     scoped.__dict__["approvals_unattended"] = True
     # The project is shared by all of this person's chats: a name another
     # conversation took is saved as a numbered copy, never overwritten. The
