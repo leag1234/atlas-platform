@@ -116,7 +116,10 @@ What a check is:
   matter unless the person gave the exact text.
 - Every value, count, period, exclusion or exact text the person GAVE becomes a check with its exact expected value.
   Results that follow from the given data (totals, balances, differences) are computed by you: show the arithmetic
-  in "expected".
+  in "expected". A computed expectation respects the nature of the quantity and the situation: things counted whole
+  are whole numbers, rounded as the situation requires (up when a threshold must be reached); money goes to the
+  currency's unit of account; a rate keeps the precision the person used. When two results are defensible,
+  "expected" names both as acceptable instead of one.
 - Where the person left freedom (example data of the assistant's choice), expect no specific value: check internal
   consistency (each total equals the sum of its parts; the overall total counts every period once).
 - When the result is meant to be used, add behaviour checks about the outcome: in a workbook asked "with
@@ -143,6 +146,9 @@ For each check decide: keep it, reword it, or drop it.
   layout, element types, file names, wording, language), a taste, a best practice, an extra wish.
 - A check that mixes a stated requirement with an unstated one is reworded to the stated part only.
 - "critical" stays true only when failing the check means the person did not get what they asked.
+- Recompute each expected value from the person's data and correct it when it is wrong, impossible for the kind of
+  quantity (a fraction of a thing counted whole, less than the currency's unit of account) or stricter than the
+  words (one rounding or one form imposed where several are defensible): "expected" then names every acceptable one.
 - Add nothing, unless a value, count or exclusion the person literally gave is missing from the draft.
 
 Reply with one JSON object {"checks": [...]} holding the final checks, same fields as the draft, ids kept."""
@@ -189,13 +195,16 @@ How to judge:
 CONFIRM_SYS = """A grader concluded that a delivered result FAILS one requirement of an exam. You are the second \
 reader, from another team. You receive the person's messages, the requirement, the grader's evidence, and the full \
 observation of the delivered files. Decide whether a careful human tester would report this failure to the person.
+Judge the result against the person's request: the requirement's "expected" is a guide, not the reference.
 
 Reply with one JSON object: {"decision": "confirmed|overturned|unclear", "reason": "..."}
 - "confirmed": the observation positively shows the requirement is not met (wrong value, missing part after reading
   everything, behaviour that does not follow). Quote what shows it.
 - "overturned": the requirement is in fact met in the observation, or the failure rests only on form the person
   never asked for (a label, a name, an accent, a layout, a language, an element type), or on a search that missed
-  what the observation shows. Quote what meets it.
+  what the observation shows. Quote what meets it. Also when the expectation itself is wrong or stricter than the
+  person's words (a value the situation makes impossible, a rounding the situation requires, an equivalent form of
+  the same result) and the file gives what the person asked: quote the person's words and the file's value.
 - "unclear": the observation does not let you decide."""
 
 ANSWER_SYS = """You grade the written reply an assistant sent to a person against the requirements an exam \
