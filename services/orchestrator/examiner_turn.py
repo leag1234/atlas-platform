@@ -583,6 +583,19 @@ class ProductInstruments:
 
 
 @dataclass
+class Change:
+    """A changed version of an existing project file: the bytes the turn
+    wants to write, how the change stands (examiner.STANDINGS), why it was
+    not applied when it was not, and the approval asked for it."""
+
+    content: bytes
+    state: str
+    reason: str = ""
+    approval: str = ""
+    preview: bytes = b""
+
+
+@dataclass
 class Collector:
     """The bytes of what the turn published, by their digest and by name."""
 
@@ -592,6 +605,11 @@ class Collector:
     # The preview published with each file, kept only when a version may have
     # to be published again (govern mode: the best examined version is kept).
     previews: dict[str, bytes] | None = None
+    # Project files the turn changed, by project path (work_save.note_change,
+    # project_document_tools.publish_revision), and how a file delivered
+    # through a publication stands when it is a changed version.
+    changes: dict[str, Change] = field(default_factory=dict)
+    states: dict[str, str] = field(default_factory=dict)
 
     def add(self, name: str, content: bytes, preview: Any = b"") -> None:
         digest = hashlib.sha256(content).hexdigest()
@@ -616,6 +634,60 @@ def delivered(name: str, content: bytes, preview: Any = b"") -> None:
     collector = current.get()
     if collector is not None:
         collector.add(name, content, preview)
+
+
+def changed(
+    name: str,
+    content: bytes,
+    state: str,
+    reason: str = "",
+    approval: str = "",
+    preview: Any = b"",
+) -> None:
+    """A project file the turn changed, with the bytes it wants to write and
+    what became of the change: kept for the examination when one runs on
+    this turn, else nothing. A changed version is examined like a delivered
+    file, applied or not."""
+    collector = current.get()
+    if collector is None or not name:
+        return
+    earlier = collector.changes.get(name)
+    if (
+        earlier is not None
+        and earlier.content == content
+        and earlier.approval
+        and not approval
+    ):
+        # The same bytes, already recorded with the approval asked for them:
+        # that record says how the change stands.
+        return
+    size = len(content) - (len(earlier.content) if earlier is not None else 0)
+    if collector.size + size > KEPT_BYTES:
+        collector.dropped += 1
+        return
+    collector.size += size
+    collector.changes[name] = Change(content, state, reason, approval, bytes(preview))
+    collector.states[name] = state
+
+
+def applied(name: str) -> None:
+    """A changed version of an existing project file was published as its
+    current version: the delivered file is examined as such."""
+    collector = current.get()
+    if collector is not None and name:
+        collector.changes.pop(name, None)
+        collector.states[name] = "applied"
+
+
+def changed_versions(
+    collector: Collector, named: set[str], turn: int
+) -> list[Delivered]:
+    """The changed versions no publication delivered, as examined files."""
+    return [
+        Delivered(name, change.content, turn, change.state)
+        for name, change in collector.changes.items()
+        if name not in named
+    ]
 
 
 # ---- one turn --------------------------------------------------------------------
@@ -721,7 +793,14 @@ class Examination:
             if not name or content is None:
                 self.not_kept += 1
                 continue
-            files.append(Delivered(name, content, self.turn))
+            files.append(
+                Delivered(name, content, self.turn, self.collector.states.get(name, ""))
+            )
+        # The project files the turn changed in place, applied or not, are
+        # examined like the files it delivered.
+        files.extend(
+            changed_versions(self.collector, {file.name for file in files}, self.turn)
+        )
         self.files = files
         return files
 

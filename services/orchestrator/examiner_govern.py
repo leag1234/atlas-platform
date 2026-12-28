@@ -30,6 +30,15 @@ turn's time and budget allow; the state of the work survives a failed turn.
   independent model may be asked at the turn's privacy level, from a final
   answer with no delivered file to judge until the writer works again, and
   while the examiner could not judge what exists (no exam, calls refused).
+- Changed versions of files the person already has are examined like
+  delivered files, as the bytes the turn wants to write: a project file
+  edited in the workspace (read from the workspace before each examination)
+  and a new version published over an existing file. The person's approval
+  is asked once, when the work is over, for the bytes the last examination
+  read (propose, before_save): no approval is asked for a version a repair
+  will replace. The reply and its status block say, from the approvals as
+  they really stand, which changes await approval or were not applied, and
+  that the project file is unchanged.
 - The turn's state comes from the evidence: proven and partial end the turn
   completed, failed ends it failed with its files delivered, not_proven and
   not_applicable leave the turn's own outcome as it was.
@@ -80,6 +89,7 @@ from services.orchestrator.examiner_turn import (
     Examination,
     ProductInstruments,
     budget,
+    changed_versions,
     current,
     governing,
     log_event,
@@ -112,6 +122,8 @@ REPLY_TOKENS = 3000
 DRAFT_CHARACTERS = 12000
 # What the next turn is told of each check's evidence.
 STATE_EVIDENCE_CHARACTERS = 300
+# Reading what the turn changed in its workspace, before an examination.
+EXPORT_SECONDS = 70.0
 # The step shown while the result is examined (work_progress.STEPS).
 STATUS_TOOL = "examine_result"
 # The states in which nothing was judged: the evidence decides in the others.
@@ -129,11 +141,32 @@ REPAIR = (
     "The delivered result was examined against the definition of done before "
     "your answer was accepted, and it does not pass. Each check below failed: "
     "what must be true, what was expected, and what the examiner observed in "
-    "the delivered files.\n{failures}\nRepair the delivered files so that "
-    "every check holds, deliver them again under the same names, then answer. "
-    "Change only what the failed checks need: what already holds must stay "
-    "as it is. The result will be examined again in full."
+    "the delivered files.\n{failures}\nRepair the files so that every check "
+    "holds, each one where it is:\n{files}\nThen answer. Change only what the "
+    "failed checks need: what already holds must stay as it is. The result "
+    "will be examined again in full."
 )
+# How each examined file is repaired, by how it reached the examiner.
+REPAIR_PUBLISHED = "published in this turn: publish it again under the same name"
+REPAIR_PROPOSED = (
+    "new version of a file the person already has, held until the turn ends: "
+    "publish the repaired version again under the same path"
+)
+REPAIR_IN_PLACE = (
+    "project file changed in the workspace at {path}: edit it again there (the "
+    "person is asked to approve the change when the turn ends)"
+)
+PROPOSED = (
+    "The new version of {path} is ready and held: it is examined first, and "
+    "the person is asked to approve the overwrite when the turn ends. The "
+    "project file is unchanged until they approve. Publish it again only to "
+    "change it. Never say that the file was updated: say that its new version "
+    "awaits their approval."
+)
+# The time the person has to answer the approval of a held version, and the
+# time kept to publish it (project_document_tools.publish_revision).
+APPROVAL_SECONDS = 145.0
+MIN_APPROVAL_SECONDS = 40.0
 NOTHING = (
     "No file has been delivered in this turn, and the definition of done "
     "expects one. These checks cannot hold without it:\n{checks}\nBuild the "
@@ -157,6 +190,8 @@ path and nothing about where the links are.
 - Name plainly each check that failed or could not be verified, and why, in the person's own terms: no check \
 identifier, no technical vocabulary of the examination.
 - When an earlier version was put back because it passed more checks, say so in one sentence.
+- When a change of a file the person already has awaits their approval, or was not applied, say so plainly and say \
+that the project file is unchanged. Never say such a file was updated.
 - Keep from the draft what the person asked to receive in the conversation itself (an explanation, a summary, an \
 answer to a question), unless the evidence contradicts it. Leave out its claims about the files that the evidence \
 does not prove.
@@ -203,6 +238,18 @@ class Closing:
     restored: list[str] = field(default_factory=list)
 
 
+@dataclass
+class Proposal:
+    """A new version of a file the person already has, held until the turn
+    ends: what deliver needs to publish it once the person approved."""
+
+    document: Any
+    path: PurePosixPath
+    folder: dict[str, Any]
+    strategy: str
+    versions: list[str]
+
+
 def key_of(files: Sequence[Delivered]) -> frozenset[str]:
     return frozenset(
         hashlib.sha256(file.content).hexdigest() + ":" + file.name for file in files
@@ -222,10 +269,12 @@ def verification(state: str) -> dict[str, Any]:
     return {"status": status, "command": None, "exit_code": None, "reason": reason}
 
 
-def repair_request(result: Result) -> str:
-    """What the writer is told with a result that failed checks."""
+def repair_request(result: Result, files: dict[str, str] | None = None) -> str:
+    """What the writer is told with a result that failed checks; files says,
+    for each examined file, how it is repaired."""
     return REPAIR.format(
-        failures=json.dumps(examiner.failures(result), ensure_ascii=False, indent=1)
+        failures=json.dumps(examiner.failures(result), ensure_ascii=False, indent=1),
+        files=json.dumps(files or {}, ensure_ascii=False, indent=1),
     )
 
 
@@ -277,6 +326,13 @@ def state_of_work(previous: dict[str, Any] | None) -> str:
             if isinstance(item, dict) and item.get("name")
         ]
     stopped = str(previous.get("stop_reason") or "")
+    unapplied = [
+        str(item.get("name"))
+        for item in (delivered if isinstance(delivered, list) else [])
+        if isinstance(item, dict)
+        and item.get("name")
+        and item.get("state") in {"not_applied", "awaiting_approval"}
+    ]
     if not (names or proven or failed or unproven or stopped):
         return ""
     state = {
@@ -286,6 +342,9 @@ def state_of_work(previous: dict[str, Any] | None) -> str:
         "checks_failed": failed,
         "checks_not_proven": unproven,
         **({"previous_turn_stopped_because": stopped} if stopped else {}),
+        **(
+            {"changes_not_applied_to_the_project_files": unapplied} if unapplied else {}
+        ),
         **(
             {"earlier_version_put_back": previous["restored"]}
             if previous.get("restored")
@@ -302,10 +361,14 @@ def status_block(
     restored: Sequence[str] = (),
     not_restored: Sequence[str] = (),
     stopped: str = "",
+    awaiting: Sequence[str] = (),
+    unapplied: Sequence[str] = (),
 ) -> str:
     """The status code adds to the reply: counts, then the statement of each
     check that failed or could not be verified, in the person's language
-    (the statements are the exam's own, written in that language)."""
+    (the statements are the exam's own, written in that language); then the
+    changes of project files that await the person's approval or were not
+    applied, as the approvals really stand."""
     from packages.addressing import addressed_table
     from services.orchestrator.work_progress import PLAN_LABELS
 
@@ -350,6 +413,10 @@ def status_block(
         )
     if stopped and result.state not in UNDECIDED:
         lines.append(words["examined_stopped"].format(reason=stopped))
+    if awaiting:
+        lines.append(words["examined_awaiting"].format(files=", ".join(awaiting)))
+    if unapplied:
+        lines.append(words["examined_not_applied"].format(files=", ".join(unapplied)))
     return "\n".join(lines)
 
 
@@ -398,8 +465,21 @@ class Governed(Examination):
         self.answer_verdicts: list[Verdict] = []
         self.answer_rewritten = False
         self.stop_reason = ""
-        # Project files the turn changed and saved: their bytes are not kept.
-        self.changed = 0
+        # New versions of files the person already has, held until the turn
+        # ends (propose), by project path, with every version held so far.
+        self.proposals: dict[str, Proposal] = {}
+        self.documents: dict[str, Any] = {}
+        self.applying = False
+        # Project files changed in the workspace, as read before the last
+        # examination: their workspace path, by project path.
+        self.places: dict[str, str] = {}
+        self.in_place: list[Delivered] = []
+        # The examination the loop ended on, while nothing changed since.
+        self.settled: Examined | None = None
+        # Changes of project files as their approvals really stand at the end.
+        self.awaiting: list[str] = []
+        self.unapplied: list[dict[str, str]] = []
+        self.regressed: list[str] = []
         self.final: Examined | None = None
         self.closing: Closing | None = None
         governing.set(self)
@@ -453,6 +533,7 @@ class Governed(Examination):
         found: list[dict[str, object]] = []
         # The writer works again: what it delivers next is the examiner's.
         self.idle = False
+        self.settled = None
         if not self.told_state:
             self.told_state = True
             state = state_of_work(self.previous)
@@ -490,9 +571,83 @@ class Governed(Examination):
             if not name or content is None:
                 missing += 1
                 continue
-            files.append(Delivered(name, content, self.turn))
+            files.append(
+                Delivered(name, content, self.turn, self.collector.states.get(name, ""))
+            )
         self.not_kept = missing
+        # Changed versions of files the person already has: held until the
+        # turn ends, then as their approval left them.
+        named = {file.name for file in files}
+        for target, proposal in self.proposals.items():
+            if target not in named:
+                files.append(
+                    Delivered(target, proposal.document.content, self.turn, "proposed")
+                )
+        named = {file.name for file in files}
+        files.extend(changed_versions(self.collector, named, self.turn))
         return files
+
+    async def files_now(self, tools: Any) -> list[Delivered]:
+        """Everything the turn would deliver if it ended now: what
+        delivered_now holds, and the project files changed in the workspace,
+        read as the bytes the turn wants to write. Never raises."""
+        files = self.delivered_now(tools)
+        named = {file.name for file in files}
+        self.places, self.in_place = {}, []
+        try:
+            from services.orchestrator import work_save
+
+            execution = tools.execution
+            async with asyncio.timeout(EXPORT_SECONDS):
+                changes = await work_save.changed_files(
+                    execution,
+                    tools.workspace,
+                    tools,
+                    execution.session["base_file_versions"],
+                )
+        except Exception as error:  # noqa: BLE001 - examined without them
+            log.warning("examiner_changes_unread error=%s", type(error).__name__)
+            changes = []
+        for workspace_path, name, content in changes:
+            if name in named:
+                continue
+            named.add(name)
+            self.places[name] = workspace_path
+            self.in_place.append(Delivered(name, content, self.turn, "proposed"))
+        return [*files, *self.in_place]
+
+    def propose(
+        self,
+        tools: Any,
+        target: str | None,
+        document: Any,
+        path: PurePosixPath,
+        folder: dict[str, Any],
+        strategy: str,
+        versions: Sequence[str],
+    ) -> dict[str, Any] | None:
+        """Hold a new version of a file the person already has (called by
+        project_document_tools.deliver in project mode): it is examined, and
+        repaired if need be, before the person is asked to approve it, once,
+        when the turn ends (before_save). Returns what the writer is told,
+        or None when the publication goes on as usual: a new file, a file
+        this turn created, or the approvals being asked now."""
+        if self.applying or not target:
+            return None
+        created = getattr(tools, "turn_created", None)
+        if isinstance(created, set) and target in created:
+            return None
+        self.proposals[target] = Proposal(
+            document, path, dict(folder), strategy, list(versions)
+        )
+        self.documents[str(document.sha256)] = document
+        held = getattr(tools, "proposed", None)
+        if isinstance(held, list) and target not in held:
+            held.append(target)
+        log.warning(
+            json.dumps({"event": "examiner_version_held", "held": len(self.proposals)})
+        )
+        return dict(proposed=dict(path=target), note=PROPOSED.format(path=target))
 
     async def at_final(
         self, tools: Any, model: Any, answer: str, executed: list[str], seconds: float
@@ -512,7 +667,7 @@ class Governed(Examination):
     async def _at_final(self, tools: Any, model: Any, seconds: float) -> str | None:
         if not self.available:
             return None
-        files = self.delivered_now(tools)
+        files = await self.files_now(tools)
         if not files:
             # Nothing to judge yet: the turn's own layers work as before.
             self.idle = True
@@ -527,7 +682,11 @@ class Governed(Examination):
         self.idle, self.unable = state == "not_applicable", state == "not_proven"
         if state in UNDECIDED:
             return None
-        return self._repair(tools, examined)
+        step = self._repair(tools, examined)
+        if step is None:
+            # The loop ends on this version unless the writer works again.
+            self.settled = examined
+        return step
 
     def _cost_allows(self, tools: Any) -> bool:
         left = getattr(tools, "turn_cost_left", None)
@@ -570,7 +729,17 @@ class Governed(Examination):
                 }
             )
         )
-        return repair_request(examined.result)
+        return repair_request(examined.result, self._how_repaired(examined))
+
+    def _how_repaired(self, examined: Examined) -> dict[str, str]:
+        return {
+            file.name: REPAIR_IN_PLACE.format(path=self.places[file.name])
+            if file.name in self.places
+            else REPAIR_PROPOSED
+            if file.name in self.proposals
+            else REPAIR_PUBLISHED
+            for file in examined.files
+        }
 
     async def _missing(self, tools: Any, seconds: float) -> str | None:
         """Once, when the exam expects a file, none is delivered and the
@@ -723,6 +892,13 @@ class Governed(Examination):
             files=len(files),
         )
 
+    def _examined(self, key: frozenset[str]) -> Examined | None:
+        """The latest examination that judged exactly these files, if any."""
+        for examined in reversed(self.examined):
+            if examined.key == key and examined.result.state != "not_proven":
+                return examined
+        return None
+
     async def examine(
         self,
         tools: Any,
@@ -734,16 +910,14 @@ class Governed(Examination):
         version already examined is not examined again. Never raises."""
         files = self.delivered_now(tools) if files is None else files
         key = key_of(files)
-        last = self.examined[-1] if self.examined else None
-        if last is not None and last.key == key and last.result.state != "not_proven":
-            return last
+        known = self._examined(key)
+        if known is not None:
+            return known
         started, spent = time.monotonic(), self.usage.cost_eur
         await self._status(tools, "running")
         result = await self._apart(self._judge_now(files, tools, model, seconds))
         if self.not_kept or self.collector.dropped:
             result.could_not_run.append("delivery:bytes_not_kept")
-        if self.changed:
-            result.could_not_run.append("delivery:changed_files_not_examined")
         examined = Examined(
             result,
             files,
@@ -828,17 +1002,14 @@ class Governed(Examination):
         stopped_words: str,
         seconds: float,
         cost_left: Decimal,
-        changed: int = 0,
     ) -> Closing:
         """After the work and the save of its files: the last examination of
         everything delivered, the best examined version kept, the reply
         written from the evidence and its status block. draft is the writer's
         own answer ("" for a turn that stopped), stopped why the turn stopped
-        (a category, "" when it did not), stopped_words that reason in the
-        person's language, and changed the number of project files the turn
-        changed and saved. Never raises (a cancellation goes through)."""
+        (a category, "" when it did not) and stopped_words that reason in the
+        person's language. Never raises (a cancellation goes through)."""
         self.stop_reason = stopped
-        self.changed = changed
         try:
             closing = await self._close(
                 tools, model, draft, stopped_words, seconds, cost_left
@@ -878,12 +1049,16 @@ class Governed(Examination):
         )
         self.final = final
         state = final.result.state
+        await self._standing(tools)
+        self.regressed = self._regressed(final.result)
         block = status_block(
             self.language,
             final.result,
             restored=self.restored,
             not_restored=self.not_restored,
             stopped=stopped_words,
+            awaiting=self.awaiting,
+            unapplied=[entry["file"] for entry in self.unapplied],
         )
         if state in UNDECIDED:
             return Closing(state, block=block, restored=list(self.restored))
@@ -906,19 +1081,10 @@ class Governed(Examination):
         key = key_of(files)
         if not self.available:
             return Examined(self._unproven(self.unavailable, files), files, key, 0)
-        if not files and self.changed:
-            # The turn changed files of the project, saved outside the
-            # publications the examiner keeps: nothing can be judged, and
-            # nothing says that the request was not met.
-            return Examined(
-                self._unproven("changed_files_not_examined", files, self._exam_now()),
-                files,
-                key,
-                0,
-            )
+        known = self._examined(key)
+        if known is not None:
+            return known
         last = self.examined[-1] if self.examined else None
-        if last is not None and last.key == key and last.result.state != "not_proven":
-            return last
         cause = ""
         if seconds < MIN_EXAMINE_SECONDS:
             cause = "envelope_time"
@@ -935,6 +1101,182 @@ class Governed(Examination):
             return examined
         return await self.examine(tools, model, min(examine_seconds(), seconds), files)
 
+    async def before_save(self, tools: Any, seconds: float, done: bool) -> None:
+        """The work is over and nothing is saved or asked yet. The version
+        the loop ended on is replaced by an earlier one of this turn that
+        proved more critical checks; then the person is asked, once, to
+        approve each held version (propose), for the bytes the examiner read.
+        A turn that stopped asks nothing: its held versions are recorded as
+        not applied. Never raises (a cancellation goes through)."""
+        try:
+            await self._best_before_save(tools, seconds)
+        except Exception as error:  # noqa: BLE001 - the last version stays
+            log.warning("examiner_restore_failed error=%s", type(error).__name__)
+        from services.orchestrator import examiner_turn
+
+        deadline = time.monotonic() + seconds
+        for target, proposal in list(self.proposals.items()):
+            content = proposal.document.content
+            preview = proposal.document.preview
+            left = deadline - time.monotonic()
+            cause = "" if done else "turn_stopped"
+            if done and left < MIN_APPROVAL_SECONDS:
+                cause = "turn_time"
+            if not cause:
+                try:
+                    await self._ask_and_publish(
+                        tools, proposal, min(APPROVAL_SECONDS, left)
+                    )
+                except Exception as error:  # noqa: BLE001 - recorded, not applied
+                    log.warning(
+                        "examiner_version_unpublished error=%s", type(error).__name__
+                    )
+                    cause = "publication_failed"
+            if cause:
+                examiner_turn.changed(
+                    target, content, "not_applied", cause, "", preview
+                )
+            self.proposals.pop(target, None)
+
+    async def _ask_and_publish(
+        self, tools: Any, proposal: Proposal, seconds: float
+    ) -> None:
+        """Publish a held version through the usual path: the person's
+        approval is asked now, for these bytes; what became of it is recorded
+        there (project_document_tools.publish_revision)."""
+        from services.orchestrator import project_document_tools as documents
+        from services.orchestrator.work_save import project_file_paths
+
+        existing = await project_file_paths(tools.execution, str(proposal.folder["id"]))
+        self.applying = True
+        try:
+            delivery = await documents.deliver(
+                tools,
+                proposal.document,
+                proposal.path,
+                proposal.folder,
+                existing,
+                proposal.strategy,
+                proposal.versions,
+                time.monotonic() + seconds,
+            )
+        finally:
+            self.applying = False
+        if isinstance(delivery, dict):
+            return
+        receipt, _, revised = delivery
+        documents.record_delivery(tools, receipt, proposal.path, revised)
+
+    async def _best_before_save(self, tools: Any, seconds: float) -> None:
+        last = self.settled
+        if last is None:
+            return
+        best = last
+        for candidate in self.examined:
+            if candidate.proven_critical > best.proven_critical:
+                best = candidate
+        if best is last:
+            return
+        now = {file.name: file.content for file in last.files}
+        changed = [
+            file
+            for file in best.files
+            if file.name in now and now[file.name] != file.content
+        ]
+        if not changed:
+            return
+        deadline = time.monotonic() + min(seconds, 120.0)
+        try:
+            for file in changed:
+                digest = hashlib.sha256(file.content).hexdigest()
+                if file.name in self.proposals and digest in self.documents:
+                    # Held: the version the person will be asked to approve.
+                    self.proposals[file.name].document = self.documents[digest]
+                elif file.name in self.places:
+                    # Changed in place: written back where the save reads it.
+                    await tools.workspace.write_bytes(
+                        self.places[file.name],
+                        file.content,
+                        max(5.0, min(30.0, deadline - time.monotonic())),
+                    )
+                else:
+                    await self._publish_again(tools, file, deadline - time.monotonic())
+                self.restored.append(file.name)
+        except Exception:
+            self.not_restored = [
+                file.name for file in changed if file.name not in self.restored
+            ]
+            raise
+        log.warning(
+            json.dumps(
+                {
+                    "event": "examiner_version_restored",
+                    "files": len(self.restored),
+                    "proven_critical": best.proven_critical,
+                    "replaced_proven_critical": last.proven_critical,
+                    "before_save": True,
+                }
+            )
+        )
+
+    async def _standing(self, tools: Any) -> None:
+        """How the turn's changes of project files really stand now: a change
+        awaits approval only while its approval is still pending in the Work
+        session; any other change that was not applied is said as such. The
+        writer's words are never read for this."""
+        pending: set[str] = set()
+        changes = self.collector.changes
+        if any(change.approval for change in changes.values()):
+            try:
+                execution = tools.execution
+                status, session = await execution.broker.public(
+                    "GET", "work-sessions/" + str(execution.session["id"])
+                )
+                listed = session.get("pending_approvals") if status == 200 else None
+                pending = {
+                    str(item.get("id"))
+                    for item in (listed if isinstance(listed, list) else [])
+                    if isinstance(item, dict) and item.get("decision") == "pending"
+                }
+            except Exception as error:  # noqa: BLE001 - then nothing is awaited
+                log.warning("examiner_approvals_unread error=%s", type(error).__name__)
+        self.awaiting, self.unapplied = [], []
+        for name, change in changes.items():
+            if change.state == "applied":
+                continue
+            if change.approval and change.approval in pending:
+                change.state = "awaiting_approval"
+                self.awaiting.append(name)
+            else:
+                change.state = "not_applied"
+                self.unapplied.append({"file": name, "why": change.reason})
+            self.collector.states[name] = change.state
+
+    def _regressed(self, result: Result) -> list[str]:
+        """The checks the session's latest turn proved, by their statement,
+        that this turn's result fails: what the change broke. Only checks
+        written in the same words are compared."""
+        proven: set[str] = set()
+        raw = (self.previous or {}).get("exam")
+        checks = raw.get("checks") if isinstance(raw, dict) else None
+        by_id = {
+            str(check.get("id")): str(check.get("statement") or "")
+            for check in (checks if isinstance(checks, list) else [])
+            if isinstance(check, dict)
+        }
+        verdicts = (self.previous or {}).get("verdicts")
+        for verdict in verdicts if isinstance(verdicts, list) else []:
+            if isinstance(verdict, dict) and verdict.get("status") == "proven":
+                proven.add(by_id.get(str(verdict.get("id")), ""))
+        if result.exam is None:
+            return []
+        now = {check.id: check.statement for check in result.exam.checks}
+        return [
+            now[verdict.id]
+            for verdict in result.verdicts
+            if verdict.status == "failed" and now.get(verdict.id) in proven
+        ]
+
     async def _keep_best(self, tools: Any, last: Examined, seconds: float) -> Examined:
         """The examined version to deliver: the last one, or an earlier one
         that proved more critical checks, published again as the current
@@ -950,13 +1292,17 @@ class Governed(Examination):
         if best is last:
             return last
         now = {file.name: file.content for file in last.files}
+        standing = {file.name: file.state for file in last.files}
         changed = [
             file
             for file in best.files
             if file.name in now and now[file.name] != file.content
         ]
-        if not changed:
-            self.not_restored = sorted(file.name for file in best.files)
+        if not changed or any(standing[file.name] for file in changed):
+            # Nothing to publish again, or a changed version of a file the
+            # person already has: its approval was asked for these bytes, and
+            # the change they asked for is never dropped or swapped after it.
+            self.not_restored = sorted(file.name for file in (changed or best.files))
             return last
         deadline = time.monotonic() + seconds
         try:
@@ -1082,6 +1428,21 @@ class Governed(Examination):
                 if self.not_restored
                 else {}
             ),
+            **(
+                {"changes_awaiting_the_persons_approval": self.awaiting}
+                if self.awaiting
+                else {}
+            ),
+            **(
+                {"changes_not_applied_to_the_project": self.unapplied}
+                if self.unapplied
+                else {}
+            ),
+            **(
+                {"proven_before_this_turn_and_failing_now": self.regressed}
+                if self.regressed
+                else {}
+            ),
             "requirements_for_the_reply": [
                 {"must_say": check.statement, "expected": check.expected}
                 for check in required
@@ -1172,14 +1533,30 @@ class Governed(Examination):
             "privacy": self.level,
             "standing": [asdict(item) for item in standing],
             "delivered": [
-                {
-                    "name": str(receipt.get("relative_path") or ""),
-                    "file_id": str(receipt.get("id") or ""),
-                    "file_version_id": str(receipt.get("file_version_id") or ""),
-                }
-                for receipt in (receipts if isinstance(receipts, list) else [])
-                if isinstance(receipt, dict)
+                *(
+                    {
+                        "name": str(receipt.get("relative_path") or ""),
+                        "file_id": str(receipt.get("id") or ""),
+                        "file_version_id": str(receipt.get("file_version_id") or ""),
+                        "state": self.collector.states.get(
+                            str(receipt.get("relative_path") or ""), ""
+                        ),
+                    }
+                    for receipt in (receipts if isinstance(receipts, list) else [])
+                    if isinstance(receipt, dict)
+                ),
+                # Changed versions of project files no publication delivered.
+                *(
+                    {"name": name, "state": change.state, "reason": change.reason}
+                    for name, change in self.collector.changes.items()
+                    if not any(
+                        isinstance(receipt, dict)
+                        and receipt.get("relative_path") == name
+                        for receipt in (receipts if isinstance(receipts, list) else [])
+                    )
+                ),
             ],
+            "regressed": list(self.regressed),
             "stop_reason": self.stop_reason,
             "decides": bool(self.closing is not None and self.closing.decides),
             "examinations": len(self.examined),

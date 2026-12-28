@@ -998,39 +998,6 @@ class ClosingTests(unittest.IsolatedAsyncioTestCase):
             (stored["state"], stored["reason"]), ("not_proven", "envelope_time")
         )
 
-    async def test_changed_project_files_are_said_not_verified_never_failed(
-        self,
-    ) -> None:
-        from services.orchestrator import work_save
-
-        async def saved(*arguments: Any) -> dict[str, Any]:
-            return {
-                "saved": [],
-                "skipped": [],
-                "not_saved": [],
-                "modified": ["notes/rota.md"],
-                "saved_modified": [
-                    {
-                        "path": "notes/rota.md",
-                        "file_id": DELIVERABLE,
-                        "file_version_id": "123e4567-e89b-12d3-a456-426614174010",
-                    }
-                ],
-            }
-
-        with patch.object(work_save, "save_turn_files", saved):
-            outcome = await run_turn("govern", versions=[])
-        # The request asked for a file and no file was published, but the turn
-        # changed a file of the project: nothing was judged, nothing failed.
-        self.assertEqual((outcome.item.state, outcome.terminal), ("done", "completed"))
-        self.assertTrue(outcome.item.reponse.startswith("The tally is ready."))
-        self.assertIn("**This result was not verified**", outcome.item.reponse)
-        (stored,) = outcome.stored
-        self.assertEqual(
-            (stored["state"], stored["reason"]),
-            ("not_proven", "changed_files_not_examined"),
-        )
-
     async def test_a_level_that_forbids_the_examiner_leaves_the_turn_as_it_was(
         self,
     ) -> None:
@@ -1125,7 +1092,9 @@ class ClosingTests(unittest.IsolatedAsyncioTestCase):
 @contextmanager
 def ruling(rules: bool = True) -> Any:
     """A Work turn the examiner governs, for the code that asks."""
-    token = examiner_turn.governing.set(Mock(rules=rules, available=True))
+    token = examiner_turn.governing.set(
+        Mock(rules=rules, available=True, propose=Mock(return_value=None))
+    )
     try:
         yield
     finally:

@@ -960,6 +960,9 @@ async def publish_image(
         deadline,
     )
     if isinstance(delivery, dict):
+        if delivery.get("proposed") and from_workspace:
+            published_from_workspace(tools, args["path"], raw)
+            use_evidence.delivered(tools, use_evidence.relative(args["path"]), raw)
         return delivery
     receipt, note, revised = delivery
     if lacking:
@@ -1585,6 +1588,12 @@ async def publish(
         deadline,
     )
     if isinstance(delivery, dict):
+        if delivery.get("proposed"):
+            # Published when the turn ends, if the person approves: the
+            # workspace file is not saved a second time meanwhile.
+            if from_workspace:
+                published_from_workspace(tools, used or str(path), made)
+            use_evidence.delivered(tools, used, made)
         return delivery
     receipt, note, revised = delivery
     if calculated:
@@ -1762,6 +1771,24 @@ async def deliver(
         receipt = dict(receipt, relative_path=saved)
     else:
         folder_id = str(folder["id"])
+        from services.orchestrator import examiner_turn
+
+        if examiner_turn.governs():
+            # The examiner governs this turn: a new version of a file the
+            # person already has is examined, and repaired if need be, before
+            # the person is asked to approve it, once, when the turn ends
+            # (examiner_govern.Governed.propose).
+            proposed: dict[str, Any] | None = examiner_turn.governing.get().propose(
+                tools,
+                revision_target(tools, path, folder_id, delivered, strategy),
+                document,
+                path,
+                folder,
+                strategy,
+                versions,
+            )
+            if proposed is not None:
+                return proposed
         try:
             revised = await publish_revision(
                 tools,
@@ -2391,8 +2418,13 @@ async def publish_revision(
     declined or expired raises RevisionNotApproved. Nothing is then
     published, neither as a version nor as a new file.
     """
+    from services.orchestrator import examiner_turn
     from services.orchestrator.chat_file_names import folder_revision
-    from services.orchestrator.work_save import approved_overwrite, overwrite_effects
+    from services.orchestrator.work_save import (
+        approval_pending,
+        approved_overwrite,
+        overwrite_effects,
+    )
     from services.retrieval.project_identity import ProjectError
 
     chat = bool(getattr(tools, "numbered_copies", False))
@@ -2402,7 +2434,11 @@ async def publish_revision(
     created = getattr(tools, "turn_created", None)
     own = isinstance(created, set) and target in created
     if not chat and not own and target in getattr(tools, "not_published", ()):
-        # Declined once in this turn: the card is not shown again.
+        # Declined once in this turn: the card is not shown again. The version
+        # the turn wanted to write is still examined (examiner_turn.changed).
+        examiner_turn.changed(
+            target, document.content, "not_applied", "denied", "", document.preview
+        )
         raise RevisionNotApproved(target, "denied")
     execution = tools.execution
     entry = existing[folder_id + "/" + target]
@@ -2412,6 +2448,7 @@ async def publish_revision(
         )
         if status != 200:
             raise ProjectError(status, str(file.get("error", "not_found")))
+        issued: list[dict[str, Any]] = []
         approval, reason = await approved_overwrite(
             execution,
             tools,
@@ -2422,10 +2459,25 @@ async def publish_revision(
             # "expired"). In project mode the person needs time to answer.
             deadline - (REVISION_APPROVAL_SECONDS if chat or own else 20),
             own=own,
+            issued=issued,
         )
         if approval is None:
             if not chat:
-                raise RevisionNotApproved(target, reason.split(":", 1)[0] or "denied")
+                code = reason.split(":", 1)[0] or "denied"
+                asked = issued[0] if issued else None
+                # Not published, and still what the turn wanted to write: the
+                # examiner reads these bytes, with how the change stands.
+                examiner_turn.changed(
+                    target,
+                    document.content,
+                    "awaiting_approval"
+                    if approval_pending(asked, code)
+                    else "not_applied",
+                    code,
+                    str((asked or {}).get("id") or ""),
+                    document.preview,
+                )
+                raise RevisionNotApproved(target, code)
             raise ProjectError(409, reason.split(":", 1)[0] or "approval_required")
         seconds = deadline - time.monotonic()
         if seconds <= 0:
@@ -2454,6 +2506,9 @@ async def publish_revision(
             str(error.args[-1] if error.args else error)[:60],
         )
         return None
+    if not own:
+        # The file the person had before this turn now has a changed version.
+        examiner_turn.applied(str(file["relative_path"]))
     return dict(receipt), str(file["relative_path"])
 
 

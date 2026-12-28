@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from decimal import Decimal
+import functools
 import hashlib
 import io
 import json
@@ -29,7 +30,10 @@ ASKED = (
 )
 
 
+@functools.cache
 def tally_workbook() -> bytes:
+    """Built once: a workbook saved twice does not hold the same bytes when a
+    second passes in between."""
     import openpyxl
 
     book = openpyxl.Workbook()

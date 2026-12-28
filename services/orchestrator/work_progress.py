@@ -131,6 +131,8 @@ PLAN_LABELS: dict[str, dict[str, str]] = {
         "examined_restored": "La version précédente de {files} a été conservée : la suivante validait moins de points.",
         "examined_not_restored": "Une version précédente de {files} validait plus de points et n’a pas pu être rétablie.",
         "examined_stopped": "Le travail s’est arrêté avant la fin : {reason}.",
+        "examined_awaiting": "En attente d’approbation : {files}. Le fichier du projet reste inchangé tant que la modification n’est pas approuvée.",
+        "examined_not_applied": "Non appliqué au projet : {files}. Le fichier du projet est inchangé.",
     },
     "en": {
         "title": "Plan",
@@ -166,6 +168,8 @@ PLAN_LABELS: dict[str, dict[str, str]] = {
         "examined_restored": "The earlier version of {files} was kept: the later one passed fewer points.",
         "examined_not_restored": "An earlier version of {files} passed more points and could not be put back.",
         "examined_stopped": "The work stopped before its end: {reason}.",
+        "examined_awaiting": "Awaiting approval: {files}. The project file is unchanged until the change is approved.",
+        "examined_not_applied": "Not applied to the project: {files}. The project file is unchanged.",
     },
     "de": {
         "title": "Plan",
@@ -201,6 +205,8 @@ PLAN_LABELS: dict[str, dict[str, str]] = {
         "examined_restored": "Die frühere Version von {files} wurde beibehalten: Die spätere erfüllte weniger Punkte.",
         "examined_not_restored": "Eine frühere Version von {files} erfüllte mehr Punkte und konnte nicht wiederhergestellt werden.",
         "examined_stopped": "Die Arbeit wurde vor dem Ende beendet: {reason}.",
+        "examined_awaiting": "Wartet auf Freigabe: {files}. Die Projektdatei bleibt unverändert, bis die Änderung freigegeben ist.",
+        "examined_not_applied": "Nicht auf das Projekt angewendet: {files}. Die Projektdatei ist unverändert.",
     },
     "es": {
         "title": "Plan",
@@ -236,6 +242,8 @@ PLAN_LABELS: dict[str, dict[str, str]] = {
         "examined_restored": "Se conservó la versión anterior de {files}: la posterior cumplía menos puntos.",
         "examined_not_restored": "Una versión anterior de {files} cumplía más puntos y no se pudo restablecer.",
         "examined_stopped": "El trabajo se detuvo antes del final: {reason}.",
+        "examined_awaiting": "Pendiente de aprobación: {files}. El archivo del proyecto no cambia hasta que se apruebe la modificación.",
+        "examined_not_applied": "No aplicado al proyecto: {files}. El archivo del proyecto no ha cambiado.",
     },
     "it": {
         "title": "Piano",
@@ -271,6 +279,8 @@ PLAN_LABELS: dict[str, dict[str, str]] = {
         "examined_restored": "È stata mantenuta la versione precedente di {files}: quella successiva soddisfaceva meno punti.",
         "examined_not_restored": "Una versione precedente di {files} soddisfaceva più punti e non è stato possibile ripristinarla.",
         "examined_stopped": "Il lavoro si è interrotto prima della fine: {reason}.",
+        "examined_awaiting": "In attesa di approvazione: {files}. Il file del progetto resta invariato finché la modifica non viene approvata.",
+        "examined_not_applied": "Non applicato al progetto: {files}. Il file del progetto è invariato.",
     },
 }
 # Units are the same short forms in the five languages, except German minutes.

@@ -304,14 +304,31 @@ class Instruments(Protocol):
         ...
 
 
+# How a file stands in the project when it is no new file: a changed version
+# of a file the project already holds (the bytes are those the turn wants to
+# write), by what became of the change.
+STANDINGS = {
+    "proposed": "changed version of an existing project file, examined before "
+    "the person is asked to approve it: the project file is unchanged for now",
+    "awaiting_approval": "changed version of an existing project file, awaiting "
+    "the person's approval: the project file is unchanged until then",
+    "applied": "changed version of an existing project file, applied to the project",
+    "not_applied": "changed version of an existing project file that was not "
+    "applied: the project file is unchanged",
+}
+
+
 @dataclass(frozen=True)
 class Delivered:
     """One delivered file; after_message is the number of the person's
-    message it was delivered after, when known."""
+    message it was delivered after, when known; state says how a changed
+    version of an existing project file stands (STANDINGS; "" for a new
+    file)."""
 
     name: str
     content: bytes
     after_message: int | None = None
+    state: str = ""
 
 
 @dataclass(frozen=True)
@@ -374,10 +391,22 @@ class Observation:
     could_not_run: list[str] = field(default_factory=list)
     seconds: float = 0.0
     cut: bool = False
+    # How each changed version of an existing project file stands, by name
+    # (Delivered.state); empty when every file is a new one.
+    states: dict[str, str] = field(default_factory=dict)
 
     def text(self) -> str:
         names = sorted(self.names or [item.name for item in self.files])
         parts = [f"DELIVERED: {len(names)} file(s): {names}"]
+        if self.states:
+            parts.append(
+                "STATE OF EACH FILE (a changed version is described as the "
+                "turn wants to write it):\n"
+                + "\n".join(
+                    f"- {name}: " + STANDINGS.get(self.states.get(name, ""), "new file")
+                    for name in names
+                )
+            )
         parts.extend(item.text for item in self.files)
         if self.tests:
             parts.append(self.tests)

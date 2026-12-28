@@ -565,6 +565,9 @@ class WorkTools(CodeTools):
         # Delivered files whose new version the person did not approve in
         # project mode: nothing was overwritten, and the answer says so.
         self.not_published: list[str] = []
+        # New versions of files the person already has, held until the turn
+        # ends when the examiner governs it (examiner_govern.Governed.propose).
+        self.proposed: list[str] = []
         # The file such a change starts from, read from its stored version
         # (current_file.py), and compared with the new version before it is
         # claimed.
