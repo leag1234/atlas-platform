@@ -44,6 +44,7 @@ ASKED_FR = (
     "Crée un fichier tally.csv avec les votes du comité des jardins : "
     "Lindqvist 12, Abara 9, et leur somme"
 )
+NOT_COMPLETED = "The work did not complete."
 SUM = "The sum of the votes is 21"
 ROWS = "Each candidate has a count"
 HEADER = "The first line names the columns"
@@ -57,6 +58,27 @@ CHECKS: list[dict[str, Any]] = [
     {"id": "C2", "statement": ROWS, "critical": True},
     {"id": "C3", "statement": HEADER},
 ]
+# The same checks as the exam writer marks them when they stem from the first
+# message and a later message adds none.
+FIRST = [dict(check, turn=1) for check in CHECKS]
+
+
+def state_in(note: str) -> dict[str, Any]:
+    """The state of the work a note of the service carries."""
+    value = json.loads(note[note.index("\n{") + 1 :])
+    assert isinstance(value, dict)
+    return value
+
+
+def question_of(messages: list[dict[str, Any]], text: str) -> int:
+    """Where the person's current message stands in a round's messages."""
+    (index,) = [
+        number
+        for number, message in enumerate(messages)
+        if message["role"] == "user" and '"question"' in str(message["content"])
+    ]
+    assert text in str(messages[index]["content"])
+    return index
 
 
 def by_content(observation: str) -> dict[str, str]:
@@ -140,10 +162,12 @@ def gateway(
     answer: dict[str, str] | None = None,
     judge_timeouts: int = 0,
     actions: list[dict[str, Any]] | None = None,
+    awaits: bool | None = None,
 ) -> Any:
     """The gateway of a test: answers each call by its instructions. The
     first judge_timeouts calls of the judge time out; the judge then makes
-    each of actions in a round of its own before its verdicts."""
+    each of actions in a round of its own before its verdicts. awaits is
+    what the exam writer says of the last message (nothing when None)."""
     timeouts = [judge_timeouts]
     planned = list(actions or [])
 
@@ -163,7 +187,10 @@ def gateway(
         if instructions in (examiner.EXAM_SYS, examiner.AUDIT_SYS):
             if exam_gate is not None:
                 await exam_gate.wait()
-            text = json.dumps({"checks": checks})
+            written: dict[str, Any] = {"checks": checks}
+            if awaits is not None:
+                written["awaits_file"] = awaits
+            text = json.dumps(written)
         elif instructions == examiner.GRADE_SYS:
             observation = said.split("OBSERVATION", 1)[1]
             text = json.dumps(
@@ -214,10 +241,11 @@ async def run_turn(
     restore: Any = None,
     header: str = "",
     raises: BaseException | None = None,
-    transcript: list[tuple[str, str]] | None = None,
+    transcript: list[tuple[str, ...]] | None = None,
     judge_timeouts: int = 0,
     actions: list[dict[str, Any]] | None = None,
     kept: bool = True,
+    awaits: bool | None = None,
 ) -> Outcome:
     """One Work turn through process_work, the examiner set as given.
 
@@ -255,17 +283,21 @@ async def run_turn(
         if tail == f"conversations/{CONVERSATION}/turns" and transcript:
             # The transcript: the question of every turn of the conversation,
             # of a failed one too, then the turn that is running.
-            turns = [*transcript, ("running", asked)]
+            # (state, question) or (state, question, answer).
+            turns = [*transcript, ("running", asked, "")]
             return 200, {
                 "items": [
                     {
-                        "state": state,
+                        "state": turn[0],
                         "content_refs": [
-                            {"kind": "question", "text": text},
-                            {"kind": "answer", "text": "The work did not complete."},
+                            {"kind": "question", "text": turn[1]},
+                            {
+                                "kind": "answer",
+                                "text": turn[2] if len(turn) > 2 else NOT_COMPLETED,
+                            },
                         ],
                     }
-                    for state, text in turns
+                    for turn in turns
                 ]
             }
         return 200, {"items": []}
@@ -400,6 +432,7 @@ async def run_turn(
                 answer=answer,
                 judge_timeouts=judge_timeouts,
                 actions=actions,
+                awaits=awaits,
             ),
         ),
         patch.object(code_mode.CodeModel, "connect", AsyncMock(return_value=model)),
@@ -653,6 +686,7 @@ class GovernedLoopTests(unittest.IsolatedAsyncioTestCase):
                 "mode": "govern",
                 "state": "proven",
                 "decides": True,
+                "reported": "proven",
                 "examinations": 1,
                 "repairs": 0,
                 "restored": 0,
@@ -718,22 +752,153 @@ class GovernedLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(outcome.calls(examiner.GRADE_SYS)), 2)
         stops = [e for e in outcome.events if e["event"] == "examiner_repair_stopped"]
         self.assertEqual(stops[0]["reason"], "no_critical_check_gained")
-        # A failed critical check is a failed turn, its file still delivered.
-        self.assertEqual((outcome.item.state, outcome.terminal), ("failed", "failed"))
-        self.assertEqual(outcome.item.work_failure["category"], "result_failed")
-        self.assertEqual(outcome.item.erreurs, ["result_failed"])
+        # The file exists and two checks of three hold: the turn completes,
+        # the file is delivered, and the status block says what failed. The
+        # examiner's own state stays "failed", beside the outcome reported.
+        self.assertEqual((outcome.item.state, outcome.terminal), ("done", "completed"))
+        self.assertFalse(outcome.item.work_failure)
+        self.assertEqual(outcome.item.erreurs, [])
         self.assertEqual(len(outcome.deliverables), 1)
-        answer = outcome.item.work_failure["answer"]
+        answer = outcome.item.reponse
         self.assertIn(f"/deliverables/{DELIVERABLE}/download", answer)
         self.assertIn("2 of 3 proven, 1 failed, 0 not verified", answer)
         self.assertIn(f"- Failed: {SUM}", answer)
-        reply = code_mode.work_failure_reply(outcome.item, "en")
-        assert reply is not None
-        self.assertIn(
-            "The work did not complete: the result does not pass the check "
-            "against the request.",
-            reply,
+        self.assertNotIn("Work failed", answer)
+        self.assertIsNone(code_mode.work_failure_reply(outcome.item, "en"))
+        (stored,) = outcome.stored
+        self.assertEqual(
+            (stored["state"], stored["reported"], stored["terminal"]),
+            ("failed", "delivered_with_open_checks", "completed"),
         )
+        event = outcome.events[-1]
+        self.assertEqual(
+            (event["state"], event["reported"], event["critical_failed"]),
+            ("failed", "delivered_with_open_checks", 1),
+        )
+        # The reply is written knowing that the person receives a file.
+        self.assertEqual(outcome.replies()[0]["the_person_receives"], "files")
+        # The plan's check step still closes only on a proven result.
+        steps = [
+            event["output"].get("verification", {}).get("status")
+            for event in outcome.progress
+            if event.get("tool") == examiner_govern.STATUS_TOOL
+            and event["status"] == "completed"
+        ]
+        self.assertEqual(steps, ["failed", "failed"])
+
+    async def test_a_check_that_fails_again_is_not_sent_back_a_third_time(
+        self,
+    ) -> None:
+        colours = "Only three colours are used"
+        three = [
+            {"id": "C1", "statement": colours, "critical": True},
+            {"id": "C2", "statement": ROWS, "critical": True},
+            {"id": "C3", "statement": HEADER, "critical": True},
+        ]
+        # Each repair proves one more critical check; the first check is
+        # beyond what the writer can do and fails in every version.
+        seen: list[dict[str, str]] = [
+            {"C1": "failed", "C2": "failed", "C3": "failed"},
+            {"C1": "failed", "C2": "failed", "C3": "proven"},
+            {"C1": "failed", "C2": "proven", "C3": "proven"},
+        ]
+        # Each publication is a call of its own: the loop does not run the
+        # same call a third time.
+        script = [
+            turn
+            for number in range(3)
+            for turn in (
+                Turn(
+                    "",
+                    (
+                        Call(
+                            f"p{number}",
+                            "publish_document",
+                            json.dumps({"path": NAME, "title": f"Draft {number}"}),
+                        ),
+                    ),
+                ),
+                done(),
+            )
+        ]
+        outcome = await run_turn(
+            "govern",
+            script=script,
+            versions=[b"one\n", b"two\n", b"three\n"],
+            checks=three,
+            judged=lambda observation: seen.pop(0),
+        )
+        # Three examinations and two repairs: the check went back twice, and
+        # the third examination ended the loop although it had gained a check.
+        self.assertEqual(len(outcome.calls(examiner.GRADE_SYS)), 3)
+        self.assertEqual(len(outcome.rounds), 6)
+        requests = [
+            str(messages[-1]["content"])
+            for messages in outcome.rounds
+            if "does not pass" in str(messages[-1]["content"])
+        ]
+        self.assertEqual(len(requests), 2)
+        self.assertIn(HEADER, requests[0])
+        self.assertNotIn(HEADER, requests[1])
+        self.assertIn(colours, requests[1])
+        stops = [e for e in outcome.events if e["event"] == "examiner_repair_stopped"]
+        self.assertEqual([stop["reason"] for stop in stops], ["checks_already_sent"])
+        (stored,) = outcome.stored
+        self.assertEqual(stored["checks_sent_back"], {"C1": 2, "C2": 2, "C3": 1})
+        self.assertEqual(
+            (stored["repairs"], stored["repair_stop"]), (2, "checks_already_sent")
+        )
+        event = outcome.events[-1]
+        self.assertEqual(
+            (event["repairs"], event["repair_stop"], event["checks_sent_back"]),
+            (2, "checks_already_sent", 5),
+        )
+        # The last version is delivered with what it does not meet.
+        self.assertEqual((outcome.item.state, outcome.terminal), ("done", "completed"))
+        self.assertIn(f"- Failed: {colours}", outcome.item.reponse)
+
+    async def test_repairs_past_their_share_end_on_the_best_version(self) -> None:
+        # Three versions, each better than the one before: the first repair
+        # is made, and the share of the loop is then spent (none is left).
+        script = [
+            turn
+            for number in range(3)
+            for turn in (
+                Turn(
+                    "",
+                    (
+                        Call(
+                            f"v{number}",
+                            "publish_document",
+                            json.dumps({"path": NAME, "title": f"Version {number}"}),
+                        ),
+                    ),
+                ),
+                done(),
+            )
+        ]
+        with patch.object(examiner_govern, "REPAIR_SHARE", 0.0):
+            outcome = await run_turn(
+                "govern", script=script, versions=[EMPTY, WRONG, RIGHT]
+            )
+        # One repair and its examination, then the turn concludes: the third
+        # version is never asked for.
+        self.assertEqual(len(outcome.calls(examiner.GRADE_SYS)), 2)
+        self.assertEqual(len(outcome.rounds), 4)
+        stops = [e for e in outcome.events if e["event"] == "examiner_repair_stopped"]
+        self.assertEqual([stop["reason"] for stop in stops], ["repair_share_time"])
+        (stored,) = outcome.stored
+        self.assertEqual(
+            (stored["repairs"], stored["repair_stop"]), (1, "repair_share_time")
+        )
+        self.assertEqual(outcome.events[-1]["repair_stop"], "repair_share_time")
+        # The best version examined is the one delivered, with what it fails.
+        self.assertEqual(
+            outcome.deliverables[0]["sha256"], hashlib.sha256(WRONG).hexdigest()
+        )
+        self.assertEqual((outcome.item.state, outcome.terminal), ("done", "completed"))
+        self.assertIn("2 of 3 proven, 1 failed, 0 not verified", outcome.item.reponse)
+        self.assertIn(f"- Failed: {SUM}", outcome.item.reponse)
 
     async def test_a_worse_repair_is_replaced_by_the_earlier_better_version(
         self,
@@ -793,15 +958,16 @@ class GovernedLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             outcome.deliverables[0]["sha256"], hashlib.sha256(EMPTY).hexdigest()
         )
-        self.assertEqual(outcome.item.state, "failed")
+        self.assertEqual(outcome.item.state, "done")
         (stored,) = outcome.stored
+        self.assertEqual(stored["state"], "failed")
         self.assertEqual(stored["not_restored"], [NAME])
         self.assertEqual(stored["restored"], [])
         self.assertIn("restore:ValueError", stored["could_not_run"])
         self.assertIn(
             "An earlier version of tally.csv passed more points and could not "
             "be put back.",
-            outcome.item.work_failure["answer"],
+            outcome.item.reponse,
         )
 
     async def test_nothing_delivered_although_asked_ends_failed(self) -> None:
@@ -818,6 +984,9 @@ class GovernedLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(given["delivered_files"], [])
         self.assertEqual(given["examination"]["state"], "failed")
         self.assertEqual(given["examination"]["note"], "nothing_delivered")
+        self.assertEqual(given["the_person_receives"], "nothing usable")
+        self.assertEqual(outcome.stored[0]["reported"], "nothing_usable")
+        self.assertEqual(outcome.events[-1]["reported"], "nothing_usable")
         answer = outcome.item.work_failure["answer"]
         self.assertIn("0 of 3 proven, 3 failed, 0 not verified", answer)
         for statement in (SUM, ROWS, HEADER):
@@ -976,17 +1145,20 @@ class AfterAFailedTurnTests(unittest.IsolatedAsyncioTestCase):
         exam = second.calls(examiner.EXAM_SYS)[0]["messages"][1]["content"]
         self.assertIn("Message 1:\n" + ASKED, exam)
         self.assertIn("Message 2:\n" + self.RESUME, exam)
-        # The writer's first round reads the request its history lacks, and
-        # what the stopped turn left.
-        told = "\n".join(
-            str(message["content"])
-            for message in second.rounds[0]
-            if message["role"] == "system"
-        )
-        self.assertIn("whose turns did not complete", told)
-        self.assertIn(ASKED, told)
-        self.assertIn('"previous_turn_ended": "failed"', told)
-        self.assertIn('"previous_turn_stopped_because": "time_limit"', told)
+        # The writer's first round reads the lost turn as it was said, the
+        # person's own words then what was answered, before the latest
+        # message; then what the stopped turn left.
+        first_round = second.rounds[0]
+        latest = question_of(first_round, self.RESUME)
+        spoken = [(m["role"], m["content"]) for m in first_round[1:latest]]
+        self.assertEqual(spoken[0], ("user", ASKED))
+        self.assertEqual(spoken[1], ("assistant", NOT_COMPLETED))
+        self.assertEqual(spoken[2][0], "user")
+        state = state_in(str(spoken[2][1]))
+        self.assertEqual(state["previous_turn_ended"], "failed")
+        self.assertEqual(state["previous_turn_stopped_because"], "time_limit")
+        # Given once, in the history: every round reads it there.
+        self.assertEqual(second.said_to_writer().count(ASKED), len(second.rounds))
         self.assertIn("Definition of done", second.said_to_writer())
         self.assertEqual((second.item.state, second.terminal), ("done", "completed"))
         self.assertIn("3 of 3 proven", second.item.reponse)
@@ -994,6 +1166,243 @@ class AfterAFailedTurnTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([entry["turn"] for entry in second.stored], [2, 1])
         self.assertEqual(second.stored[0]["person_messages"], [ASKED, self.RESUME])
         self.assertEqual(second.events[-1]["person_messages"], 2)
+
+    async def test_a_relaunch_after_a_result_that_failed_a_check_resumes_it(
+        self,
+    ) -> None:
+        """The case reported: a file delivered with one critical check
+        failed, then a message that only asks to go on."""
+        # As the transcript kept the turn when a failed check ended it failed,
+        # and as it keeps it now that such a turn completes.
+        for kept in ("failed", "completed"):
+            with self.subTest(kept), tempfile.TemporaryDirectory() as folder:
+                first = await run_turn(
+                    "govern",
+                    script=[publication(), done(), publication(), done("Still.")],
+                    versions=[WRONG, WRONG + b"\n"],
+                    folder=folder,
+                )
+                self.assertEqual(first.stored[0]["state"], "failed")
+                second = await run_turn(
+                    "govern",
+                    script=[publication(), done("Corrected.")],
+                    asked=self.RESUME,
+                    # A completed turn is in the history the turn is given.
+                    earlier=[ASKED] if kept == "completed" else None,
+                    transcript=[(kept, ASKED, first.item.reponse)],
+                    checks=FIRST,
+                    awaits=True,
+                    folder=folder,
+                )
+                first_round = second.rounds[0]
+                latest = question_of(first_round, self.RESUME)
+                before = first_round[1:latest]
+                # The original request, as the person's own message.
+                said = [m["content"] for m in before if m["role"] == "user"]
+                self.assertEqual(said[0], ASKED)
+                # The file that exists and the check that failed, with what
+                # was observed, before the relaunch itself.
+                (note,) = [
+                    str(content)
+                    for content in said
+                    if "State of the work so far" in str(content)
+                ]
+                work = state_in(note)
+                self.assertEqual(work["files_delivered_so_far"], [NAME])
+                self.assertEqual(
+                    work["checks_failed"],
+                    [
+                        {
+                            "must_be_true": SUM,
+                            "expected": "12 + 9 = 21",
+                            "observed": "Seen for C1",
+                        }
+                    ],
+                )
+                self.assertIn("a new version under the same path", note)
+                # The turn is examined against the full exam, on the file.
+                result = second.stored[0]
+                self.assertEqual((result["state"], result["reason"]), ("proven", ""))
+                self.assertEqual(len(result["verdicts"]), 3)
+                self.assertEqual(second.events[-1]["checks"], 3)
+                self.assertIn("3 of 3 proven", second.item.reponse)
+
+    async def test_a_relaunch_starts_from_the_file_the_failed_turn_delivered(
+        self,
+    ) -> None:
+        from services.orchestrator import current_file
+
+        linked = "Here is the tally: [tally.csv](/d/tally.csv)\n\n1 of 3 proven."
+        for kept, earlier in (("failed", None), ("completed", [ASKED])):
+            load = AsyncMock(return_value=None)
+            with self.subTest(kept), patch.object(current_file, "load", load):
+                second = await run_turn(
+                    "govern",
+                    script=[publication(), done("Corrected.")],
+                    asked=self.RESUME,
+                    earlier=earlier,
+                    transcript=[(kept, ASKED, linked)],
+                    checks=FIRST,
+                    awaits=True,
+                )
+            # The answers that say which file this conversation delivered
+            # last: a failed turn's answer is among them although the history
+            # the turn is given does not hold that turn. (A completed turn's
+            # answer comes with the history itself.)
+            called = load.await_args
+            assert called is not None
+            answers = called.args[2]
+            self.assertEqual(answers, [linked] if kept == "failed" else [])
+            self.assertEqual(second.item.state, "done")
+
+    async def test_a_relaunch_that_delivers_nothing_is_never_not_applicable(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            await run_turn("govern", versions=[WRONG], folder=folder)
+            # The exam writer reads the last message as asking to go on: a
+            # file is awaited although no check stems from that message.
+            second = await run_turn(
+                "govern",
+                script=[done("Which task do you mean?")] * 3,
+                versions=[],
+                asked=self.RESUME,
+                earlier=[ASKED],
+                transcript=[("completed", ASKED)],
+                checks=FIRST,
+                awaits=True,
+                folder=folder,
+            )
+        # The writer is asked once to deliver, with the checks of the exam.
+        self.assertEqual(
+            second.said_to_writer().count("the definition of done expects one"), 1
+        )
+        self.assertIn(SUM, second.rounds[1][-1]["content"])
+        result = second.stored[0]
+        self.assertEqual(
+            (result["state"], result["reason"]), ("failed", "nothing_delivered")
+        )
+        self.assertEqual(result["reported"], "nothing_usable")
+        self.assertEqual((second.item.state, second.terminal), ("failed", "failed"))
+        # What the earlier turn proved of the file that exists stays the
+        # state of the work: a second relaunch still reads it.
+        self.assertEqual(len(result["turn_verdicts"]), 3)
+        work = state_in(examiner_govern.state_of_work(result))
+        self.assertEqual(work["files_delivered_so_far"], [NAME])
+        self.assertEqual(work["checks_proven"], [ROWS, HEADER])
+        self.assertEqual(
+            [check["must_be_true"] for check in work["checks_failed"]], [SUM]
+        )
+        self.assertEqual(work["previous_turn_ended"], "failed")
+
+    async def test_a_lost_turn_stands_where_it_was_said(self) -> None:
+        poster = "Draw a poster for the allotment fair"
+        stopped = "The drawing stopped before its end."
+        outcome = await run_turn(
+            "govern",
+            script=[publication(), done()],
+            asked="Add the date of the count to the file",
+            # The poster was asked first and its turn failed; the tally was
+            # asked after it, and its turn completed (it is in the history).
+            earlier=[ASKED],
+            transcript=[("failed", poster, stopped), ("completed", ASKED, "Done.")],
+        )
+        first_round = outcome.rounds[0]
+        said = [(m["role"], m["content"]) for m in first_round]
+        lost = said.index(("user", poster))
+        self.assertEqual(said[lost + 1], ("assistant", stopped))
+        # Before the request that followed it, not between that request and
+        # the latest message.
+        self.assertLess(lost + 1, said.index(("user", ASKED)))
+        self.assertLess(
+            said.index(("user", ASKED)),
+            question_of(first_round, "Add the date of the count"),
+        )
+
+    async def test_a_question_after_delivered_work_leaves_its_state_standing(
+        self,
+    ) -> None:
+        question = "Which separator does the file use?"
+        for version, standing in ((RIGHT, "proven"), (WRONG, "failed")):
+            with self.subTest(standing), tempfile.TemporaryDirectory() as folder:
+                await run_turn("govern", versions=[version], folder=folder)
+                second = await run_turn(
+                    "govern",
+                    script=[done("A comma.")],
+                    versions=[],
+                    asked=question,
+                    earlier=[ASKED],
+                    checks=FIRST,
+                    awaits=False,
+                    folder=folder,
+                )
+                # No file is awaited and none came: the exam has checks about
+                # files, so the turn is not "not applicable"; what the earlier
+                # turn left stands, and the turn's own answer is kept as it is.
+                result = second.stored[0]
+                self.assertEqual(
+                    (result["state"], result["reason"]),
+                    (standing, "standing_result"),
+                )
+                self.assertEqual(
+                    (result["decides"], result["reported"]), (False, "own")
+                )
+                # The judgement that stands is kept for the turn after this
+                # one: its failed check is still what a relaunch will read.
+                self.assertEqual(len(result["verdicts"]), 3)
+                self.assertEqual(second.events[-1]["checks"], 0)
+                work = state_in(examiner_govern.state_of_work(result))
+                self.assertEqual(
+                    [check["must_be_true"] for check in work["checks_failed"]],
+                    [] if standing == "proven" else [SUM],
+                )
+                self.assertEqual(work["files_delivered_so_far"], [NAME])
+                self.assertNotIn(
+                    "definition of done expects one", second.said_to_writer()
+                )
+                self.assertEqual(second.item.reponse, "A comma.")
+                self.assertEqual(
+                    (second.item.state, second.terminal), ("done", "completed")
+                )
+                self.assertEqual(second.calls(examiner.GRADE_SYS), [])
+
+    async def test_in_shadow_the_standing_state_is_recorded_too(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            await run_turn("shadow", versions=[RIGHT], folder=folder)
+            second = await run_turn(
+                "shadow",
+                script=[done("A comma.")],
+                versions=[],
+                asked="Which separator did you use?",
+                earlier=[ASKED],
+                checks=FIRST,
+                awaits=False,
+                folder=folder,
+            )
+        self.assertEqual(
+            (second.stored[0]["state"], second.stored[0]["reason"]),
+            ("proven", "standing_result"),
+        )
+        self.assertEqual(second.item.reponse, "A comma.")
+
+    async def test_a_question_when_nothing_exists_proves_nothing_and_says_nothing(
+        self,
+    ) -> None:
+        outcome = await run_turn(
+            "govern",
+            script=[done("It stopped on its time limit.")],
+            versions=[],
+            asked="Why did it stop?",
+            transcript=[("failed", ASKED)],
+            checks=FIRST,
+            awaits=False,
+        )
+        result = outcome.stored[0]
+        self.assertEqual(
+            (result["state"], result["reason"]), ("not_proven", "nothing_to_examine")
+        )
+        # Nothing was examined: no line says an examination could not run.
+        self.assertEqual(outcome.item.reponse, "It stopped on its time limit.")
 
     async def test_the_request_is_found_without_any_record_of_the_failed_turn(
         self,
@@ -1241,13 +1650,14 @@ class ClosingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored["delivered"][0]["name"], NAME)
         self.assertEqual(stored["delivered"][0]["file_id"], DELIVERABLE)
 
-    async def test_a_stopped_turn_with_a_failed_result_stays_failed(self) -> None:
+    async def test_a_stopped_turn_delivers_its_file_with_what_failed(self) -> None:
         outcome = await run_turn("govern", stopped="wall_clock", versions=[WRONG])
-        self.assertEqual((outcome.item.state, outcome.terminal), ("failed", "failed"))
-        self.assertEqual(outcome.item.work_failure["category"], "result_failed")
+        self.assertEqual((outcome.item.state, outcome.terminal), ("done", "completed"))
+        self.assertEqual(outcome.stored[0]["state"], "failed")
+        self.assertIn(f"- Failed: {SUM}", outcome.item.reponse)
         self.assertIn(
             "The work stopped before its end: the time limit was reached.",
-            outcome.item.work_failure["answer"],
+            outcome.item.reponse,
         )
         (stored,) = outcome.stored
         self.assertEqual(
@@ -1301,7 +1711,8 @@ class ClosingTests(unittest.IsolatedAsyncioTestCase):
             first = await run_turn(
                 "govern", stopped="wall_clock", versions=[WRONG], folder=folder
             )
-            self.assertEqual(first.item.state, "failed")
+            # The file is delivered with what failed; the record keeps "failed".
+            self.assertEqual(first.item.state, "done")
             later = "Correct the sum, please"
             second = await run_turn(
                 "govern",
@@ -1316,7 +1727,7 @@ class ClosingTests(unittest.IsolatedAsyncioTestCase):
             if "State of the work so far" in str(message.get("content"))
         ]
         self.assertEqual(len(told), 1)
-        state = json.loads(told[0].split("missing.\n", 1)[1])
+        state = state_in(told[0])
         self.assertEqual(state["files_delivered_so_far"], [NAME])
         self.assertEqual(state["state_of_the_result"], "failed")
         self.assertEqual(state["checks_proven"], [ROWS, HEADER])
@@ -1363,7 +1774,12 @@ class ClosingTests(unittest.IsolatedAsyncioTestCase):
 def ruling(rules: bool = True) -> Any:
     """A Work turn the examiner governs, for the code that asks."""
     token = examiner_turn.governing.set(
-        Mock(rules=rules, available=True, propose=Mock(return_value=None))
+        Mock(
+            rules=rules,
+            available=True,
+            propose=Mock(return_value=None),
+            earlier=Mock(return_value=([], "")),
+        )
     )
     try:
         yield
@@ -1802,9 +2218,28 @@ class PartsTests(unittest.IsolatedAsyncioTestCase):
                 "standing": [{"name": "ledger.xlsx"}],
             }
         )
-        state = json.loads(text.split("missing.\n", 1)[1])
+        state = state_in(text)
         self.assertEqual(state["files_delivered_so_far"], ["ledger.xlsx"])
         self.assertEqual(len(state["checks_not_proven"][0]["observed"]), 300)
+        self.assertNotIn("about_the_changes_not_applied", state)
+        # A change the turn ended without applying: the next turn is told
+        # that the project file is as before, and where the version may be.
+        for standing in ("not_applied", "awaiting_approval"):
+            held = state_in(
+                examiner_govern.state_of_work(
+                    {
+                        "state": "proven",
+                        "delivered": [{"name": "ledger.xlsx", "state": standing}],
+                    }
+                )
+            )
+            self.assertEqual(
+                held["changes_not_applied_to_the_project_files"], ["ledger.xlsx"]
+            )
+            self.assertIn(
+                "each project file is as it was before the change",
+                held["about_the_changes_not_applied"],
+            )
 
     async def test_the_examiner_rules_only_while_it_can_judge(self) -> None:
         governed = examiner_govern.Governed.__new__(examiner_govern.Governed)
@@ -1840,6 +2275,80 @@ class PartsTests(unittest.IsolatedAsyncioTestCase):
         governed.exam = asyncio.ensure_future(unwritten())
         await governed.exam
         self.assertFalse(governed.rules)
+
+    def test_repairs_keep_to_their_share_of_the_loop(self) -> None:
+        import time
+
+        governed = examiner_govern.Governed.__new__(examiner_govern.Governed)
+        examined = examiner_govern.Examined(
+            examiner.Result("failed"), [], frozenset(), 0, 40.0, Decimal("0.02")
+        )
+        tools = Mock(writing_seconds=30.0, round_cost=Decimal("0.05"))
+        model = Mock(spent=Decimal("0.40"))
+        # No loop envelope known: only the turn's own affordability decides.
+        governed.envelope, governed.repair_from = None, None
+        self.assertEqual(governed._share_spent(tools, model, examined), "")
+        # A first repair is not counted against the share, even on a turn so
+        # short that one cycle (70 s) is more than a third of its loop: the
+        # envelope's own test says whether the turn can pay it.
+        for seconds in (600.0, 150.0):
+            governed.envelope = (seconds, Decimal("1.50"))
+            self.assertEqual(governed._share_spent(tools, model, examined), "")
+        governed.envelope = (600.0, Decimal("1.50"))
+        # Repairs and their examinations already took 150 s: one more cycle
+        # (30 s of writing, 40 s of examination) would pass a third of 600 s.
+        governed.repair_from = (time.monotonic() - 150, Decimal("0.40"))
+        self.assertEqual(
+            governed._share_spent(tools, model, examined), "repair_share_time"
+        )
+        # The same in cost: 0.45 spent since the first repair, a third is 0.50.
+        governed.repair_from = (time.monotonic() - 10, Decimal("0.40"))
+        model.spent = Decimal("0.85")
+        self.assertEqual(
+            governed._share_spent(tools, model, examined), "repair_share_cost"
+        )
+        model.spent = Decimal("0.60")
+        self.assertEqual(governed._share_spent(tools, model, examined), "")
+
+    def test_what_the_person_can_use_is_a_file_that_opens(self) -> None:
+        broken = examiner.FileObservation("plan.xlsx", "workbook", "", unreadable=True)
+        fine = examiner.FileObservation("notes.txt", "text", "Dues: 95")
+
+        def final(*observed: Any) -> Any:
+            return examiner_govern.Examined(
+                examiner.Result("failed", observed=list(observed)),
+                [examiner.Delivered(item.name, b"x", 1) for item in observed],
+                frozenset(),
+                0,
+            )
+
+        self.assertTrue(examiner_govern.usable(final(fine)))
+        self.assertTrue(examiner_govern.usable(final(broken, fine)))
+        self.assertFalse(examiner_govern.usable(final(broken)))
+        self.assertFalse(examiner_govern.usable(final()))
+
+    def test_the_state_of_the_work_is_found_under_another_session(self) -> None:
+        from services.orchestrator import examiner_store
+
+        with tempfile.TemporaryDirectory() as folder:
+            with patch.dict(os.environ, {"ATLAS_DATA_DIR": folder}):
+                examiner_store.save(
+                    "session-a", 1, {"state": "failed", "conversation": "talk-7"}
+                )
+                self.assertIsNone(examiner_store.latest("session-b"))
+                self.assertIsNone(examiner_store.latest("session-b", "talk-9"))
+                found = examiner_store.latest("session-b", "talk-7")
+                assert found is not None
+                self.assertEqual(
+                    (found["state"], found["session"]), ("failed", "session-a")
+                )
+                # The session's own result comes first when it has one.
+                examiner_store.save(
+                    "session-b", 2, {"state": "proven", "conversation": "talk-7"}
+                )
+                own = examiner_store.latest("session-b", "talk-7")
+                assert own is not None
+                self.assertEqual(own["state"], "proven")
 
     async def test_a_repair_must_fit_the_envelope(self) -> None:
         import time

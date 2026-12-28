@@ -15,8 +15,10 @@
 5. A check that could not run is not_proven, never proven: a refused or failed
    model call, an instrument that is not available, a privacy level that
    allows no independent model. A call that failed is made once more when
-   its caller's time allows (_ask), and the judge may settle checks in any
-   round: what is settled stays when a later round cannot be made.
+   its caller still has the time the failed attempt took (_ask), and the
+   judge may settle checks in any round: what is settled stays when a later
+   round cannot be made, and a round asked again reads only the checks still
+   open, with what its actions already returned.
 
 Overall (overall): failed when a critical check failed or nothing was
 delivered although a deliverable was asked; partial when a non-critical check
@@ -53,7 +55,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal, InvalidOperation
 import io
@@ -81,8 +83,16 @@ CONFIRM_TOKENS = 3000
 LOOK_TOKENS = 900
 # One model call never waits longer; the whole judgement has its own deadline.
 CALL_SECONDS = 120.0
-# A call that failed is made once more when the caller still has this long.
+# A call that failed is made once more when the caller still has this long,
+# and as long as the failed attempt took (less when the second attempt has
+# less to do): an attempt that used most of its caller's time is not followed
+# by one that cannot finish, what is settled is concluded at once.
 RETRY_SECONDS = 20.0
+# The reason of a result that only restates what earlier turns left: nothing
+# new was delivered, and the latest message asks for no file.
+STANDING_RESULT = "standing_result"
+# The reason of a result when nothing exists to examine and no file is asked.
+NOTHING_TO_EXAMINE = "nothing_to_examine"
 # Kept of the judgement's time for the second reading of its failures.
 CONFIRM_RESERVE_SECONDS = 30.0
 ACTION_SECONDS = 90.0
@@ -106,7 +116,8 @@ delivered result must pass for the person to have what they asked.
 
 Reply with one JSON object:
 {"checks": [{"id": "C1", "statement": "...", "kind": "computed|behaviour|look|presence", "on": "file|answer",
-             "expected": "...", "critical": true, "turn": 1}]}
+             "expected": "...", "critical": true, "turn": 1}],
+ "awaits_file": true}
 
 What a check is:
 - A check states what must be TRUE FOR THE PERSON, never how the result is organised. Never expect a sheet name, a
@@ -135,6 +146,9 @@ What a check is:
 - Take the weakest reading the words support. A word naming a property ("a list with dates") requires that each
   item has that property, not that it can be edited, sorted or filtered afterwards; a requirement the person did not
   voice is not part of the exam, however natural it would be in a good product.
+- "awaits_file": true when, after the LAST message, the person is waiting for a file to be delivered or changed
+  in reply to it: a new request, a correction, or a message that only asks to continue, resume, redo or finish work
+  asked in an earlier message. false when the last message only expects a written answer.
 - At most 10 checks, the ones that matter, each verifiable on its own, written in the person's language."""
 
 AUDIT_SYS = """An examiner drafted an exam from a person's messages to an assistant, without seeing the \
@@ -367,6 +381,9 @@ class Exam:
     # The checks before the audit, when the audit changed or could change them.
     draft: list[Check] = field(default_factory=list)
     audited: bool = False
+    # Whether the person's last message waits for a file, as the exam writer
+    # read it from all the messages (None: it did not say).
+    awaits_file: bool | None = None
 
     def file_checks(self) -> list[Check]:
         return [check for check in self.checks if check.on != "answer"]
@@ -400,6 +417,8 @@ class FileObservation:
     text: str
     after_message: int | None = None
     cut: bool = False
+    # True when the file could not be opened at all: nobody can use it.
+    unreadable: bool = False
 
 
 @dataclass
@@ -587,13 +606,20 @@ async def _ask(
     max_tokens: int,
     seconds: float,
     again: float = 0.0,
+    shorter: Callable[[], list[dict[str, Any]]] | None = None,
+    lighter: float = 1.0,
 ) -> str | None:
     """One call; None when it failed (recorded with its cause). A call that
     timed out, failed or answered nothing is made once more when again, the
     time its caller still has, allows it: the examiner's own retry, on the
-    same model (never when the call may not be made at all)."""
+    same model (never when the call may not be made at all). The second
+    attempt is only started with as much time as the first one took: one
+    that cannot finish is not made. shorter gives the messages of the second
+    attempt when they differ from the first, and lighter the share of the
+    first attempt's work they still ask for (the time needed in proportion)."""
     started = time.monotonic()
     for attempt in range(2):
+        attempted = time.monotonic()
         usage.calls += 1
         if seconds <= 1:
             usage.failed.append(FailedCall(role, "deadline"))
@@ -617,11 +643,15 @@ async def _ask(
                 return reply.text
             cause = "empty_answer"
         left = again - (time.monotonic() - started)
-        if attempt or left < RETRY_SECONDS:
+        took = time.monotonic() - attempted
+        needed = took * (min(1.0, max(0.0, lighter)) if shorter is not None else 1.0)
+        if attempt or left < max(RETRY_SECONDS, needed):
             usage.failed.append(FailedCall(role, cause))
             return None
         usage.retried.append(FailedCall(role, cause))
         seconds = min(seconds, left)
+        if shorter is not None:
+            messages = shorter()
     return None
 
 
@@ -707,11 +737,14 @@ async def write_exam(
         min(CALL_SECONDS, seconds),
         again=seconds,
     )
-    draft = checks_of(json_object(reply) if reply else None, len(said))
+    written = json_object(reply) if reply else None
+    draft = checks_of(written, len(said))
     if not draft:
         if reply is not None:
             usage.failed.append(FailedCall("exam", "no_check"))
         return None
+    awaited = written.get("awaits_file") if isinstance(written, dict) else None
+    awaits = awaited if isinstance(awaited, bool) else None
     payload = {
         "person_messages": said,
         "draft_exam": [asdict(check) for check in draft],
@@ -729,19 +762,38 @@ async def write_exam(
     if not final:
         if audit is not None:
             usage.failed.append(FailedCall("audit", "no_check"))
-        return Exam(draft)
-    return Exam(final, draft=draft, audited=True)
+        return Exam(draft, awaits_file=awaits)
+    return Exam(final, draft=draft, audited=True, awaits_file=awaits)
 
 
 # ---- the overall state ---------------------------------------------------------
 
 
-def deliverable_expected(exam: Exam | None, messages: int) -> bool:
-    """Whether the latest message asks for a file, read from the exam: a file
-    check stems from it (any file check when there is one message)."""
+def deliverable_expected(
+    exam: Exam | None, messages: int, standing: str | None = None
+) -> bool:
+    """Whether the person's latest message waits for a file, read from the
+    exam of all their messages: a file check stems from it (any file check
+    when there is one message), or the exam writer read it as asking to go
+    on with work an earlier message asked (Exam.awaits_file), unless that
+    work already stands proven (standing: the state the earlier turns left)."""
     if exam is None:
         return False
-    return any(check.turn >= messages or messages <= 1 for check in exam.file_checks())
+    checks = exam.file_checks()
+    if any(check.turn >= messages or messages <= 1 for check in checks):
+        return True
+    return bool(checks) and exam.awaits_file is True and standing != "proven"
+
+
+def judged(result: Result) -> bool:
+    """Whether a result comes from a judgement of what this turn delivered:
+    False when nothing could be judged, when nothing applies, and when it
+    only restates what earlier turns left (STANDING_RESULT)."""
+    return (
+        result.state != "not_proven"
+        and result.state != "not_applicable"
+        and result.reason != STANDING_RESULT
+    )
 
 
 def overall(exam: Exam | None, verdicts: Sequence[Verdict]) -> State:
@@ -1197,6 +1249,30 @@ async def judge(
         before = len(usage.failed)
         # The second reading of the failures keeps its own time.
         room = left() - min(CONFIRM_RESERVE_SECONDS, seconds / 4)
+        resumed: list[list[dict[str, Any]]] = []
+
+        def from_settled(remaining: int = rounds - index) -> list[dict[str, Any]]:
+            """The round asked again once checks are settled: the observation,
+            the checks still open and what the actions made so far returned,
+            without the conversation of the rounds or the settled checks."""
+            still = {
+                **first,
+                "exam": [asdict(check) for check in checks if check.id not in given],
+                "already_settled": sorted(given),
+                "actions_already_made": [
+                    {"action": item.action, "returned": _bounded(item.output)}
+                    for item in done
+                ],
+                "rounds_allowed": remaining,
+            }
+            resumed.append(
+                _system(
+                    GRADE_SYS,
+                    json.dumps(still, ensure_ascii=False) + "\n\nOBSERVATION\n" + shown,
+                )
+            )
+            return resumed[-1]
+
         reply = await _ask(
             model,
             usage,
@@ -1205,7 +1281,13 @@ async def judge(
             JUDGE_TOKENS,
             min(CALL_SECONDS, room),
             again=room,
+            shorter=from_settled if given else None,
+            # The open checks' share of the exam: what is left to judge.
+            lighter=sum(check.id not in given for check in checks)
+            / max(1, len(checks)),
         )
+        if resumed:
+            conversation = resumed[-1]
         if reply is None:
             cause = usage.failed[-1].cause if len(usage.failed) > before else "failed"
             stopped = "the judge's call failed: " + cause
@@ -1304,11 +1386,15 @@ def conclude(
     *,
     deliverable_asked: bool | None = None,
     started: float | None = None,
+    standing: str | None = None,
 ) -> Result | None:
     """The result when no judgement is needed, else None: nothing delivered
     although a deliverable was asked (failed), no exam (nothing can be
-    proven), nothing delivered and nothing asked, or no check about a file
-    (not applicable)."""
+    proven), an exam without any check about a file (not applicable). An
+    exam that has checks about files never ends not applicable: when this
+    turn delivered nothing and the latest message asks for no file, the
+    state the earlier turns left stands (standing, STANDING_RESULT), and
+    without one nothing is proven."""
     said = person_messages(messages)
 
     def result(state: State, reason: str, verdicts: list[Verdict]) -> Result:
@@ -1325,10 +1411,12 @@ def conclude(
             retried_calls=list(usage.retried),
         )
 
+    # What the caller knows of the latest message decides when it says so;
+    # otherwise the exam of all the person's messages does.
     asked = (
         deliverable_asked
         if deliverable_asked is not None
-        else deliverable_expected(exam, len(said))
+        else deliverable_expected(exam, len(said), standing)
     )
     if not files and asked:
         checks = exam.file_checks() if exam is not None else []
@@ -1340,10 +1428,20 @@ def conclude(
     if exam is None:
         # Without an exam nobody knows what was asked: nothing is proven.
         return result("not_proven", "no_exam", [])
-    if not files:
-        return result("not_applicable", "no_file_asked_none_delivered", [])
     if not exam.file_checks():
-        return result("not_applicable", "no_check_about_a_file", [])
+        return result(
+            "not_applicable",
+            "no_check_about_a_file" if files else "no_file_asked_none_delivered",
+            [],
+        )
+    if not files:
+        if (
+            standing in get_args(State)
+            and standing != "not_proven"
+            and standing != "not_applicable"
+        ):
+            return result(cast(State, standing), STANDING_RESULT, [])
+        return result("not_proven", NOTHING_TO_EXAMINE, [])
     return None
 
 
@@ -1360,6 +1458,7 @@ async def examine(
     usage: Usage | None = None,
     observe_seconds: float = OBSERVE_SECONDS,
     judge_seconds: float = JUDGE_SECONDS,
+    standing: str | None = None,
 ) -> Result:
     """Examine what was delivered for the person's messages. Never raises.
 
@@ -1383,6 +1482,7 @@ async def examine(
         usage,
         deliverable_asked=deliverable_asked,
         started=started,
+        standing=standing,
     )
     if early is not None:
         return early

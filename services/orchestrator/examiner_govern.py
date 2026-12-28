@@ -18,8 +18,11 @@ turn's time and budget allow; the state of the work survives a failed turn.
   what was expected and what was observed, while the turn can afford a
   repair, another examination and the reply (affordable). After a repair the
   result is examined again in full. Repairs stop when a round proves no more
-  critical check than the examination it answers, or when the envelope is
-  spent.
+  critical check than the examination it answers, when every failed check
+  was already sent back REPAIR_SENDS times (a check the writer cannot fix is
+  not asked again and again), when repairs and their examinations have
+  taken REPAIR_SHARE of the loop's time or cost, or when the envelope is
+  spent. The first repair is not counted against that share.
 - The best examined version is kept. When the last examined version proves
   fewer critical checks than an earlier one, the earlier bytes are published
   again as the current version of the file (the publisher keeps what it
@@ -39,9 +42,14 @@ turn's time and budget allow; the state of the work survives a failed turn.
   will replace. The reply and its status block say, from the approvals as
   they really stand, which changes await approval or were not applied, and
   that the project file is unchanged.
-- The turn's state comes from the evidence: proven and partial end the turn
-  completed, failed ends it failed with its files delivered, not_proven and
-  not_applicable leave the turn's own outcome as it was.
+- The turn's state comes from the evidence. A turn that delivered something
+  the person can use ends completed whatever the examiner's state: the
+  status block and the reply say which checks failed and which could not be
+  verified. Only a turn that delivered nothing usable (no file although one
+  was asked, or files nobody can open) ends failed. not_proven,
+  not_applicable and a result that only restates what earlier turns left
+  leave the turn's own outcome as it was. The examiner's own state is kept
+  as it is in the event and the store, beside the outcome reported.
 - The reply is written from the evidence: one call of the turn's own model
   reads the evidence table and the writer's draft, then code adds a status
   block made of counts and of the statements of the checks that failed or
@@ -51,7 +59,16 @@ turn's time and budget allow; the state of the work survives a failed turn.
 - What the turn leaves is stored for the session whatever its outcome
   (settle): the exam, the evidence, the state, the delivered files and why
   the turn stopped. The next turn of the session, or the same turn run again
-  after a failure, starts with it (context).
+  after a failure, starts with it (earlier): the turns that did not complete
+  are placed in the writer's history where they were said, each as it was
+  said (the person's own words, then what was answered), and the state of
+  the work is a note of the service in that history. A message that only
+  asks to go on is then read after its own request; the file the failed turn
+  delivered is given as the conversation's current file (lost_answers); and
+  the exam says that a file is awaited (Exam.awaits_file): the turn is
+  examined against the whole exam, never as a turn that asked for nothing.
+  A turn that delivers no file leaves the judgement of the earlier files
+  standing in the store (_record).
 
 Costs: every call made here is counted in the turn's spend and time. An
 examination the envelope cannot afford is not made: the state is not_proven
@@ -124,8 +141,25 @@ DRAFT_CHARACTERS = 12000
 STATE_EVIDENCE_CHARACTERS = 300
 # Reading what the turn changed in its workspace, before an examination.
 EXPORT_SECONDS = 70.0
-# Reading the person's messages from the transcript, before the work starts.
-SAID_SECONDS = 10.0
+# Reading the person's messages from the transcript, before the work starts
+# (two calls of the project's service, each with its own bound of 10 s).
+SAID_SECONDS = 25.0
+# How many times one failed check goes back to the writer in a turn: a check
+# that failed again after a repair that targeted it gets one more attempt,
+# never a third (what the writer cannot fix is said to the person instead).
+REPAIR_SENDS = 2
+# The share of the loop's time and cost that repairs and their examinations
+# may take in all, counted from the first repair request. The first pass is
+# the work and a repair corrects it: correcting never takes more than half
+# of what the rest of the loop has. Measured on governed turns, a repair
+# cycle takes about 110 s (34 s of rewriting, 76 s of judgement): on the
+# default limit (1200 s, 990 s for the loop) a third is 330 s, which holds
+# the two cycles that two sends per check can use even when they run half
+# as long again as measured; a quarter (247 s) would refuse the second one
+# as soon as a cycle is slow. On a turn of 600 s a third is 140 s, one
+# cycle. A first repair is never refused by the share (a short turn still
+# corrects once when its envelope affords it): the share bounds what follows.
+REPAIR_SHARE = 1 / 3
 # The step shown while the result is examined (work_progress.STEPS).
 STATUS_TOOL = "examine_result"
 # The states in which nothing was judged: the evidence decides in the others.
@@ -179,9 +213,21 @@ NOTHING = (
     "file and deliver it now, then answer."
 )
 STATE = (
-    "State of the work so far in this session, as the examiner recorded it "
-    "when the previous turn ended. Resume from it instead of starting again: "
-    "keep what is proven, repair what failed, and finish what is missing.\n"
+    "Note from the service, not from the person. State of the work so far in "
+    "this conversation, as an independent examiner recorded it when the "
+    "previous turn ended. Resume from it instead of starting again: the "
+    "files listed exist in the project; keep what is proven, repair what "
+    "failed in those files (a new version under the same path, not another "
+    "file) and finish what is missing. A message of the person that only "
+    "asks to go on refers to this work.\n"
+)
+# Said with the changes of project files a turn ended without applying: the
+# checks were judged on the changed version, and the project holds the other.
+NOT_APPLIED = (
+    "The checks above were judged on the changed versions of these files. "
+    "Those versions were not applied: each project file is as it was before "
+    "the change. A changed version still exists only where the workspace "
+    "holds it; otherwise it has to be made again from the project file."
 )
 # The person's earlier messages a later turn's history does not hold, because
 # their turns did not complete: what the work is about.
@@ -192,7 +238,8 @@ UNHEARD = (
     "only ask to go on.\n"
 )
 UNHEARD_MESSAGES = 10
-UNHEARD_CHARACTERS = 4000
+# As much of each as the chat carries of its own earlier turns into Work.
+UNHEARD_CHARACTERS = 8000
 REPLY_SYS = """You write the assistant's final reply to a person, after their request was worked on and the \
 result was examined by an independent examiner. You receive one JSON object: the person's messages, the files \
 delivered, the examination (its overall state and, for each check, what had to be true, its status and the \
@@ -203,6 +250,9 @@ Write the reply:
 - Say briefly what is delivered. The links to the files are added after your text by the system: write no link, no \
 path and nothing about where the links are.
 - State as done or as correct only what the evidence proves. Never claim more than the examination shows.
+- When "the_person_receives" says files, the work is delivered: never call it failed, stopped or not completed \
+because a check failed or could not be verified. Say what is delivered, then what does not meet the request. Only \
+when it says nothing usable do you say that the work did not produce a usable result, and why.
 - Name plainly each check that failed or could not be verified, and why, in the person's own terms: no check \
 identifier, no technical vocabulary of the examination.
 - When an earlier version was put back because it passed more checks, say so in one sentence.
@@ -252,6 +302,13 @@ class Closing:
     # The status block code adds after the reply and its links.
     block: str = ""
     restored: list[str] = field(default_factory=list)
+    # True when the evidence decides and nothing usable was delivered: the
+    # only case in which the examiner ends the turn failed.
+    nothing_usable: bool = False
+    # The outcome the person is told, beside the examiner's own state:
+    # "proven", "delivered_with_open_checks", "nothing_usable", or "own"
+    # when the turn's own outcome stands.
+    reported: str = "own"
 
 
 @dataclass
@@ -286,13 +343,30 @@ def verification(state: str) -> dict[str, Any]:
     return {"status": status, "command": None, "exit_code": None, "reason": reason}
 
 
-def repair_request(result: Result, files: dict[str, str] | None = None) -> str:
+def repair_request(
+    result: Result,
+    files: dict[str, str] | None = None,
+    only: Sequence[str] | None = None,
+) -> str:
     """What the writer is told with a result that failed checks; files says,
-    for each examined file, how it is repaired."""
+    for each examined file, how it is repaired; only names the failed checks
+    that go back (all of them when None)."""
+    failures = [
+        failure
+        for failure in examiner.failures(result)
+        if only is None or failure["id"] in only
+    ]
     return REPAIR.format(
-        failures=json.dumps(examiner.failures(result), ensure_ascii=False, indent=1),
+        failures=json.dumps(failures, ensure_ascii=False, indent=1),
         files=json.dumps(files or {}, ensure_ascii=False, indent=1),
     )
+
+
+def usable(final: Examined) -> bool:
+    """Whether the person received something they can use: at least one
+    delivered file that the observation did not find impossible to open."""
+    unreadable = {item.name for item in final.result.observed if item.unreadable}
+    return any(file.name not in unreadable for file in final.files)
 
 
 def state_of_work(previous: dict[str, Any] | None) -> str:
@@ -363,7 +437,12 @@ def state_of_work(previous: dict[str, Any] | None) -> str:
         **({"previous_turn_ended": ended} if ended else {}),
         **({"previous_turn_stopped_because": stopped} if stopped else {}),
         **(
-            {"changes_not_applied_to_the_project_files": unapplied} if unapplied else {}
+            {
+                "changes_not_applied_to_the_project_files": unapplied,
+                "about_the_changes_not_applied": NOT_APPLIED,
+            }
+            if unapplied
+            else {}
         ),
         **(
             {"earlier_version_put_back": previous["restored"]}
@@ -394,8 +473,12 @@ def status_block(
 
     words = addressed_table(PLAN_LABELS.get(language, PLAN_LABELS["en"]), language)
     lines: list[str] = []
-    if result.state in UNDECIDED:
-        if result.state == "not_proven":
+    if not examiner.judged(result):
+        # Nothing new was to be examined: no line says an examination failed.
+        if (
+            result.state == "not_proven"
+            and result.reason != examiner.NOTHING_TO_EXAMINE
+        ):
             lines.append(words["examined_not_verified"])
     else:
         by_id = (
@@ -431,7 +514,7 @@ def status_block(
         lines.append(
             words["examined_not_restored"].format(files=", ".join(not_restored))
         )
-    if stopped and result.state not in UNDECIDED:
+    if stopped and examiner.judged(result):
         lines.append(words["examined_stopped"].format(reason=stopped))
     if awaiting:
         lines.append(words["examined_awaiting"].format(files=", ".join(awaiting)))
@@ -480,6 +563,12 @@ class Governed(Examination):
         # The examination the last repair request came from.
         self.handed: Examined | None = None
         self.repairs = 0
+        # How many times each failed check went back to the writer, and the
+        # loop's envelope with what repairs started from (time, spend).
+        self.sent: dict[str, int] = {}
+        self.envelope: tuple[float, Decimal] | None = None
+        self.repair_from: tuple[float, Decimal] | None = None
+        self.repair_stop = ""
         self.missing_handed = False
         # Whether the turn's own guard already carries a missing file
         # (work_delivery.DeliverableGuard), set by the turn.
@@ -546,7 +635,9 @@ class Governed(Examination):
         except Exception as error:  # noqa: BLE001 - the turn starts without them
             log.warning("examiner_messages_unread error=%s", type(error).__name__)
         try:
-            self.previous = await asyncio.to_thread(examiner_store.latest, self.session)
+            self.previous = await asyncio.to_thread(
+                examiner_store.latest, self.session, self.conversation
+            )
         except Exception as error:  # noqa: BLE001 - the turn starts without it
             log.warning("examiner_state_unread error=%s", type(error).__name__)
         if privacy.owned_only():
@@ -562,21 +653,59 @@ class Governed(Examination):
             return limits
         seconds = min(RESERVE_SECONDS, limits.wall_clock * RESERVE_SHARE)
         cost = min(RESERVE_EUR, limits.cost * RESERVE_COST_SHARE)
-        return replace(
+        shared = replace(
             limits,
             wall_clock=max(0.0, limits.wall_clock - seconds),
             cost=limits.cost - cost,
         )
+        self.envelope = (shared.wall_clock, shared.cost)
+        return shared
+
+    def _standing_state(self) -> str | None:
+        """The state the session's latest turn left, if it left one."""
+        return str((self.previous or {}).get("state") or "") or None
 
     def _exam_now(self) -> Exam | None:
         if not self.exam.done() or self.exam.cancelled():
             return None
         return self.exam.result() if self.exam.exception() is None else None
 
+    def earlier(self) -> tuple[list[tuple[int, list[dict[str, object]]]], str]:
+        """What the writer's history lacks, placed in it when the loop starts:
+        each turn that did not complete as it was said (the person's own
+        words, then what the transcript keeps of the answer), with how many
+        of the person's messages in the history were said before it, so that
+        it stands where it was said; and the state of the work the previous
+        turn left, a note of the service ("" when there is none). Given
+        once; when the person's messages are not read yet, the loop's own
+        channel gives them later (context)."""
+        if self.told_state or not self.said.done():
+            return [], ""
+        self.told_state = True
+        turns: list[tuple[int, list[dict[str, object]]]] = []
+        for question, answer, before in self.lost[-UNHEARD_MESSAGES:]:
+            said: list[dict[str, object]] = [
+                {"role": "user", "content": question[:UNHEARD_CHARACTERS]}
+            ]
+            if answer.strip():
+                said.append(
+                    {"role": "assistant", "content": answer[:UNHEARD_CHARACTERS]}
+                )
+            turns.append((before, said))
+        return turns, state_of_work(self.previous)
+
+    def lost_answers(self) -> list[str]:
+        """What was answered in the turns that did not complete, oldest first:
+        with the answers of the completed turns, they say which file this
+        conversation delivered last (current_file.load), so that a turn run
+        after a failed one starts from that file as any other change does."""
+        return [answer for _, answer, _ in self.lost if answer.strip()]
+
     def context(self) -> list[dict[str, object]]:
         """The turn-level messages the writer has not received yet, each given
-        once: the state of the work so far, and the exam as its definition of
-        done as soon as it exists. Called by the loop before every round."""
+        once: the state of the work so far when the history did not carry it
+        (earlier), and the exam as its definition of done as soon as it
+        exists. Called by the loop before every round."""
         found: list[dict[str, object]] = []
         # The writer works again: what it delivers next is the examiner's.
         self.idle = False
@@ -757,7 +886,7 @@ class Governed(Examination):
         self.idle, self.unable = state == "not_applicable", state == "not_proven"
         if state in UNDECIDED:
             return None
-        step = self._repair(tools, examined)
+        step = self._repair(tools, model, examined)
         if step is None:
             # The loop ends on this version unless the writer works again.
             self.settled = examined
@@ -767,21 +896,34 @@ class Governed(Examination):
         left = getattr(tools, "turn_cost_left", None)
         return not isinstance(left, Decimal) or left >= MIN_EXAMINE_EUR
 
-    def _repair(self, tools: Any, examined: Examined) -> str | None:
+    def _repair(self, tools: Any, model: Any, examined: Examined) -> str | None:
         """The repair request for an examined result, or None: nothing
-        failed, the last repair gained no critical check, or the turn cannot
-        afford a repair and its examination."""
-        if not examiner.failures(examined.result):
+        failed, the last repair gained no critical check, every failed check
+        already went back REPAIR_SENDS times, repairs took their share of
+        the loop, or the turn cannot afford a repair and its examination.
+        Only the checks that may still go back are in the request."""
+        failures = examiner.failures(examined.result)
+        if not failures:
             return None
+        again = [
+            str(failure["id"])
+            for failure in failures
+            if self.sent.get(str(failure["id"]), 0) < REPAIR_SENDS
+        ]
         reason = ""
         if (
             self.handed is not None
             and examined.proven_critical <= self.handed.proven_critical
         ):
             reason = "no_critical_check_gained"
+        elif not again:
+            reason = "checks_already_sent"
+        elif share := self._share_spent(tools, model, examined):
+            reason = share
         elif not self.affordable(tools, examined):
             reason = "envelope"
         if reason:
+            self.repair_stop = reason
             log.warning(
                 json.dumps(
                     {
@@ -792,6 +934,10 @@ class Governed(Examination):
                 )
             )
             return None
+        if self.repair_from is None:
+            self.repair_from = (time.monotonic(), self._spent(model))
+        for identifier in again:
+            self.sent[identifier] = self.sent.get(identifier, 0) + 1
         self.handed = examined
         self.repairs += 1
         log.warning(
@@ -799,12 +945,43 @@ class Governed(Examination):
                 {
                     "event": "examiner_repair_asked",
                     "repairs": self.repairs,
-                    "failed": len(examiner.failures(examined.result)),
+                    "failed": len(failures),
+                    "sent": len(again),
                     "proven_critical": examined.proven_critical,
                 }
             )
         )
-        return repair_request(examined.result, self._how_repaired(examined))
+        return repair_request(examined.result, self._how_repaired(examined), again)
+
+    @staticmethod
+    def _spent(model: Any) -> Decimal:
+        spent = getattr(model, "spent", None)
+        return spent if isinstance(spent, Decimal) else Decimal(0)
+
+    def _share_spent(self, tools: Any, model: Any, examined: Examined) -> str:
+        """Why one more repair would pass the share of the loop that repairs
+        and their examinations may take in all (REPAIR_SHARE), or "". The
+        next cycle is counted as a writing round and an examination like the
+        last one. The first repair of a turn is not counted against the
+        share: whether the turn can pay it is the envelope's own test
+        (affordable)."""
+        if self.envelope is None or self.repair_from is None:
+            return ""
+        seconds, cost = self.envelope
+        started, spent = self.repair_from
+        writing = getattr(tools, "writing_seconds", None)
+        cycle = examined.seconds + (
+            float(writing) if isinstance(writing, (int, float)) else 0.0
+        )
+        if time.monotonic() - started + cycle > seconds * REPAIR_SHARE:
+            return "repair_share_time"
+        round_cost = getattr(tools, "round_cost", None)
+        next_cost = examined.cost + (
+            round_cost if isinstance(round_cost, Decimal) else Decimal(0)
+        )
+        if self._spent(model) - spent + next_cost > cost * Decimal(str(REPAIR_SHARE)):
+            return "repair_share_cost"
+        return ""
 
     def _how_repaired(self, examined: Examined) -> dict[str, str]:
         return {
@@ -837,7 +1014,9 @@ class Governed(Examination):
                 self.spent("exam_wait", time.monotonic() - waiting)
         exam = self._exam_now()
         said = examiner.person_messages(self.messages)
-        if exam is None or not examiner.deliverable_expected(exam, len(said)):
+        if exam is None or not examiner.deliverable_expected(
+            exam, len(said), self._standing_state()
+        ):
             return None
         from services.orchestrator.code_mode import code_deliverable_pending
         from services.orchestrator.tool_failures import round_affordable
@@ -1065,6 +1244,7 @@ class Governed(Examination):
                     self.usage,
                     deliverable_asked=asked,
                     started=started,
+                    standing=self._standing_state(),
                 )
                 if early is not None:
                     return early
@@ -1187,11 +1367,16 @@ class Governed(Examination):
             awaiting=self.awaiting,
             unapplied=[entry["file"] for entry in self.unapplied],
         )
-        if state in UNDECIDED:
+        if not examiner.judged(final.result):
             return Closing(state, block=block, restored=list(self.restored))
+        # What the person is told follows what they received: a delivered
+        # file with failed checks is a delivery, said with its failures.
+        received = usable(final)
         left = seconds - (time.monotonic() - started) - 5
         writing_started = time.monotonic()
-        text = await self._apart(self._reply(final, draft, stopped_words, left))
+        text = await self._apart(
+            self._reply(final, draft, stopped_words, left, received)
+        )
         self.spent("reply", time.monotonic() - writing_started)
         return Closing(
             state,
@@ -1199,6 +1384,12 @@ class Governed(Examination):
             text=text or "",
             block=block,
             restored=list(self.restored),
+            nothing_usable=not received and state != "proven",
+            reported="proven"
+            if state == "proven"
+            else "delivered_with_open_checks"
+            if received
+            else "nothing_usable",
         )
 
     async def _last(
@@ -1417,7 +1608,7 @@ class Governed(Examination):
         version of its files. When that cannot be done the last version
         stays, and the record says the better one was not restored."""
         best = last
-        if last.result.state in UNDECIDED:
+        if not examiner.judged(last.result):
             # Not judged: nothing says it is worse than an earlier version.
             return last
         for candidate in self.examined:
@@ -1533,7 +1724,12 @@ class Governed(Examination):
         return text
 
     async def _reply(
-        self, final: Examined, draft: str, stopped_words: str, seconds: float
+        self,
+        final: Examined,
+        draft: str,
+        stopped_words: str,
+        seconds: float,
+        received: bool = True,
     ) -> str | None:
         """The reply to the person, written from the evidence by the turn's
         own model; the exam's checks about the reply are its requirements,
@@ -1548,6 +1744,7 @@ class Governed(Examination):
         content: dict[str, Any] = {
             "person_messages": examiner.person_messages(self.messages),
             "delivered_files": names,
+            "the_person_receives": "files" if received else "nothing usable",
             "examination": {
                 "state": result.state,
                 "checks": examiner.evidence(result),
@@ -1639,6 +1836,7 @@ class Governed(Examination):
             "mode": "govern",
             "state": closing.state if closing is not None else "not_proven",
             "decides": bool(closing is not None and closing.decides),
+            "reported": closing.reported if closing is not None else "own",
             "examinations": len(self.examined),
             "repairs": self.repairs,
             "restored": len(self.restored),
@@ -1706,14 +1904,32 @@ class Governed(Examination):
             # Every message of the person in this work, failed turns included.
             "person_messages": examiner.person_messages(self.messages),
             "stop_reason": self.stop_reason,
+            "conversation": self.conversation,
             "decides": bool(self.closing is not None and self.closing.decides),
+            # What the person was told, beside the examiner's own state.
+            "reported": self.closing.reported if self.closing is not None else "own",
             "examinations": len(self.examined),
             "repairs": self.repairs,
+            "repair_stop": self.repair_stop,
+            "checks_sent_back": dict(self.sent),
             "restored": list(self.restored),
             "not_restored": list(self.not_restored),
             "answer_verdicts": [asdict(verdict) for verdict in self.answer_verdicts],
             "answer_rewritten": self.answer_rewritten,
         }
+        if (
+            not files
+            and result.reason in (examiner.STANDING_RESULT, "nothing_delivered")
+            and (self.previous or {}).get("verdicts")
+        ):
+            # No file came in this turn: the judgement an earlier turn left,
+            # with its exam, stays the state of the work for the next turn
+            # (what was proven of the files that exist is not forgotten
+            # because a later turn delivered nothing). The exam and the
+            # verdicts of this turn are kept beside it.
+            body["turn_exam"], body["turn_verdicts"] = body["exam"], body["verdicts"]
+            body["exam"] = (self.previous or {}).get("exam")
+            body["verdicts"] = (self.previous or {}).get("verdicts")
         return result, body
 
     async def settle(
@@ -1767,8 +1983,11 @@ class Governed(Examination):
                 terminal=terminal,
                 privacy=self.level,
                 decides=body["decides"],
+                reported=body["reported"],
                 examinations=len(self.examined),
                 repairs=self.repairs,
+                repair_stop=self.repair_stop,
+                checks_sent_back=sum(self.sent.values()),
                 restored=len(self.restored),
                 not_restored=len(self.not_restored),
                 stop_reason=self.stop_reason,

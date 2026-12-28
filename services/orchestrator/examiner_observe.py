@@ -603,7 +603,13 @@ async def _one(
             text, cut = await asyncio.to_thread(plain_text, file.name, file.content)
     except Exception as error:  # noqa: BLE001 - a file nobody can read is a fact
         missing.codes.append(f"read:{type(error).__name__}")
-        text, cut = f"UNREADABLE {file.name}: {type(error).__name__}", False
+        return FileObservation(
+            file.name,
+            kind,
+            f"UNREADABLE {file.name}: {type(error).__name__}",
+            file.after_message,
+            unreadable=True,
+        )
     if len(text) > FILE:
         text, cut = text[:FILE] + "\n... (rest of this file not shown)", True
     return FileObservation(file.name, kind, text, file.after_message, cut)
