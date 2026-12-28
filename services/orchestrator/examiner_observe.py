@@ -1,0 +1,663 @@
+"""The observation: what code sees in every delivered file, with no judgement.
+
+The examiner's judge reads this text before anything else (examiner.py), so
+it must be faithful and complete within stated bounds, and say what it left
+out or could not do:
+
+- a workbook: sheet order and names, every non-empty cell with its formula
+  and the result an office engine recomputes for it (Instruments.recalculate:
+  the Work container's engine, code_worker.recalculate), and the result stored
+  in the file when it differs;
+- a deck: each slide as it is (title, texts by level, tables, notes, pictures
+  and charts counted). The slides are read one by one from the file: the
+  read-back used for revisions (packages/doc_render/readback.py) joins a
+  slide that continues the previous one, which a count of slides must not;
+- a document: its paragraphs with their styles and its tables in reading
+  order, and the number of pages when rendered (Instruments.pages:
+  deliverable_render.render_pages);
+- a PDF: its pages and their text;
+- a web page: what it shows when opened in a browser without network, its
+  fields, what it stores, its errors (Instruments.app: app_render.use);
+- an image: format, size, ratio (image_deliverables.inspect) and main colours;
+- a text or source file: its beginning; a code tree: the run of its tests
+  (Instruments.tests);
+- anything else: its size.
+
+Bounds: CELLS non-empty cells per sheet, TEXT characters of running text per
+file, FILE characters per file, TOTAL characters in all, FILES files; the
+text says each time something was cut. An instrument that fails or exceeds
+the time given is named in the text and in Observation.could_not_run.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Iterator, Sequence
+import io
+import json
+import math
+from pathlib import PurePosixPath
+import time
+from typing import Any, cast
+
+from services.orchestrator.examiner import (
+    Delivered,
+    FileObservation,
+    Instruments,
+    Observation,
+    cause_of,
+)
+
+CELLS = 320
+SCAN_CELLS = 400_000
+TEXT = 9000
+SOURCE = 5000
+TABLE_ROWS = 25
+PAGE_TEXT = 2500
+FILE = 60_000
+TOTAL = 120_000
+FILES = 40
+TEST_OUTPUT = 1800
+STEP_TEXT = 600
+STATE_ITEMS = 400
+STORED_TOLERANCE = 0.005
+COLOURS = 6
+
+KINDS = {
+    ".xlsx": "workbook",
+    ".xlsm": "workbook",
+    ".pptx": "presentation",
+    ".docx": "document",
+    ".pdf": "pdf",
+    ".html": "web_page",
+    ".htm": "web_page",
+    ".png": "image",
+    ".jpg": "image",
+    ".jpeg": "image",
+    ".webp": "image",
+    ".gif": "image",
+}
+
+
+def kind_of(name: str) -> str:
+    """What a delivered file is, by its suffix ("file" when not described)."""
+    return KINDS.get(PurePosixPath(name).suffix.lower(), "file")
+
+
+def format_of(name: str) -> str:
+    return PurePosixPath(name).suffix.lower() or "none"
+
+
+class _Missing:
+    """What could not be done while observing, shared by the files."""
+
+    def __init__(self, deadline: float) -> None:
+        self.deadline = deadline
+        self.codes: list[str] = []
+
+    def left(self) -> float:
+        return self.deadline - time.monotonic()
+
+    def note(self, what: str, error: BaseException) -> str:
+        cause = cause_of(error)
+        self.codes.append(f"{what}:{cause}")
+        return cause
+
+
+# ---- workbook ------------------------------------------------------------------
+
+
+def _formula(value: Any) -> str | None:
+    text = getattr(value, "text", None)  # an array formula
+    if isinstance(text, str):
+        return text if text.startswith("=") else "=" + text
+    if isinstance(value, str) and value.startswith("="):
+        return value
+    return None
+
+
+def _same(stored: Any, computed: Any) -> bool:
+    if stored == computed:
+        return True
+    numbers = (int, float)
+    return (
+        isinstance(stored, numbers)
+        and isinstance(computed, numbers)
+        and not isinstance(stored, bool)
+        and not isinstance(computed, bool)
+        and math.isclose(stored, computed, rel_tol=1e-9, abs_tol=STORED_TOLERANCE)
+    )
+
+
+def has_formulas(content: bytes) -> bool:
+    import openpyxl
+
+    book = openpyxl.load_workbook(io.BytesIO(content))
+    scanned = 0
+    for sheet in book.worksheets:
+        for row in sheet.iter_rows():
+            for cell in row:
+                scanned += 1
+                if scanned > SCAN_CELLS:
+                    return True
+                if _formula(cell.value) is not None:
+                    return True
+    return False
+
+
+def workbook_text(
+    name: str, content: bytes, computed: bytes | None, note: str
+) -> tuple[str, bool]:
+    """Every non-empty cell of every sheet; a formula with the result the
+    engine computed (computed: the recalculated workbook, None when it could
+    not be made) and the stored one when it differs."""
+    import openpyxl
+
+    formulas = openpyxl.load_workbook(io.BytesIO(content))
+    stored = openpyxl.load_workbook(io.BytesIO(content), data_only=True)
+    engine = (
+        openpyxl.load_workbook(io.BytesIO(computed), data_only=True)
+        if computed is not None
+        else None
+    )
+    cut = False
+    lines = [
+        f"WORKBOOK {name}: {len(formulas.sheetnames)} sheet(s), in order: "
+        f"{formulas.sheetnames}; {note}"
+    ]
+    for sheet in formulas.worksheets:
+        lines.append(
+            f"--- sheet {sheet.title!r}: {sheet.max_row} rows x "
+            f"{sheet.max_column} columns"
+        )
+        kept = stored[sheet.title]
+        recomputed = (
+            engine[sheet.title]
+            if engine is not None and sheet.title in engine.sheetnames
+            else None
+        )
+        shown = 0
+        for row in sheet.iter_rows():
+            for cell in row:
+                if cell.value is None:
+                    continue
+                shown += 1
+                if shown > CELLS:
+                    continue
+                formula = _formula(cell.value)
+                if formula is None:
+                    lines.append(f"{cell.coordinate}: {cell.value!r}")
+                    continue
+                in_file = kept[cell.coordinate].value
+                if recomputed is None:
+                    lines.append(
+                        f"{cell.coordinate}: {formula}   => {in_file!r} "
+                        "(result stored in the file, not recomputed)"
+                    )
+                    continue
+                value = recomputed[cell.coordinate].value
+                extra = (
+                    ""
+                    if _same(in_file, value)
+                    else f"   [stored result in the file: {in_file!r}]"
+                )
+                lines.append(f"{cell.coordinate}: {formula}   => {value!r}{extra}")
+        if shown > CELLS:
+            cut = True
+            lines.append(f"... {shown - CELLS} more non-empty cells not shown")
+    return "\n".join(lines), cut
+
+
+async def _workbook(
+    file: Delivered, instruments: Instruments, missing: _Missing
+) -> tuple[str, bool]:
+    computed: bytes | None = None
+    if not await asyncio.to_thread(has_formulas, file.content):
+        note = "it holds no formula"
+    else:
+        try:
+            seconds = missing.left()
+            if seconds <= 1:
+                raise TimeoutError
+            async with asyncio.timeout(seconds):
+                computed = await instruments.recalculate(
+                    file.name, file.content, seconds
+                )
+            note = (
+                "formula results below are recomputed by an office engine "
+                "from the typed cells"
+            )
+        except Exception as error:  # noqa: BLE001 - said in the observation
+            cause = missing.note("recalculate", error)
+            note = f"recompute unavailable ({cause}); stored results shown"
+    return await asyncio.to_thread(
+        workbook_text, file.name, file.content, computed, note
+    )
+
+
+def describe_what_if(name: str, outcome: dict[str, Any]) -> str:
+    """A what-if's result as text (code_worker.use_spreadsheet's result)."""
+
+    def shown(value: Any) -> str:
+        return json.dumps(value, ensure_ascii=False, default=str)
+
+    lines = [
+        f"WHAT-IF on a copy of {name} (the delivered file is unchanged), "
+        "recalculated by an office engine"
+    ]
+    for edit in outcome.get("edits") or []:
+        lines.append(
+            f"set {edit.get('cell')}: {shown(edit.get('before'))} -> "
+            f"{shown(edit.get('after'))}"
+        )
+    if "changed" in outcome:
+        changed = outcome.get("changed") or []
+        total = outcome.get("changed_count", len(changed))
+        lines.append(
+            f"formula results that changed: {total}; that did not change: "
+            f"{outcome.get('unchanged_count', 0)}"
+        )
+        for item in changed:
+            lines.append(
+                f"   {item.get('cell')}: {shown(item.get('before'))} -> "
+                f"{shown(item.get('after'))}"
+            )
+        if isinstance(total, int) and total > len(changed):
+            lines.append(f"   ... {total - len(changed)} more not shown")
+    read = outcome.get("read") or {}
+    before = outcome.get("read_before") or {}
+    if read:
+        lines.append("cells read" + (" (after the change)" if before else "") + ":")
+        for cell, value in read.items():
+            earlier = f"   (before: {shown(before[cell])})" if cell in before else ""
+            lines.append(f"   {cell} = {shown(value)}{earlier}")
+        if outcome.get("read_truncated"):
+            lines.append("   ... more cells not shown")
+    errors = outcome.get("formula_errors") or []
+    if errors:
+        lines.append(
+            "formula errors: "
+            + ", ".join(f"{e.get('cell')} = {e.get('value')}" for e in errors[:40])
+        )
+    return "\n".join(lines)
+
+
+# ---- presentation, document, PDF -----------------------------------------------
+
+
+def _shapes(container: Any) -> Iterator[Any]:
+    """The shapes of a slide, those inside groups included."""
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    for shape in container:
+        if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+            yield from _shapes(shape.shapes)
+        else:
+            yield shape
+
+
+def presentation_text(name: str, content: bytes) -> tuple[str, bool]:
+    from pptx import Presentation
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    deck = Presentation(io.BytesIO(content))
+    lines = [f"PRESENTATION {name}: {len(deck.slides)} slide(s)"]
+    size = 0
+    cut = False
+    for index, slide in enumerate(deck.slides, 1):
+        heading = slide.shapes.title
+        title = (
+            heading.text_frame.text.strip()
+            if heading is not None and heading.has_text_frame
+            else None
+        )
+        shapes = list(_shapes(slide.shapes))
+        pictures = sum(1 for s in shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE)
+        charts = sum(1 for s in shapes if getattr(s, "has_chart", False))
+        lines.append(
+            f"--- slide {index}: title {title!r}; {pictures} picture(s)"
+            + (f"; {charts} chart(s)" if charts else "")
+            + ("; hidden" if slide._element.get("show") == "0" else "")
+        )
+        if cut:
+            continue
+        for shape in shapes:
+            own_title = heading is not None and shape.shape_id == heading.shape_id
+            if shape.has_text_frame and not own_title:
+                for paragraph in shape.text_frame.paragraphs:
+                    text = "".join(run.text for run in paragraph.runs).strip()
+                    if text:
+                        size += len(text)
+                        lines.append(f"   {'  ' * paragraph.level}- {text}")
+            if getattr(shape, "has_table", False):
+                for row in shape.table.rows:
+                    text = " | ".join(cell.text.strip() for cell in row.cells)
+                    size += len(text)
+                    lines.append("   | " + text)
+        if slide.has_notes_slide:
+            frame = slide.notes_slide.notes_text_frame
+            notes = frame.text.strip() if frame is not None else ""
+            if notes:
+                lines.append(f"   notes: {notes[:300]}")
+        if size > TEXT * 2:
+            cut = True
+            lines.append("... (the text of the following slides is not shown)")
+    return "\n".join(lines), cut
+
+
+def document_text(name: str, content: bytes, pages: str) -> tuple[str, bool]:
+    from docx import Document
+    from docx.table import Table
+
+    document = Document(io.BytesIO(content))
+    lines = [
+        f"DOCUMENT {name}: {pages}; {len(document.tables)} table(s); "
+        f"{len(document.inline_shapes)} inline picture(s)"
+    ]
+    shown = 0
+    tables = 0
+    cut = False
+    for block in document.iter_inner_content():
+        if isinstance(block, Table):
+            tables += 1
+            lines.append(f"--- table {tables}")
+            for row in block.rows[:TABLE_ROWS]:
+                lines.append("   | " + " | ".join(c.text.strip() for c in row.cells))
+            if len(block.rows) > TABLE_ROWS:
+                cut = True
+                lines.append(f"   ... {len(block.rows) - TABLE_ROWS} more rows")
+            continue
+        text = block.text.strip()
+        if not text:
+            continue
+        shown += len(text)
+        if shown > TEXT:
+            cut = True
+            lines.append("... (rest of the text not shown)")
+            break
+        style = block.style.name if block.style is not None else ""
+        lines.append(f"[{style}] {text}")
+    return "\n".join(lines), cut
+
+
+async def _document(
+    file: Delivered, instruments: Instruments, missing: _Missing
+) -> tuple[str, bool]:
+    try:
+        seconds = missing.left()
+        if seconds <= 1:
+            raise TimeoutError
+        async with asyncio.timeout(seconds):
+            laid_out = await instruments.pages(file.name, file.content, seconds)
+        pages = f"{laid_out.total} page(s) when rendered"
+    except Exception as error:  # noqa: BLE001 - said in the observation
+        pages = f"page count not available ({missing.note('pages', error)})"
+    return await asyncio.to_thread(document_text, file.name, file.content, pages)
+
+
+def pdf_text(name: str, content: bytes) -> tuple[str, bool]:
+    from pypdf import PdfReader
+
+    reader = PdfReader(io.BytesIO(content))
+    lines = [f"PDF {name}: {len(reader.pages)} page(s)"]
+    shown = 0
+    cut = False
+    for number, page in enumerate(reader.pages, 1):
+        try:
+            text = " ".join((page.extract_text() or "").split())
+        except Exception:  # noqa: BLE001 - a page without readable text
+            text = ""
+        shown += len(text[:PAGE_TEXT])
+        if shown > TEXT:
+            cut = True
+            lines.append("... (the text of the following pages is not shown)")
+            break
+        lines.append(
+            f"--- page {number}: {text[:PAGE_TEXT]}"
+            + (" ... (page text cut)" if len(text) > PAGE_TEXT else "")
+        )
+    return "\n".join(lines), cut
+
+
+# ---- web page ------------------------------------------------------------------
+
+
+def _state_lines(state: Any, indent: str, text_limit: int) -> list[str]:
+    if not isinstance(state, dict):
+        return []
+    if state.get("error"):
+        return [f"{indent}state unreadable: {str(state['error'])[:160]}"]
+    lines = []
+    text = str(state.get("text") or "")
+    lines.append(
+        f"{indent}visible text: {text[:text_limit]}"
+        + (" ... (cut)" if len(text) > text_limit else "")
+    )
+    fields = state.get("fields") or []
+    if fields:
+        listed = "; ".join(
+            f"{field.get('name')} = {json.dumps(field.get('value'), ensure_ascii=False)}"
+            for field in fields
+            if isinstance(field, dict)
+        )
+        lines.append(f"{indent}fields ({len(fields)}): {listed[: STATE_ITEMS * 2]}")
+    storage = state.get("storage")
+    if isinstance(storage, dict) and any(storage.values()):
+        lines.append(
+            f"{indent}stored data: "
+            + json.dumps(storage, ensure_ascii=False)[: STATE_ITEMS * 2]
+        )
+    return lines
+
+
+def describe_app(
+    name: str,
+    outcome: dict[str, Any],
+    opened_only: bool = False,
+    asked: Sequence[dict[str, Any]] = (),
+) -> str:
+    """What a web page showed in the browser (app_render.use's result): after
+    it opened, then after each step (asked: the steps as they were asked,
+    for the value each one set)."""
+    steps = [step for step in outcome.get("steps") or [] if isinstance(step, dict)]
+    first = steps[0] if steps else {}
+    state = first.get("state") if isinstance(first.get("state"), dict) else {}
+    title = state.get("title") if isinstance(state, dict) else ""
+    lines = [
+        (f"BROWSER OBSERVATION of {name}" if opened_only else f"APP {name}")
+        + f": opened without network, title {title!r}"
+        + ("" if outcome.get("loaded", True) else "; THE PAGE DID NOT LOAD")
+    ]
+    lines.extend(_state_lines(state, "   ", PAGE_TEXT if opened_only else STEP_TEXT))
+    previous = state
+    for position, step in enumerate(steps[1:]):
+        described = str(step.get("action"))
+        if step.get("target"):
+            described += f" {step['target']!r}"
+        value = asked[position].get("value") if position < len(asked) else None
+        if value is not None:
+            described += f" = {json.dumps(value, ensure_ascii=False)}"
+        result = (
+            "ok" + (f" (found by {step['found_by']})" if step.get("found_by") else "")
+            if step.get("ok")
+            else "NOT DONE: " + str(step.get("error") or "failed")[:200]
+        )
+        lines.append(f"step {step.get('step')}: {described}: {result}")
+        now = step.get("state")
+        if now == previous:
+            lines.append("   nothing changed on the page or in its stored data")
+        else:
+            lines.extend(_state_lines(now, "   ", STEP_TEXT))
+        if step.get("page_errors"):
+            lines.append(f"   page errors: {step['page_errors']}"[:STATE_ITEMS])
+        previous = now
+    errors = [str(e.get("message"))[:160] for e in outcome.get("page_errors") or []]
+    lines.append(
+        f"page errors: {errors[:5]}; blocked requests: "
+        f"{(outcome.get('blocked_requests') or [])[:5]}; dialogs: "
+        f"{[d.get('message') for d in outcome.get('dialogs') or []][:5]}"
+    )
+    return "\n".join(lines)
+
+
+async def _web_page(
+    file: Delivered, instruments: Instruments, missing: _Missing
+) -> tuple[str, bool]:
+    head = f"WEB PAGE {file.name}: {len(file.content)} bytes"
+    try:
+        seconds = missing.left()
+        if seconds <= 1:
+            raise TimeoutError
+        async with asyncio.timeout(seconds):
+            outcome = await instruments.app(file.name, file.content, [], seconds)
+    except Exception as error:  # noqa: BLE001 - said in the observation
+        cause = missing.note("app", error)
+        return f"{head}; it could not be opened in a browser here ({cause})", False
+    if outcome.get("error"):
+        cause = str(outcome["error"])[:60]
+        missing.codes.append(
+            "app:" + ("unavailable" if outcome.get("unavailable") else "error")
+        )
+        return f"{head}; it could not be opened in a browser here ({cause})", False
+    return head + "\n" + describe_app(file.name, outcome, opened_only=True), False
+
+
+# ---- image, text ---------------------------------------------------------------
+
+
+def image_text(name: str, content: bytes) -> tuple[str, bool]:
+    from PIL import Image
+
+    from services.orchestrator import image_deliverables
+
+    suffix = PurePosixPath(name).suffix.lower()
+    try:
+        facts = image_deliverables.inspect(content, suffix, name)
+    except image_deliverables.ImageError as error:
+        return f"IMAGE {name}: {error}", False
+    measured = facts.measured()
+    with Image.open(io.BytesIO(content)) as picture:
+        # Sampled, never blended: every colour listed is one the image holds.
+        small = (
+            picture.convert("RGB")
+            .resize((64, 64), Image.Resampling.NEAREST)
+            .quantize(COLOURS)
+            .convert("RGB")
+        )
+    counted = cast(
+        "list[tuple[int, tuple[int, int, int]]]", small.getcolors(64 * 64) or []
+    )
+    colours = sorted(counted, reverse=True)
+    palette = ", ".join(
+        f"#{red:02x}{green:02x}{blue:02x} {100 * count // 4096}%"
+        for count, (red, green, blue) in colours
+    )
+    return (
+        f"IMAGE {name}: {facts.format}, {facts.width} x {facts.height} pixels "
+        f"(width:height {facts.width / facts.height:.3f}, about "
+        f"{measured['aspect_ratio']}; {measured['orientation']})"
+        + (f"; {facts.frames} frames" if facts.frames > 1 else "")
+        + ("; one single colour over the whole image" if facts.flat else "")
+        + f"; main colours: {palette}. Use a look to see its content."
+    ), False
+
+
+def plain_text(name: str, content: bytes) -> tuple[str, bool]:
+    try:
+        body = content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        body = ""
+    if not body or "\x00" in body:
+        return f"FILE {name}: {len(content)} bytes (format not described)", False
+    cut = len(body) > SOURCE
+    return (
+        f"TEXT FILE {name}: {len(body)} characters, {body.count(chr(10)) + 1} lines\n"
+        + body[:SOURCE]
+        + ("\n... (truncated)" if cut else "")
+    ), cut
+
+
+# ---- the whole delivery --------------------------------------------------------
+
+
+async def _one(
+    file: Delivered, instruments: Instruments, missing: _Missing
+) -> FileObservation:
+    kind = kind_of(file.name)
+    try:
+        if kind == "workbook":
+            text, cut = await _workbook(file, instruments, missing)
+        elif kind == "presentation":
+            text, cut = await asyncio.to_thread(
+                presentation_text, file.name, file.content
+            )
+        elif kind == "document":
+            text, cut = await _document(file, instruments, missing)
+        elif kind == "pdf":
+            text, cut = await asyncio.to_thread(pdf_text, file.name, file.content)
+        elif kind == "web_page":
+            text, cut = await _web_page(file, instruments, missing)
+        elif kind == "image":
+            text, cut = await asyncio.to_thread(image_text, file.name, file.content)
+        else:
+            text, cut = await asyncio.to_thread(plain_text, file.name, file.content)
+    except Exception as error:  # noqa: BLE001 - a file nobody can read is a fact
+        missing.codes.append(f"read:{type(error).__name__}")
+        text, cut = f"UNREADABLE {file.name}: {type(error).__name__}", False
+    if len(text) > FILE:
+        text, cut = text[:FILE] + "\n... (rest of this file not shown)", True
+    return FileObservation(file.name, kind, text, file.after_message, cut)
+
+
+async def observe(
+    files: Sequence[Delivered], instruments: Instruments, seconds: float
+) -> Observation:
+    """Describe every delivered file within the time given. Never raises:
+    what could not be done is said in the text and listed in could_not_run."""
+    started = time.monotonic()
+    missing = _Missing(started + max(0.0, seconds))
+    ordered = sorted(files, key=lambda file: file.name)
+    described = await asyncio.gather(
+        *(_one(file, instruments, missing) for file in ordered[:FILES])
+    )
+    observation = Observation(
+        files=list(described), names=[file.name for file in ordered]
+    )
+    if len(ordered) > FILES:
+        observation.cut = True
+        observation.files.append(
+            FileObservation(
+                f"({len(ordered) - FILES} more)",
+                "file",
+                f"... {len(ordered) - FILES} more file(s) are delivered and not "
+                "described here (see the list above)",
+            )
+        )
+    try:
+        left = missing.left()
+        run = None
+        if left > 1:
+            async with asyncio.timeout(left):
+                run = await instruments.tests([file.name for file in ordered], left)
+        if run is not None:
+            observation.tests = (
+                f"TESTS run with `{run.command}` (exit {run.exit_code})"
+                + (f"; {run.note}" if run.note else "")
+                + ":\n"
+                + run.output[-TEST_OUTPUT:]
+            )
+    except Exception as error:  # noqa: BLE001 - said in the observation
+        observation.tests = (
+            f"TESTS: could not be run here ({missing.note('tests', error)})"
+        )
+    size = 0
+    for item in observation.files:
+        room = TOTAL - size
+        if len(item.text) > room:
+            item.text = item.text[: max(0, room)] + "\n... (observation cut here)"
+            item.cut = True
+        size += len(item.text)
+    observation.cut = observation.cut or any(item.cut for item in observation.files)
+    observation.could_not_run = list(missing.codes)
+    observation.seconds = time.monotonic() - started
+    return observation

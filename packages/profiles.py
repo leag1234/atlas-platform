@@ -302,6 +302,8 @@ PICTURE_ROLES = (
     "source_faithfulness",
     "source_faithfulness_screen",
     "source_faithfulness_rewrite",
+    "examiner",
+    "examiner_second",
 )
 
 

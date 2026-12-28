@@ -1,0 +1,982 @@
+"""The examiner: a result is presumed not done until proven (examiner.py)."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+import io
+import json
+import os
+import tempfile
+import unittest
+from collections.abc import Sequence
+from typing import Any
+from unittest.mock import patch
+
+from packages import privacy
+from services.orchestrator import examiner, examiner_observe, examiner_store
+from services.orchestrator import examiner_turn
+from services.orchestrator.examiner import (
+    Check,
+    Delivered,
+    Exam,
+    Observation,
+    Pages,
+    Reply,
+    Result,
+    Role,
+    TestRun,
+    Unavailable,
+    Usage,
+    Verdict,
+)
+
+
+class FakeModel:
+    """Answers each role from its own queue: a dict is sent as JSON, a text
+    as it is, an exception is raised."""
+
+    def __init__(self, **replies: list[Any]) -> None:
+        self.replies = {role: list(items) for role, items in replies.items()}
+        self.seen: list[tuple[str, list[dict[str, Any]]]] = []
+
+    async def complete(
+        self,
+        role: Role,
+        messages: list[dict[str, Any]],
+        *,
+        max_tokens: int,
+        seconds: float,
+    ) -> Reply:
+        self.seen.append((role, messages))
+        queue = self.replies.get(role) or []
+        if not queue:
+            raise AssertionError(f"unexpected {role} call")
+        item = queue.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        text = item if isinstance(item, str) else json.dumps(item)
+        return Reply(text, Decimal("0.002"))
+
+    def roles(self) -> list[str]:
+        return [role for role, _ in self.seen]
+
+
+class FakeInstruments:
+    """Instruments of a test: each answers what the test gave it, or is
+    unavailable."""
+
+    def __init__(
+        self,
+        computed: dict[tuple[str, str], Any] | None = None,
+        pages: Pages | None = None,
+        what_if: dict[str, Any] | None = None,
+        app: dict[str, Any] | None = None,
+        tests: TestRun | None = None,
+    ) -> None:
+        self.computed = computed
+        self.laid_out = pages
+        self.what_if_result = what_if
+        self.app_result = app
+        self.test_run = tests
+        self.used: list[tuple[str, Any]] = []
+
+    async def recalculate(self, name: str, content: bytes, seconds: float) -> bytes:
+        import openpyxl
+
+        self.used.append(("recalculate", name))
+        if self.computed is None:
+            raise Unavailable("office_engine_unavailable")
+        book = openpyxl.load_workbook(io.BytesIO(content))
+        for (sheet, cell), value in self.computed.items():
+            book[sheet][cell] = value
+        output = io.BytesIO()
+        book.save(output)
+        return output.getvalue()
+
+    async def what_if(
+        self,
+        name: str,
+        content: bytes,
+        edits: list[dict[str, Any]],
+        read: list[str],
+        seconds: float,
+    ) -> dict[str, Any]:
+        self.used.append(("what_if", (name, edits, read)))
+        if self.what_if_result is None:
+            raise Unavailable("no_workspace")
+        return self.what_if_result
+
+    async def pages(self, name: str, content: bytes, seconds: float) -> Pages:
+        self.used.append(("pages", name))
+        if self.laid_out is None:
+            raise Unavailable("render_unavailable")
+        return self.laid_out
+
+    async def app(
+        self, name: str, content: bytes, steps: list[dict[str, Any]], seconds: float
+    ) -> dict[str, Any]:
+        self.used.append(("app", (name, steps)))
+        if self.app_result is None:
+            raise Unavailable("app_runtime_unavailable")
+        return self.app_result
+
+    async def tests(self, names: Sequence[str], seconds: float) -> TestRun | None:
+        return self.test_run
+
+
+def dues_workbook() -> bytes:
+    """An invented club ledger: two typed fees and their sum, saved by a
+    script (so the formula holds no stored result)."""
+    import openpyxl
+
+    book = openpyxl.Workbook()
+    sheet = book.worksheets[0]
+    sheet.title = "Dues"
+    for row in (("Member", "Fee"), ("Okonkwo", 40), ("Varga", 55)):
+        sheet.append(row)
+    sheet["A4"], sheet["B4"] = "Total", "=SUM(B2:B3)"
+    book.create_sheet("Notes")["A1"] = "Fees are yearly"
+    output = io.BytesIO()
+    book.save(output)
+    return output.getvalue()
+
+
+def harvest_deck() -> bytes:
+    from pptx import Presentation
+
+    deck = Presentation()
+    for title, body in (
+        ("Orchard harvest plan", "Three weeks, two crews"),
+        ("Week one", "Early pears on the north rows"),
+    ):
+        slide = deck.slides.add_slide(deck.slide_layouts[1])
+        slide.shapes.title.text = title
+        slide.placeholders[1].text = body
+    output = io.BytesIO()
+    deck.save(output)
+    return output.getvalue()
+
+
+def lease_document() -> bytes:
+    from docx import Document
+
+    document = Document()
+    document.add_heading("Boathouse lease", level=1)
+    document.add_paragraph("The rowing club rents the east shed for two seasons.")
+    table = document.add_table(rows=2, cols=2)
+    table.cell(0, 0).text, table.cell(0, 1).text = "Season", "Rent"
+    table.cell(1, 0).text, table.cell(1, 1).text = "Spring", "310"
+    output = io.BytesIO()
+    document.save(output)
+    return output.getvalue()
+
+
+def flag_image() -> bytes:
+    from PIL import Image
+
+    picture = Image.new("RGB", (300, 200), (200, 30, 30))
+    picture.paste((20, 60, 180), (0, 0, 300, 50))
+    output = io.BytesIO()
+    picture.save(output, "PNG")
+    return output.getvalue()
+
+
+# The profiles served on a plain instance: the public ones, on their own models.
+SERVED = {
+    "ATLAS_HIDDEN_PROFILES": "",
+    "ATLAS_PROVIDER": "",
+    "ATLAS_EXAMINER_PROFILE": "",
+    "ATLAS_EXAMINER_SECOND_PROFILE": "",
+}
+
+EXAM = Exam(
+    [
+        Check("C1", "The total of the fees is 95", "computed", "file", "40 + 55", True),
+        Check("C2", "Each member has a fee", "presence", "file", "", False),
+    ]
+)
+MESSAGES = ["A ledger of the rowing club's dues: Okonkwo 40, Varga 55, with a total"]
+
+
+def verdicts(**statuses: str) -> dict[str, Any]:
+    return {
+        "verdicts": [
+            {"id": name, "status": status, "evidence": f"read for {name}"}
+            for name, status in statuses.items()
+        ],
+        "summary": "read",
+    }
+
+
+class OverallTests(unittest.TestCase):
+    def state(self, **statuses: str) -> str:
+        return examiner.overall(
+            EXAM,
+            [Verdict(name, status) for name, status in statuses.items()],  # type: ignore[arg-type]
+        )
+
+    def test_a_critical_failure_fails_the_result(self) -> None:
+        self.assertEqual(self.state(C1="failed", C2="proven"), "failed")
+
+    def test_a_secondary_failure_or_an_unproven_critical_check_is_partial(self) -> None:
+        self.assertEqual(self.state(C1="proven", C2="failed"), "partial")
+        self.assertEqual(self.state(C1="not_proven", C2="proven"), "partial")
+
+    def test_proven_needs_every_critical_check_proven_and_no_failure(self) -> None:
+        self.assertEqual(self.state(C1="proven", C2="proven"), "proven")
+        self.assertEqual(self.state(C1="proven", C2="not_proven"), "proven")
+
+    def test_nothing_established_is_never_proven(self) -> None:
+        self.assertEqual(self.state(C1="not_proven", C2="not_proven"), "not_proven")
+        self.assertEqual(examiner.overall(EXAM, []), "not_proven")
+        self.assertEqual(examiner.overall(None, []), "not_proven")
+
+
+class ExamTests(unittest.IsolatedAsyncioTestCase):
+    async def test_the_audit_drops_a_requirement_the_person_did_not_state(self) -> None:
+        draft = {
+            "checks": [
+                {"id": "C1", "statement": "The total is 95", "critical": True},
+                {"id": "C2", "statement": "The sheet can be sorted by fee"},
+                {"id": "C3", "statement": "The reply names the file", "on": "answer"},
+            ]
+        }
+        audited = {"checks": [draft["checks"][0], draft["checks"][2]]}
+        model = FakeModel(exam=[draft], audit=[audited])
+        usage = Usage()
+        exam = await examiner.write_exam(MESSAGES, model, usage)
+        assert exam is not None
+        self.assertTrue(exam.audited)
+        self.assertEqual([check.id for check in exam.draft], ["C1", "C2", "C3"])
+        self.assertEqual([check.id for check in exam.checks], ["C1", "C3"])
+        self.assertEqual([check.id for check in exam.file_checks()], ["C1"])
+        self.assertEqual(model.roles(), ["exam", "audit"])
+        # The exam is written from the person's words alone.
+        self.assertIn(MESSAGES[0], model.seen[0][1][1]["content"])
+        self.assertEqual((usage.calls, usage.failed), (2, []))
+        self.assertEqual(usage.cost_eur, Decimal("0.004"))
+
+    async def test_a_failed_audit_leaves_the_draft_and_is_recorded(self) -> None:
+        draft = {"checks": [{"id": "C1", "statement": "The total is 95"}]}
+        model = FakeModel(exam=[draft], audit=[TimeoutError()])
+        usage = Usage()
+        exam = await examiner.write_exam(MESSAGES, model, usage)
+        assert exam is not None
+        self.assertFalse(exam.audited)
+        self.assertEqual([check.id for check in exam.checks], ["C1"])
+        self.assertEqual(
+            [(failed.call, failed.cause) for failed in usage.failed],
+            [("audit", "timeout")],
+        )
+
+    async def test_an_exam_that_cannot_be_written_is_no_exam(self) -> None:
+        usage = Usage()
+        model = FakeModel(exam=[RuntimeError("the provider said something")])
+        self.assertIsNone(await examiner.write_exam(MESSAGES, model, usage))
+        self.assertEqual(usage.failed[0].cause, "RuntimeError")
+
+
+class JudgementTests(unittest.IsolatedAsyncioTestCase):
+    def files(self) -> list[Delivered]:
+        return [Delivered("dues.xlsx", dues_workbook(), 1)]
+
+    async def examine(
+        self, model: FakeModel, instruments: FakeInstruments | None = None
+    ) -> Result:
+        return await examiner.examine(
+            MESSAGES,
+            self.files(),
+            model,
+            instruments or FakeInstruments(computed={("Dues", "B4"): 95}),
+            exam=EXAM,
+        )
+
+    async def test_checks_shown_by_the_observation_are_proven(self) -> None:
+        model = FakeModel(judge=[verdicts(C1="proven", C2="proven")])
+        result = await self.examine(model)
+        self.assertEqual(result.state, "proven")
+        self.assertEqual(model.roles(), ["judge"])
+        # The judge read the observation of the file, not the file's name alone.
+        self.assertIn("B4: =SUM(B2:B3)   => 95", model.seen[0][1][1]["content"])
+        self.assertEqual(examiner.counts(result)["proven"], 2)
+
+    async def test_a_failed_judge_call_proves_nothing(self) -> None:
+        model = FakeModel(judge=[TimeoutError()])
+        result = await self.examine(model)
+        self.assertEqual(
+            [verdict.status for verdict in result.verdicts],
+            ["not_proven", "not_proven"],
+        )
+        self.assertEqual(result.state, "not_proven")
+        self.assertIn("timeout", result.verdicts[0].evidence)
+        numbers = examiner.counts(result)
+        self.assertEqual(numbers["failed_call_causes"], ["judge:timeout"])
+        self.assertEqual((numbers["proven"], numbers["failed_calls"]), (0, 1))
+
+    async def test_a_check_without_a_verdict_is_not_proven(self) -> None:
+        model = FakeModel(judge=[verdicts(C2="proven")])
+        result = await self.examine(model)
+        by_id = {verdict.id: verdict for verdict in result.verdicts}
+        self.assertEqual(by_id["C1"].status, "not_proven")
+        self.assertEqual(result.state, "partial")
+
+    async def test_a_judge_that_never_concludes_proves_nothing(self) -> None:
+        model = FakeModel(judge=["no JSON here"] * examiner.ROUNDS)
+        result = await self.examine(model)
+        self.assertEqual(result.state, "not_proven")
+        self.assertEqual(len(result.rounds), examiner.ROUNDS)
+
+    async def test_the_second_reader_overturns_a_failure(self) -> None:
+        model = FakeModel(
+            judge=[verdicts(C1="failed", C2="proven")],
+            confirm=[{"decision": "overturned", "reason": "B4 shows 95"}],
+        )
+        result = await self.examine(model)
+        first = result.verdicts[0]
+        self.assertEqual((first.status, first.first_status), ("proven", "failed"))
+        assert first.second_reader is not None
+        self.assertEqual(first.second_reader.decision, "overturned")
+        self.assertEqual(result.state, "proven")
+        self.assertEqual(examiner.counts(result)["second_reader_overturned"], 1)
+        # The second reader receives the requirement, the evidence and the observation.
+        sent = json.loads(model.seen[1][1][1]["content"])
+        self.assertEqual(sent["requirement"]["id"], "C1")
+        self.assertIn("WORKBOOK dues.xlsx", sent["observation"])
+
+    async def test_a_confirmed_failure_stays_and_an_unclear_one_is_not_proven(
+        self,
+    ) -> None:
+        model = FakeModel(
+            judge=[verdicts(C1="failed", C2="failed")],
+            confirm=[
+                {"decision": "confirmed", "reason": "B4 shows 90"},
+                {"decision": "unclear", "reason": "cannot tell"},
+            ],
+        )
+        result = await self.examine(model)
+        self.assertEqual(
+            [verdict.status for verdict in result.verdicts], ["failed", "not_proven"]
+        )
+        self.assertEqual(result.state, "failed")
+
+    async def test_a_second_reader_that_cannot_answer_confirms_nothing(self) -> None:
+        model = FakeModel(
+            judge=[verdicts(C1="failed", C2="proven")], confirm=[TimeoutError()]
+        )
+        result = await self.examine(model)
+        self.assertEqual(result.verdicts[0].status, "not_proven")
+        self.assertEqual(result.state, "partial")
+
+    async def test_a_what_if_runs_through_the_instrument_and_returns_text(self) -> None:
+        outcome = {
+            "edits": [{"cell": "Dues!B2", "before": 40, "after": 140}],
+            "changed": [{"cell": "Dues!B4", "before": 95, "after": 195}],
+            "changed_count": 1,
+            "unchanged_count": 0,
+            "read": {"Dues!B4": 195},
+            "read_before": {"Dues!B4": 95},
+        }
+        action = {
+            "what_if": {
+                "file": "dues.xlsx",
+                "set": [{"sheet": "Dues", "cell": "B2", "value": 140}],
+                "read": ["Dues!B4"],
+            }
+        }
+        model = FakeModel(judge=[action, verdicts(C1="proven", C2="proven")])
+        instruments = FakeInstruments(computed={("Dues", "B4"): 95}, what_if=outcome)
+        result = await self.examine(model, instruments)
+        self.assertEqual(result.state, "proven")
+        name, edits, read = instruments.used[-1][1]
+        self.assertEqual((name, read), ("dues.xlsx", ["Dues!B4"]))
+        self.assertEqual(edits, [{"sheet": "Dues", "cell": "B2", "value": 140}])
+        self.assertIn("Dues!B4: 95 -> 195", result.rounds[0].output)
+        self.assertIn("Dues!B4 = 195   (before: 95)", result.rounds[0].output)
+        # What the action returned is what the judge reads next.
+        self.assertIn("Dues!B4: 95 -> 195", model.seen[1][1][3]["content"])
+
+    async def test_an_instrument_that_is_not_available_is_said_and_recorded(
+        self,
+    ) -> None:
+        action = {"what_if": {"file": "dues.xlsx", "read": ["Dues!B4"]}}
+        model = FakeModel(judge=[action, verdicts(C1="not_proven", C2="proven")])
+        result = await self.examine(model)
+        self.assertIn("not available here (no_workspace)", result.rounds[0].output)
+        self.assertIn("what_if:no_workspace", result.could_not_run)
+        self.assertEqual(result.state, "partial")
+
+    async def test_a_look_is_refused_when_the_vision_call_cannot_be_made(self) -> None:
+        action = {"look": {"file": "flag.png", "question": "Which colours?"}}
+        model = FakeModel(
+            judge=[action, verdicts(C1="not_proven", C2="not_proven")],
+            look=[Unavailable("privacy_level")],
+        )
+        result = await examiner.examine(
+            MESSAGES,
+            [Delivered("flag.png", flag_image(), 1)],
+            model,
+            FakeInstruments(),
+            exam=EXAM,
+        )
+        self.assertIn("not available here (privacy_level)", result.rounds[0].output)
+        self.assertIn("look:privacy_level", result.could_not_run)
+        self.assertEqual(result.state, "not_proven")
+
+    async def test_a_web_page_is_operated_by_steps(self) -> None:
+        def state(text: str, stored: dict[str, str]) -> dict[str, Any]:
+            return {
+                "title": "Seed swap",
+                "text": text,
+                "fields": [{"name": "seed", "value": ""}],
+                "storage": {"localStorage": stored, "sessionStorage": {}},
+            }
+
+        kept = {"seeds": "borage"}
+        used = {
+            "loaded": True,
+            "steps": [
+                {"step": 0, "action": "open", "ok": True, "state": state("0", {})},
+                {
+                    "step": 1,
+                    "action": "set",
+                    "target": "Seed name",
+                    "ok": True,
+                    "found_by": "placeholder",
+                    "state": state("0", {}),
+                },
+                {
+                    "step": 2,
+                    "action": "click",
+                    "target": "Offer",
+                    "ok": True,
+                    "state": state("1 borage", kept),
+                },
+                {
+                    "step": 3,
+                    "action": "reload",
+                    "ok": True,
+                    "state": state("1 borage", kept),
+                },
+                {
+                    "step": 4,
+                    "action": "click",
+                    "target": "Clear",
+                    "ok": False,
+                    "error": "target_not_found",
+                    "state": state("1 borage", kept),
+                },
+            ],
+            "page_errors": [],
+            "blocked_requests": [],
+            "dialogs": [],
+        }
+        steps = [
+            {"action": "set", "target": "Seed name", "value": "borage"},
+            {"action": "click", "target": "Offer"},
+            {"action": "reload"},
+            {"action": "click", "target": "Clear"},
+        ]
+        model = FakeModel(
+            judge=[
+                {"app": {"file": "swap.html", "steps": steps}},
+                verdicts(C1="proven", C2="proven"),
+            ]
+        )
+        instruments = FakeInstruments(app=used)
+        result = await examiner.examine(
+            MESSAGES,
+            [Delivered("swap.html", b"<html></html>", 1)],
+            model,
+            instruments,
+            exam=EXAM,
+        )
+        output = result.rounds[0].output
+        self.assertIn("step 1: set 'Seed name' = \"borage\": ok", output)
+        self.assertIn("visible text: 1 borage", output)
+        self.assertIn('"seeds": "borage"', output)
+        self.assertIn("step 3: reload: ok", output)
+        self.assertIn("nothing changed on the page or in its stored data", output)
+        self.assertIn("step 4: click 'Clear': NOT DONE: target_not_found", output)
+        # The page was opened once to observe it, then operated.
+        self.assertEqual(
+            [(use, len(args[1])) for use, args in instruments.used],
+            [("app", 0), ("app", 4)],
+        )
+
+    async def test_a_look_asks_the_vision_role_about_one_picture(self) -> None:
+        action = {"look": {"file": "flag.png", "question": "Which colours?"}}
+        model = FakeModel(
+            judge=[action, verdicts(C1="proven", C2="proven")],
+            look=["A red field under a blue band."],
+        )
+        result = await examiner.examine(
+            MESSAGES,
+            [Delivered("flag.png", flag_image(), 1)],
+            model,
+            FakeInstruments(),
+            exam=EXAM,
+        )
+        self.assertEqual(result.rounds[0].output, "A red field under a blue band.")
+        role, sent = model.seen[1]
+        self.assertEqual(role, "look")
+        question, picture = sent[1]["content"]
+        self.assertEqual(question["text"], "Which colours?")
+        self.assertTrue(
+            picture["image_url"]["url"].startswith("data:image/png;base64,")
+        )
+        self.assertEqual(result.state, "proven")
+
+    async def test_a_look_at_a_page_uses_the_rendering(self) -> None:
+        action = {"look": {"file": "lease.docx", "page": 2, "question": "A table?"}}
+        model = FakeModel(
+            judge=[
+                action,
+                action | {"look": action["look"] | {"page": 5}},
+                verdicts(C1="proven", C2="proven"),
+            ],
+            look=["No table on this page."],
+        )
+        instruments = FakeInstruments(pages=Pages(4, (flag_image(), flag_image())))
+        result = await examiner.examine(
+            MESSAGES,
+            [Delivered("lease.docx", lease_document(), 1)],
+            model,
+            instruments,
+            exam=EXAM,
+        )
+        self.assertEqual(result.rounds[0].output, "No table on this page.")
+        self.assertIn(
+            "no picture of page 5: 4 page(s), 2 drawn", result.rounds[1].output
+        )
+
+    async def test_earlier_deliveries_are_shown_as_described_then(self) -> None:
+        earlier = [
+            examiner.FileObservation(
+                "minutes.docx", "document", "DOCUMENT minutes.docx: 1 page(s)", 1
+            )
+        ]
+        model = FakeModel(judge=[verdicts(C1="proven", C2="proven")])
+        await examiner.examine(
+            [*MESSAGES, "And the same ledger with a total per member"],
+            [Delivered("dues.xlsx", dues_workbook(), 2)],
+            model,
+            FakeInstruments(computed={("Dues", "B4"): 95}),
+            exam=EXAM,
+            earlier=earlier,
+        )
+        read = model.seen[0][1][1]["content"]
+        self.assertIn(examiner.EARLIER_NOTE, read)
+        self.assertIn("(delivered after message 1)\nDOCUMENT minutes.docx", read)
+        self.assertIn('"delivered_after_message": 2', read)
+
+    async def test_nothing_delivered_fails_when_a_file_was_asked(self) -> None:
+        model = FakeModel()
+        result = await examiner.examine(
+            MESSAGES, [], model, FakeInstruments(), exam=EXAM
+        )
+        self.assertEqual((result.state, result.reason), ("failed", "nothing_delivered"))
+        self.assertEqual(
+            [verdict.status for verdict in result.verdicts], ["failed", "failed"]
+        )
+        self.assertEqual(model.seen, [])
+
+    async def test_nothing_delivered_and_nothing_asked_is_not_examined(self) -> None:
+        exam = Exam([Check("C1", "The reply explains the fee", on="answer")])
+        result = await examiner.examine(
+            ["Why is the fee 40?"], [], FakeModel(), FakeInstruments(), exam=exam
+        )
+        self.assertEqual(result.state, "not_applicable")
+        result = await examiner.examine(
+            ["Why is the fee 40?"],
+            [],
+            FakeModel(),
+            FakeInstruments(),
+            exam=exam,
+            deliverable_asked=True,
+        )
+        self.assertEqual(result.state, "failed")
+
+    async def test_no_exam_and_no_file_proves_nothing(self) -> None:
+        model = FakeModel(exam=[TimeoutError()])
+        result = await examiner.examine(MESSAGES, [], model, FakeInstruments())
+        self.assertEqual((result.state, result.reason), ("not_proven", "no_exam"))
+        # The turn's own router said a file was asked: then it is a failure.
+        model = FakeModel(exam=[TimeoutError()])
+        result = await examiner.examine(
+            MESSAGES, [], model, FakeInstruments(), deliverable_asked=True
+        )
+        self.assertEqual((result.state, result.reason), ("failed", "nothing_delivered"))
+
+    async def test_files_without_an_exam_prove_nothing(self) -> None:
+        model = FakeModel(exam=[TimeoutError()])
+        result = await examiner.examine(
+            MESSAGES, self.files(), model, FakeInstruments()
+        )
+        self.assertEqual((result.state, result.reason), ("not_proven", "no_exam"))
+        self.assertEqual(result.verdicts, [])
+
+
+class ObservationTests(unittest.IsolatedAsyncioTestCase):
+    async def observe(
+        self, file: Delivered, instruments: FakeInstruments
+    ) -> Observation:
+        return await examiner_observe.observe([file], instruments, 30)
+
+    async def test_a_workbook_shows_formulas_with_their_recomputed_results(
+        self,
+    ) -> None:
+        observation = await self.observe(
+            Delivered("dues.xlsx", dues_workbook()),
+            FakeInstruments(computed={("Dues", "B4"): 95}),
+        )
+        text = observation.text()
+        self.assertIn("DELIVERED: 1 file(s): ['dues.xlsx']", text)
+        self.assertIn("2 sheet(s), in order: ['Dues', 'Notes']", text)
+        self.assertIn("recomputed by an office engine", text)
+        self.assertIn("A2: 'Okonkwo'", text)
+        self.assertIn("B3: 55", text)
+        # The formula, the engine's result, and the stored one, which differs.
+        self.assertIn(
+            "B4: =SUM(B2:B3)   => 95   [stored result in the file: None]", text
+        )
+        self.assertIn("--- sheet 'Notes': 1 rows x 1 columns", text)
+        self.assertEqual(observation.could_not_run, [])
+
+    async def test_a_workbook_without_the_engine_says_so(self) -> None:
+        observation = await self.observe(
+            Delivered("dues.xlsx", dues_workbook()), FakeInstruments()
+        )
+        text = observation.text()
+        self.assertIn("recompute unavailable (office_engine_unavailable)", text)
+        self.assertIn("(result stored in the file, not recomputed)", text)
+        self.assertEqual(
+            observation.could_not_run, ["recalculate:office_engine_unavailable"]
+        )
+
+    async def test_a_long_sheet_is_cut_and_says_so(self) -> None:
+        import openpyxl
+
+        book = openpyxl.Workbook()
+        for row in range(1, examiner_observe.CELLS + 8):
+            book.worksheets[0].cell(row=row, column=1, value=row)
+        output = io.BytesIO()
+        book.save(output)
+        observation = await self.observe(
+            Delivered("rows.xlsx", output.getvalue()), FakeInstruments()
+        )
+        self.assertIn("... 7 more non-empty cells not shown", observation.text())
+        self.assertTrue(observation.cut)
+
+    async def test_a_deck_shows_each_slide(self) -> None:
+        text = (
+            await self.observe(
+                Delivered("plan.pptx", harvest_deck()), FakeInstruments()
+            )
+        ).text()
+        self.assertIn("PRESENTATION plan.pptx: 2 slide(s)", text)
+        self.assertIn("--- slide 1: title 'Orchard harvest plan'; 0 picture(s)", text)
+        self.assertIn("- Three weeks, two crews", text)
+        self.assertIn("--- slide 2: title 'Week one'", text)
+
+    async def test_a_document_shows_styles_tables_and_rendered_pages(self) -> None:
+        observation = await self.observe(
+            Delivered("lease.docx", lease_document()),
+            FakeInstruments(pages=Pages(3)),
+        )
+        text = observation.text()
+        self.assertIn("DOCUMENT lease.docx: 3 page(s) when rendered; 1 table(s)", text)
+        self.assertIn("[Heading 1] Boathouse lease", text)
+        self.assertIn("[Normal] The rowing club rents the east shed", text)
+        self.assertIn("   | Spring | 310", text)
+        missing = await self.observe(
+            Delivered("lease.docx", lease_document()), FakeInstruments()
+        )
+        self.assertIn("page count not available (render_unavailable)", missing.text())
+        self.assertEqual(missing.could_not_run, ["pages:render_unavailable"])
+
+    async def test_an_image_shows_its_size_ratio_and_colours(self) -> None:
+        text = (
+            await self.observe(Delivered("flag.png", flag_image()), FakeInstruments())
+        ).text()
+        self.assertIn("IMAGE flag.png: PNG, 300 x 200 pixels", text)
+        self.assertIn("width:height 1.500, about 3:2", text)
+        self.assertIn("#c81e1e 75%", text)
+        self.assertIn("#143cb4 25%", text)
+
+    async def test_a_web_page_shows_what_the_browser_showed(self) -> None:
+        opened = {
+            "loaded": True,
+            "steps": [
+                {
+                    "step": 0,
+                    "action": "open",
+                    "ok": True,
+                    "state": {
+                        "title": "Seed swap",
+                        "text": "Seeds offered: 0",
+                        "fields": [{"name": "seed", "value": ""}],
+                        "storage": {"localStorage": {}, "sessionStorage": {}},
+                    },
+                }
+            ],
+            "page_errors": [],
+            "blocked_requests": [],
+            "dialogs": [],
+        }
+        text = (
+            await self.observe(
+                Delivered("swap.html", b"<html></html>"), FakeInstruments(app=opened)
+            )
+        ).text()
+        self.assertIn("BROWSER OBSERVATION of swap.html", text)
+        self.assertIn("title 'Seed swap'", text)
+        self.assertIn("visible text: Seeds offered: 0", text)
+        self.assertIn('seed = ""', text)
+
+    async def test_text_tests_and_unknown_files(self) -> None:
+        observation = await examiner_observe.observe(
+            [
+                Delivered("tally.py", b"def tally(votes):\n    return sum(votes)\n"),
+                Delivered("blob.bin", bytes(range(256))),
+            ],
+            FakeInstruments(tests=TestRun("python3 -m pytest -q", 0, "2 passed")),
+            30,
+        )
+        text = observation.text()
+        self.assertIn("TEXT FILE tally.py: 40 characters, 3 lines", text)
+        self.assertIn("FILE blob.bin: 256 bytes (format not described)", text)
+        self.assertIn("TESTS run with `python3 -m pytest -q` (exit 0)", text)
+        self.assertIn("2 passed", text)
+
+    async def test_an_instrument_slower_than_the_bound_is_cut_and_said(self) -> None:
+        import asyncio
+
+        class Slow(FakeInstruments):
+            async def recalculate(
+                self, name: str, content: bytes, seconds: float
+            ) -> bytes:
+                await asyncio.sleep(30)
+                return content
+
+        observation = await examiner_observe.observe(
+            [Delivered("dues.xlsx", dues_workbook())], Slow(), 1.5
+        )
+        self.assertLess(observation.seconds, 5)
+        self.assertIn("recompute unavailable (timeout)", observation.text())
+        self.assertIn("A2: 'Okonkwo'", observation.text())
+        self.assertEqual(observation.could_not_run, ["recalculate:timeout"])
+
+    async def test_files_beyond_the_bound_are_listed_and_said_not_described(
+        self,
+    ) -> None:
+        files = [
+            Delivered(f"note-{number:02}.txt", b"a line")
+            for number in range(examiner_observe.FILES + 3)
+        ]
+        observation = await examiner_observe.observe(files, FakeInstruments(), 30)
+        text = observation.text()
+        self.assertIn(f"DELIVERED: {len(files)} file(s)", text)
+        self.assertIn("'note-42.txt'", text)
+        self.assertIn("3 more file(s) are delivered and not described", text)
+        self.assertNotIn("TEXT FILE note-42.txt", text)
+        self.assertTrue(observation.cut)
+
+    async def test_a_file_nobody_can_read_is_said(self) -> None:
+        observation = await self.observe(
+            Delivered("broken.xlsx", b"not a workbook"), FakeInstruments()
+        )
+        self.assertIn("UNREADABLE broken.xlsx", observation.text())
+
+
+class PrivacyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_level_that_allows_no_independent_model_proves_nothing(
+        self,
+    ) -> None:
+        sent: list[dict[str, Any]] = []
+
+        async def complete(payload: dict[str, Any], seconds: float) -> dict[str, Any]:
+            sent.append(payload)
+            return {"text": json.dumps(verdicts(C1="proven", C2="proven"))}
+
+        token = privacy.elevate("strict")
+        try:
+            caller = examiner_turn.GatewayCaller("atlas-glm", complete)
+            usage = Usage()
+            self.assertIsNone(await examiner.write_exam(MESSAGES, caller, usage))
+            result = await examiner.examine(
+                MESSAGES,
+                [Delivered("dues.xlsx", dues_workbook(), 1)],
+                caller,
+                FakeInstruments(computed={("Dues", "B4"): 95}),
+                exam=EXAM,
+                usage=usage,
+            )
+        finally:
+            privacy.reset(token)
+        # Nothing left for a shared provider, and nothing is proven.
+        self.assertEqual(sent, [])
+        self.assertEqual(
+            [verdict.status for verdict in result.verdicts],
+            ["not_proven", "not_proven"],
+        )
+        self.assertEqual(result.state, "not_proven")
+        self.assertEqual(
+            examiner.counts(result)["failed_call_causes"],
+            ["exam:privacy_level", "judge:privacy_level"],
+        )
+
+    async def test_the_readers_are_of_other_families_than_the_writer(self) -> None:
+        with patch.dict(
+            os.environ,
+            SERVED,
+        ):
+            self.assertEqual(
+                examiner_turn.independent_profiles("atlas-glm"),
+                ("atlas-deepseek", "atlas-qwen"),
+            )
+            # The judge's default is the writer's own profile: another is taken,
+            # and the second reader is of a third family.
+            judge, second = examiner_turn.independent_profiles("atlas-deepseek")
+            self.assertNotEqual(judge, "atlas-deepseek")
+            self.assertNotIn(second, ("atlas-deepseek", judge))
+        self.assertEqual(examiner_turn.family("vendor/alpha3.5-90b"), "alpha")
+        self.assertEqual(
+            examiner_turn.family("alpha3.5-90b"), examiner_turn.family("alpha4-8b")
+        )
+
+    async def test_a_call_carries_a_budget_sized_from_what_it_reads(self) -> None:
+        sent: list[dict[str, Any]] = []
+
+        async def complete(payload: dict[str, Any], seconds: float) -> dict[str, Any]:
+            sent.append(payload)
+            return {"text": "{}", "cost_eur": "0.0031"}
+
+        with patch.dict(os.environ, SERVED):
+            caller = examiner_turn.GatewayCaller("atlas-glm", complete)
+        small = [{"role": "user", "content": "x" * 100}]
+        large = [{"role": "user", "content": "x" * 40_000}]
+        reply = await caller.complete("exam", small, max_tokens=6000, seconds=60)
+        await caller.complete("judge", large, max_tokens=6000, seconds=60)
+        await caller.complete("confirm", large * 4, max_tokens=3000, seconds=60)
+        self.assertEqual(reply.cost_eur, Decimal("0.0031"))
+        self.assertEqual(
+            [payload["profile"] for payload in sent],
+            ["atlas-deepseek", "atlas-deepseek", "atlas-qwen"],
+        )
+        budgets = [Decimal(payload["budget_eur"]) for payload in sent]
+        self.assertLess(budgets[0], budgets[1])
+        # Never above the gateway's own maximum for a call that reads files.
+        self.assertEqual(budgets[2], Decimal("0.3000"))
+        self.assertTrue(all(payload["single_attempt"] for payload in sent))
+        self.assertNotIn("has_attachments", sent[0])
+        self.assertTrue(sent[1]["has_attachments"])
+
+    async def test_the_gateway_accepts_every_call_the_examiner_makes(self) -> None:
+        from agent_provider import AgentRequest
+
+        sent: list[dict[str, Any]] = []
+
+        async def complete(payload: dict[str, Any], seconds: float) -> dict[str, Any]:
+            sent.append(payload)
+            if payload["messages"][0]["content"] == examiner.GRADE_SYS:
+                if len(payload["messages"]) == 2:
+                    look = {"file": "flag.png", "question": "Which colours?"}
+                    return {"text": json.dumps({"look": look})}
+                return {"text": json.dumps(verdicts(C1="failed", C2="proven"))}
+            if payload["messages"][0]["content"] == examiner.LOOK_SYS:
+                return {"text": "A red field under a blue band."}
+            if payload["messages"][0]["content"] == examiner.CONFIRM_SYS:
+                return {"text": json.dumps({"decision": "confirmed", "reason": "r"})}
+            checks = [{"id": "C1", "statement": "A red flag", "critical": True}]
+            return {"text": json.dumps({"checks": checks})}
+
+        with patch.dict(os.environ, SERVED):
+            caller = examiner_turn.GatewayCaller("atlas-glm", complete)
+            result = await examiner.examine(
+                ["A flag, red with a blue band, as a picture"],
+                [Delivered("flag.png", flag_image(), 1)],
+                caller,
+                FakeInstruments(),
+            )
+            self.assertEqual(result.state, "failed")
+            self.assertEqual(len(sent), 6)
+            for payload in sent:
+                request = AgentRequest.model_validate(payload)
+                self.assertTrue(request.single_attempt)
+        # The look carries the picture; every other call asks for JSON.
+        self.assertNotIn("response_format", sent[3])
+        self.assertEqual(sent[3]["messages"][1]["content"][1]["type"], "image_url")
+        self.assertEqual(
+            [("response_format" in payload) for payload in sent],
+            [True, True, True, False, True, True],
+        )
+
+
+class RecordTests(unittest.IsolatedAsyncioTestCase):
+    async def result(self) -> Result:
+        model = FakeModel(
+            judge=[verdicts(C1="failed", C2="proven")],
+            confirm=[{"decision": "confirmed", "reason": "B4 shows Zanzibar"}],
+        )
+        return await examiner.examine(
+            MESSAGES,
+            [Delivered("dues.xlsx", dues_workbook(), 1)],
+            model,
+            FakeInstruments(computed={("Dues", "B4"): 90}),
+            exam=EXAM,
+        )
+
+    async def test_the_event_carries_counts_and_no_content(self) -> None:
+        result = await self.result()
+        with self.assertLogs(examiner_turn.log, "WARNING") as logs:
+            examiner_turn.log_event("session-1", 2, result, terminal="completed")
+        line = logs.output[0]
+        event = json.loads(line[line.index("{") :])
+        self.assertEqual(event["event"], "examiner")
+        self.assertEqual((event["state"], event["checks"]), ("failed", 2))
+        self.assertEqual((event["failed"], event["critical_failed"]), (1, 1))
+        self.assertEqual(event["second_reader_confirmed"], 1)
+        self.assertEqual(event["formats"], [".xlsx"])
+        self.assertGreater(event["observation_chars"], 0)
+        self.assertEqual(event["calls"], 2)
+        # No word of the person's message, of the file, of the exam, of the
+        # evidence or of the second reader's reason.
+        for word in ("Okonkwo", "Varga", "rowing", "Dues", "fees", "Zanzibar", "SUM"):
+            self.assertNotIn(word, line)
+
+    async def test_the_full_result_is_stored_by_session_and_turn(self) -> None:
+        result = await self.result()
+        with tempfile.TemporaryDirectory() as folder:
+            with patch.dict(os.environ, {"ATLAS_DATA_DIR": folder}):
+                examiner_store.save("session-1", 1, result.record())
+                examiner_store.save("session-1", 2, {"state": "proven"})
+                examiner_store.save("session-2", 1, {"state": "partial"})
+                listed = examiner_store.results("session-1")
+                self.assertEqual([item["turn"] for item in listed], [2, 1])
+                stored = listed[1]
+                self.assertEqual(stored["state"], "failed")
+                self.assertEqual(stored["exam"]["checks"][0]["id"], "C1")
+                self.assertEqual(stored["verdicts"][0]["status"], "failed")
+                self.assertEqual(
+                    stored["verdicts"][0]["second_reader"]["decision"], "confirmed"
+                )
+                self.assertIn("WORKBOOK dues.xlsx", stored["observation"])
+                self.assertEqual(len(examiner_store.results()), 3)
+                earlier = examiner_store.earlier("session-1", 2)
+                assert earlier is not None
+                self.assertEqual(earlier["turn"], 1)
+                self.assertIsNone(examiner_store.earlier("session-2", 1))
+
+    async def test_a_folder_is_read_as_delivered_files(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(os.path.join(folder, "src"))
+            with open(os.path.join(folder, "src", "tally.py"), "w") as handle:
+                handle.write("print(1)\n")
+            files = examiner.files_from_folder(folder, after_message=2)
+        self.assertEqual(
+            [(file.name, file.after_message) for file in files], [("src/tally.py", 2)]
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

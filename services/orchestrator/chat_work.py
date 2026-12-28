@@ -745,6 +745,9 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
     # change cut at 132 s with an empty answer).
     extend_for_path(request, total=allowance)
     scoped._project_subject = subject
+    # The person's own messages, without the hints added above for Work: what
+    # the examiner writes its exam from (examiner_turn.start).
+    scoped.__dict__["person_messages"] = list(request.person_texts)
     scoped.__dict__["approvals_unattended"] = True
     # The project is shared by all of this person's chats: a name another
     # conversation took is saved as a numbered copy, never overwritten. The

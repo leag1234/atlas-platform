@@ -166,3 +166,12 @@ picture_roles:
   # faithful readings; screen then judge 0/80 false alarms, 41-42/42 and 39/42 faults found
   # where the judge alone finds 42 and 40; faithful answers p50 1.0-1.6 s.
   source_faithfulness_screen: atlas-glm
+  # The examiner of delivered results (services/orchestrator/examiner_turn.py, shadow mode):
+  # `examiner` writes the exam from the person's messages and judges the delivered files,
+  # `examiner_second` audits the exam and reads every failure again. Both must be of another
+  # model family than the profile that did the work, and of two families when three are
+  # served: the orchestrator takes another served profile when a declared one is not
+  # (ATLAS_EXAMINER_PROFILE and ATLAS_EXAMINER_SECOND_PROFILE override these). Calls are
+  # single attempts on the profile's own model, at the routing's reasoning effort.
+  examiner: atlas-deepseek
+  examiner_second: atlas-qwen
