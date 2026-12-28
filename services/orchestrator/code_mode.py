@@ -231,7 +231,7 @@ WORK_FAILURE = {
         "limit": "a usage limit of the AI model service was reached{detail}; this is a limit, not an outage, and the work can be tried again later",
         "project_gone": "the project or conversation this work was in was removed during the turn; nothing was delivered, and sending the request again starts it over",
         "changed_elsewhere": "a file this work started from was changed elsewhere in the meantime; the files linked above are saved",
-        "result_failed": "the result does not pass the check against the request",
+        "result_failed": "no usable result was delivered for the request",
     },
     "fr": {
         "template": "Le travail n'a pas abouti : {reason}.",
@@ -249,7 +249,7 @@ WORK_FAILURE = {
         "limit": "une limite d'utilisation du service de modèles d'IA a été atteinte{detail} ; c'est une limite, pas une panne, et le travail pourra être relancé plus tard",
         "project_gone": "le projet ou la conversation dans lequel ce travail se trouvait a été supprimé pendant le tour ; rien n'a été livré, et renvoyer la demande la relance",
         "changed_elsewhere": "un fichier dont ce travail partait a été modifié ailleurs entre-temps ; les fichiers en lien ci-dessus sont enregistrés",
-        "result_failed": "le résultat ne passe pas le contrôle par rapport à la demande",
+        "result_failed": "aucun résultat utilisable n'a été livré pour la demande",
     },
     "de": {
         "template": "Die Arbeit wurde nicht abgeschlossen: {reason}.",
@@ -267,7 +267,7 @@ WORK_FAILURE = {
         "limit": "ein Nutzungslimit des KI-Modelldienstes wurde erreicht{detail}; das ist ein Limit, keine Störung, und die Arbeit kann später erneut versucht werden",
         "project_gone": "das Projekt oder die Unterhaltung, in dem diese Arbeit lief, wurde während des Durchgangs entfernt; nichts wurde geliefert, und erneutes Senden startet sie neu",
         "changed_elsewhere": "eine Datei, von der diese Arbeit ausging, wurde inzwischen an anderer Stelle geändert; die oben verlinkten Dateien sind gespeichert",
-        "result_failed": "das Ergebnis besteht die Prüfung gegen die Anfrage nicht",
+        "result_failed": "für die Anfrage wurde kein verwendbares Ergebnis geliefert",
     },
     "es": {
         "template": "El trabajo no se completó: {reason}.",
@@ -285,7 +285,7 @@ WORK_FAILURE = {
         "limit": "se alcanzó un límite de uso del servicio de modelos de IA{detail}; es un límite, no una avería, y el trabajo se puede intentar de nuevo más tarde",
         "project_gone": "el proyecto o la conversación en la que estaba este trabajo se eliminó durante el turno; no se entregó nada, y reenviar la solicitud la inicia de nuevo",
         "changed_elsewhere": "un archivo del que partía este trabajo se modificó en otro lugar mientras tanto; los archivos enlazados arriba están guardados",
-        "result_failed": "el resultado no supera la comprobación con la solicitud",
+        "result_failed": "no se entregó ningún resultado utilizable para la solicitud",
     },
     "it": {
         "template": "Il lavoro non è stato completato: {reason}.",
@@ -303,7 +303,7 @@ WORK_FAILURE = {
         "limit": "è stato raggiunto un limite di utilizzo del servizio dei modelli di IA{detail}; è un limite, non un guasto, e il lavoro potrà essere ritentato più tardi",
         "project_gone": "il progetto o la conversazione in cui si trovava questo lavoro è stato rimosso durante il turno; non è stato consegnato nulla e inviare di nuovo la richiesta la riavvia",
         "changed_elsewhere": "un file da cui partiva questo lavoro è stato modificato altrove nel frattempo; i file collegati sopra sono salvati",
-        "result_failed": "il risultato non supera il controllo rispetto alla richiesta",
+        "result_failed": "non è stato consegnato alcun risultato utilizzabile per la richiesta",
     },
 }
 
@@ -469,8 +469,10 @@ def stopped_work_reply(item: Interaction, lang: str) -> str:
     )
 
 
-# The category of a turn whose delivered result failed its examination
-# (examiner_govern.py): the turn is reported failed, its files delivered.
+# The category of a turn the examiner ends failed (examiner_govern.py): it
+# delivered nothing the person can use, no file although one was asked or
+# files nobody can open. A delivered file that fails checks is a completed
+# turn, said with what it does not meet.
 FAILED_RESULT = "result_failed"
 
 
@@ -567,6 +569,34 @@ async def _turn(
             context_usage.register(
                 str(message["content"]), redact(registered[original.text])
             )
+    from services.orchestrator import examiner_turn
+
+    # The examination that governs this turn, if one does (examiner_govern.py):
+    # it gives the writer its exam, and examines the result before the answer.
+    governed = examiner_turn.governing.get() if isinstance(tools, WorkTools) else None
+    if governed is not None:
+        # The turns this history lacks because they did not complete, as they
+        # were said and where they were said, then the state of the work they
+        # left: the person's latest message ("go on") is read after its own
+        # request, as in a conversation whose turns all completed.
+        lost_turns, work_state = governed.earlier()
+        own = [
+            index
+            for index, original in enumerate(request.messages[:-1])
+            if original.role == "user" and original.text not in registered
+        ]
+        # From the last one: an insertion never moves the places before it.
+        for before, said in reversed(lost_turns):
+            place = own[before] if before < len(own) else len(history)
+            history[place:place] = [
+                {"role": turn["role"], "content": redact(str(turn["content"]))}
+                for turn in said
+            ]
+        if work_state:
+            history.append({"role": "user", "content": redact(work_state)})
+            context_usage.register(
+                str(history[-1]["content"]), {"session_state": {"work": work_state}}
+            )
     if workspace_context is not None:
         history.append(
             {
@@ -602,11 +632,6 @@ async def _turn(
         and bool(tools.skills.instructions)
     )
     skill_reminded = False
-    from services.orchestrator import examiner_turn
-
-    # The examination that governs this turn, if one does (examiner_govern.py):
-    # it gives the writer its exam, and examines the result before the answer.
-    governed = examiner_turn.governing.get() if isinstance(tools, WorkTools) else None
     if governed is not None:
         # A requested file still missing is carried by the turn's own guard.
         governed.guarded = lambda: delivery is not None or declared_delivery is not None
@@ -1610,9 +1635,7 @@ async def process_work(
                     if engine_closing.decides:
                         item.reponse = engine_closing.text or ""
                         terminal = (
-                            "failed"
-                            if engine_closing.state == "failed"
-                            else "completed"
+                            "failed" if engine_closing.nothing_usable else "completed"
                         )
                         item.state = "done" if terminal == "completed" else "failed"
                 from services.orchestrator.file_results import (
@@ -1834,9 +1857,15 @@ async def process_work(
                 None
                 if tools.numbered_copies
                 else [
-                    message.text
-                    for message in request.messages[:-1]
-                    if message.role == "assistant" and message.text.strip()
+                    *(
+                        message.text
+                        for message in request.messages[:-1]
+                        if message.role == "assistant" and message.text.strip()
+                    ),
+                    # A turn that did not complete is not in this history:
+                    # what it answered names the file it delivered all the
+                    # same (examiner_govern.Governed.lost_answers).
+                    *(governed.lost_answers() if governed is not None else ()),
                 ],
             )
             from services.orchestrator.page_budget import first_brief
@@ -2019,11 +2048,11 @@ async def process_work(
             examined_failed = False
             if closing is not None:
                 if closing.decides:
-                    # The state of the turn is the state of its result: proven
-                    # or partly proven is delivered as completed, whatever
-                    # stopped the work; a failed result is a failed turn, with
-                    # its files delivered and saved.
-                    examined_failed = closing.state == "failed"
+                    # What the person received decides the turn's state: a
+                    # delivered result ends completed whatever stopped the
+                    # work, and its status block says which checks failed.
+                    # Only a turn that delivered nothing usable is failed.
+                    examined_failed = closing.nothing_usable
                     terminal = "failed" if examined_failed else "completed"
                     reason = FAILED_RESULT if examined_failed else ""
                 if closing.block:

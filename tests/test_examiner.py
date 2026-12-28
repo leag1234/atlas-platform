@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import Decimal
 import io
 import json
@@ -10,7 +11,7 @@ import tempfile
 import unittest
 from collections.abc import Sequence
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from packages import privacy
 from services.orchestrator import examiner, examiner_observe, examiner_store
@@ -399,6 +400,98 @@ class JudgementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(result.rounds), 1)
         self.assertGreater(result.judge_seconds, 0)
 
+    async def test_a_failed_round_goes_on_from_the_settled_checks_alone(self) -> None:
+        settled = dict(
+            verdicts(C1="proven"),
+            what_if={
+                "file": "dues.xlsx",
+                "set": [{"sheet": "Dues", "cell": "B2", "value": 145}],
+                "read": ["Dues!B4"],
+            },
+        )
+        model = FakeModel(judge=[settled, TimeoutError(), verdicts(C2="proven")])
+        instruments = FakeInstruments(
+            computed={("Dues", "B4"): 95},
+            what_if={"changed": [], "changed_count": 0, "unchanged_count": 1},
+        )
+        result = await self.examine(model, instruments)
+        self.assertEqual(result.state, "proven")
+        # The second attempt of the failed round reads the observation and
+        # the check still open: not the settled one, not the rounds made.
+        first, failed, again = [messages for _, messages in model.seen]
+        # (The lists are the judge's own conversations, as they stand now.)
+        self.assertIs(first, failed)
+        self.assertIsNot(again, failed)
+        self.assertIn("what_if", failed[2]["content"])
+        self.assertEqual(
+            [message["role"] for message in again], ["system", "user", "assistant"]
+        )
+        asked = json.loads(again[1]["content"].split("\n\nOBSERVATION", 1)[0])
+        self.assertEqual([check["id"] for check in asked["exam"]], ["C2"])
+        self.assertEqual(asked["already_settled"], ["C1"])
+        # What the action of the first round returned is not asked again.
+        (made,) = asked["actions_already_made"]
+        self.assertEqual(made["action"]["what_if"]["file"], "dues.xlsx")
+        self.assertIn("unchanged", made["returned"])
+        self.assertIn("B4: =SUM(B2:B3)   => 95", again[1]["content"])
+        numbers = examiner.counts(result)
+        self.assertEqual((numbers["retries"], numbers["failed_calls"]), (1, 0))
+
+    async def test_a_second_attempt_that_cannot_finish_is_not_made(self) -> None:
+        clock = [0.0]
+
+        class Slow(FakeModel):
+            """Each call takes 100 s of the examiner's clock."""
+
+            async def complete(self, *args: Any, **kwargs: Any) -> Reply:
+                clock[0] += 100.0
+                return await super().complete(*args, **kwargs)
+
+        def reduced() -> list[dict[str, Any]]:
+            return [{"role": "user", "content": "what is left"}]
+
+        messages = [{"role": "user", "content": "x"}]
+        with patch.object(examiner, "time", Mock(monotonic=lambda: clock[0])):
+            # The failed attempt took most of what its caller had (100 s of
+            # 150): nothing is started that could not end, and the failure is
+            # concluded at once.
+            usage, model = Usage(), Slow(judge=[TimeoutError(), "late"])
+            reply = await examiner._ask(
+                model, usage, "judge", messages, 100, 120.0, again=150.0
+            )
+            self.assertIsNone(reply)
+            self.assertEqual((model.roles(), usage.retried), (["judge"], []))
+            self.assertEqual(usage.failed[0].cause, "timeout")
+            # With as much time left as the first attempt took, it is made.
+            usage, model = Usage(), Slow(judge=[TimeoutError(), "in time"])
+            reply = await examiner._ask(
+                model, usage, "judge", messages, 100, 120.0, again=200.0
+            )
+            self.assertEqual((reply, len(usage.retried)), ("in time", 1))
+            # A second attempt with a quarter of the work left needs a quarter
+            # of the time: the 50 s that were too short are then enough.
+            usage, model = Usage(), Slow(judge=[TimeoutError(), "the rest"])
+            reply = await examiner._ask(
+                model,
+                usage,
+                "judge",
+                messages,
+                100,
+                120.0,
+                again=150.0,
+                shorter=reduced,
+                lighter=0.25,
+            )
+            self.assertEqual((reply, len(usage.retried)), ("the rest", 1))
+            self.assertEqual(model.seen[1][1], reduced())
+            # A call that failed at once is made again as before.
+            clock[0] = 0.0
+            usage, quick = Usage(), FakeModel(judge=[RuntimeError("x"), "again"])
+            reply = await examiner._ask(
+                quick, usage, "judge", messages, 100, 120.0, again=30.0
+            )
+            self.assertEqual((reply, len(usage.retried)), ("again", 1))
+
     async def test_a_check_without_a_verdict_is_not_proven(self) -> None:
         model = FakeModel(judge=[verdicts(C2="proven")])
         result = await self.examine(model)
@@ -682,6 +775,75 @@ class JudgementTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result.state, "failed")
 
+    def test_an_exam_with_file_checks_is_never_not_applicable(self) -> None:
+        said = [*MESSAGES, "And which member pays the most?"]
+        usage = Usage()
+        # Nothing came in this turn and the last message asks for no file:
+        # what the earlier turns left stands, whatever it was.
+        for standing in ("proven", "partial", "failed"):
+            result = examiner.conclude(said, [], EXAM, usage, standing=standing)
+            assert result is not None
+            self.assertEqual(
+                (result.state, result.reason), (standing, examiner.STANDING_RESULT)
+            )
+            self.assertFalse(examiner.judged(result))
+        # Without anything left by an earlier turn, nothing is proven.
+        for nothing in (None, "not_proven", "not_applicable", "unknown"):
+            result = examiner.conclude(said, [], EXAM, usage, standing=nothing)
+            assert result is not None
+            self.assertEqual(
+                (result.state, result.reason), ("not_proven", "nothing_to_examine")
+            )
+        # Only an exam without any check about a file is not applicable.
+        about_reply = Exam([Check("A1", "Names the member", on="answer")])
+        result = examiner.conclude(said, [], about_reply, usage, standing="proven")
+        assert result is not None
+        self.assertEqual(result.state, "not_applicable")
+        self.assertTrue(examiner.judged(Result("failed", reason="nothing_delivered")))
+
+    def test_a_message_that_asks_to_go_on_awaits_the_file_of_the_work(self) -> None:
+        go_on = [*MESSAGES, "It stopped. Please carry on and send it."]
+        first = [replace(check, turn=1) for check in EXAM.checks]
+        # No check stems from the last message: by the checks alone no file
+        # would be awaited; the exam writer read the message as asking for it.
+        self.assertFalse(examiner.deliverable_expected(Exam(first), 2))
+        awaited = Exam(first, awaits_file=True)
+        self.assertTrue(examiner.deliverable_expected(awaited, 2))
+        self.assertFalse(
+            examiner.deliverable_expected(Exam(first, awaits_file=False), 2)
+        )
+        # What the exam writer says never removes a file its checks await,
+        # and never awaits a file the exam has no check about.
+        latest = Exam(EXAM.checks, awaits_file=False)
+        self.assertTrue(examiner.deliverable_expected(latest, 1))
+        about_reply = Exam([Check("A1", "Says why", on="answer")], awaits_file=True)
+        self.assertFalse(examiner.deliverable_expected(about_reply, 2))
+        result = examiner.conclude(go_on, [], awaited, Usage(), standing="failed")
+        assert result is not None
+        self.assertEqual((result.state, result.reason), ("failed", "nothing_delivered"))
+        # Work that already stands proven awaits nothing more: a message that
+        # asks to go on finds it done.
+        self.assertFalse(examiner.deliverable_expected(awaited, 2, "proven"))
+        result = examiner.conclude(go_on, [], awaited, Usage(), standing="proven")
+        assert result is not None
+        self.assertEqual(
+            (result.state, result.reason), ("proven", examiner.STANDING_RESULT)
+        )
+
+    async def test_the_exam_keeps_what_its_writer_says_of_the_last_message(
+        self,
+    ) -> None:
+        draft = [{"id": "C1", "statement": "The total is 95"}]
+        for said, kept in ((True, True), (False, False), ("yes", None), (None, None)):
+            written: dict[str, Any] = {"checks": draft}
+            if said is not None:
+                written["awaits_file"] = said
+            model = FakeModel(exam=[written], audit=[{"checks": draft}])
+            exam = await examiner.write_exam(MESSAGES, model, Usage())
+            assert exam is not None
+            self.assertIs(exam.awaits_file, kept)
+        self.assertIn('"awaits_file"', examiner.EXAM_SYS)
+
     async def test_no_exam_and_no_file_proves_nothing(self) -> None:
         model = FakeModel(exam=[TimeoutError()])
         result = await examiner.examine(MESSAGES, [], model, FakeInstruments())
@@ -872,6 +1034,12 @@ class ObservationTests(unittest.IsolatedAsyncioTestCase):
             Delivered("broken.xlsx", b"not a workbook"), FakeInstruments()
         )
         self.assertIn("UNREADABLE broken.xlsx", observation.text())
+        # Said as a fact of the file, for whoever decides what was delivered.
+        self.assertEqual([item.unreadable for item in observation.files], [True])
+        readable = await self.observe(
+            Delivered("note.txt", b"Dues: 95"), FakeInstruments()
+        )
+        self.assertEqual([item.unreadable for item in readable.files], [False])
 
 
 class PrivacyTests(unittest.IsolatedAsyncioTestCase):

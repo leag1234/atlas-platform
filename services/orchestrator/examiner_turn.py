@@ -790,7 +790,10 @@ class Examination:
         # What the turn's own history holds of the person's messages, and the
         # earlier ones it lacks because their turns did not complete (_said).
         self.heard = list(messages)
-        self.lost: list[str] = []
+        # Each lost turn as it was said: the person's message, what the
+        # transcript keeps of the answer ("" when it keeps none), and how many
+        # of the person's messages in the turn's history were said before it.
+        self.lost: list[tuple[str, str, int]] = []
         self.turn = max(1, len(self.messages))
         self.broker = broker
         self.session = session
@@ -842,37 +845,44 @@ class Examination:
             log.warning("examiner_turns_unread error=%s", type(error).__name__)
             return
         turns = listing.get("items") if status == 200 else None
-        asked = [
-            (str(turn.get("state") or ""), str(reference.get("text")))
-            for turn in (turns if isinstance(turns, list) else [])
-            if isinstance(turn, dict)
-            for reference in turn.get("content_refs") or []
-            if isinstance(reference, dict)
-            and reference.get("kind") == "question"
-            and str(reference.get("text") or "").strip()
-        ]
+        asked: list[tuple[str, str, str]] = []
+        for turn in turns if isinstance(turns, list) else []:
+            if not isinstance(turn, dict):
+                continue
+            said: dict[str, list[str]] = {"question": [], "answer": []}
+            for reference in turn.get("content_refs") or []:
+                text = reference.get("text") if isinstance(reference, dict) else None
+                if isinstance(text, str) and text.strip():
+                    said.setdefault(str(reference.get("kind")), []).append(text)
+            answer = "\n\n".join(said["answer"])
+            asked.extend(
+                (str(turn.get("state") or ""), question, answer)
+                for question in said["question"]
+            )
         if not asked:
             return
         latest = self.messages[-1] if self.messages else ""
         if latest and asked[-1][1] != latest:
-            asked.append(("running", latest))
+            asked.append(("running", latest, ""))
         # A completed turn is in the turn's history, or older than what the
         # history shows and held by the session's state: only the messages
         # of the turns that did not complete are lost to the writer.
         held = list(self.heard)
-        for state, text in asked[:-1]:
+        before = 0
+        for state, text, answer in asked[:-1]:
             if text in held:
                 held.remove(text)
+                before += 1
             elif state != "completed":
-                self.lost.append(text)
-        self.messages = [text for _, text in asked]
+                self.lost.append((text, answer, before))
+        self.messages = [text for _, text, _ in asked]
         self.turn = max(1, len(self.messages))
 
     def unheard(self) -> list[str]:
         """The person's earlier messages that the turn's own history does not
         hold because their turns failed, stopped or were set aside, oldest
         first."""
-        return list(self.lost)
+        return [question for question, _, _ in self.lost]
 
     async def _exam(self) -> Exam | None:
         from packages.provider_calls import ProviderCalls, use
@@ -1054,6 +1064,9 @@ class Examination:
                     )
                     exam = None
                 privacy.elevate(self.level)
+                previous = await asyncio.to_thread(
+                    examiner_store.earlier, self.session, self.turn
+                )
                 early = examiner.conclude(
                     self.messages,
                     files,
@@ -1061,9 +1074,9 @@ class Examination:
                     self.usage,
                     deliverable_asked=asked,
                     started=self.started,
-                )
-                previous = await asyncio.to_thread(
-                    examiner_store.earlier, self.session, self.turn
+                    # What the earlier turns left stands when this one
+                    # delivered nothing and no file is asked.
+                    standing=str((previous or {}).get("state") or "") or None,
                 )
                 names = {file.name for file in files}
                 earlier = [

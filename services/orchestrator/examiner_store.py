@@ -105,8 +105,17 @@ def earlier(session: str, turn: int) -> dict[str, Any] | None:
     return None
 
 
-def latest(session: str) -> dict[str, Any] | None:
+def latest(session: str, conversation: str = "") -> dict[str, Any] | None:
     """The latest stored result of a session, whatever its turn (a turn run
-    again after a failure stores under the same turn), or None."""
+    again after a failure stores under the same turn), or None. A session
+    that holds none yet takes the latest result of its conversation, when
+    one is named: the work goes on there under another session."""
     found = results(session, 1)
-    return found[0] if found else None
+    if found:
+        return found[0]
+    if not conversation:
+        return None
+    for value in results():
+        if value.get("conversation") == conversation:
+            return value
+    return None
