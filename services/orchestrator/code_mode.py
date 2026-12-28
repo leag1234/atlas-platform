@@ -1605,7 +1605,6 @@ async def process_work(
                         else "",
                         seconds=left(WORK_CLOSING_SECONDS).wall_clock,
                         cost_left=limits.cost - Decimal(str(item.cout_eur)),
-                        changed=len(saved.get("saved_modified") or []),
                     )
                     item.steps.append(governed.step())
                     if engine_closing.decides:
@@ -1677,8 +1676,9 @@ async def process_work(
             selection.deliverable_pending = lambda: code_deliverable_pending(
                 request.user_text,
                 selection.group,
-                # An overwrite the person declined settles the request too.
-                [*tools.deliverables, *tools.not_published],
+                # An overwrite the person declined settles the request too, and
+                # so does a new version held for their approval.
+                [*tools.deliverables, *tools.not_published, *tools.proposed],
                 file_requested,
             )
             if os.environ.get("ATLAS_REMOTE_RUNNERS") == "1":
@@ -1911,6 +1911,13 @@ async def process_work(
             saved_first: dict[str, Any] | None = None
             closing: Any = None
             if governed is not None:
+                # The best examined version is the one saved, and the person
+                # is asked to approve a changed file once, for its final bytes.
+                await governed.before_save(
+                    tools,
+                    left(WORK_CLOSING_SECONDS).wall_clock,
+                    result.state == "done",
+                )
                 # The files the turn made are saved first: the last examination
                 # reads everything that is delivered. Then the evidence decides
                 # the state of the turn and its reply.
@@ -1937,7 +1944,6 @@ async def process_work(
                     stopped_words=stop_words(stopped, request.lang) if stopped else "",
                     seconds=left(WORK_CLOSING_SECONDS).wall_clock,
                     cost_left=limits.cost - model.spent,
-                    changed=len(saved_first.get("saved_modified") or []),
                 )
                 item.steps.append(governed.step())
             # A reply written from the evidence is the examiner's: no code

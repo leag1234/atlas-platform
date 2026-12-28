@@ -370,8 +370,10 @@ async def approved_overwrite(
     deadline: float,
     *,
     own: bool = False,
+    issued: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
     """An allowed overwrite approval for these effects, or None and the reason.
+    issued, when given, receives the approval as it was asked, allowed or not.
 
     own: the file was created in this turn, and this is Atlas's own next
     version of it (a retry after its self-check). Nobody had it before the
@@ -401,6 +403,8 @@ async def approved_overwrite(
     except ProjectError as error:
         detail = str(error.args[-1] if error.args else error)
         return None, "approval_failed: " + detail[:80]
+    if issued is not None:
+        issued.append(dict(approval))
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return None, "expired"
@@ -509,8 +513,15 @@ async def save_new_files(
 
 
 async def _export_and_save_new_files(
-    execution: Any, workspace: Any, tools: Any, base: Any, state: str = "done"
+    execution: Any,
+    workspace: Any,
+    tools: Any,
+    base: Any,
+    state: str = "done",
+    dry: bool = False,
 ) -> tuple[dict[str, Any], dict[str, bytes]]:
+    """dry: only read what the turn changed (report["modified"] and the
+    exported bytes); nothing is published."""
     from services.orchestrator import use_evidence
     from services.orchestrator.terminal_client import ProjectPublisher, VerifiedDocument
     from services.retrieval.project_identity import ProjectError
@@ -609,6 +620,8 @@ async def _export_and_save_new_files(
             # already a project file: saving it is an overwrite, with approval.
             report["modified"].append(path)
             continue
+        if dry:
+            continue
         content = contents.get(path)
         if content is None:
             report["skipped"].append({"path": path, "reason": "missing"})
@@ -702,6 +715,103 @@ async def _export_and_save_new_files(
     return report, contents
 
 
+async def modified_targets(
+    execution: Any, report: dict[str, Any], contents: dict[str, bytes]
+) -> list[tuple[str, dict[str, Any] | None, bytes | None]]:
+    """Each modified workspace path of a report with the project file it
+    stands for (None: no such file) and the bytes the turn wants to write."""
+    if not report.get("modified"):
+        return []
+    # Session base versions carry ids only, and files saved by earlier turns of
+    # the session are not in its base: resolve paths against the project files.
+    bases = await project_file_paths(execution)
+    status, folders = await execution.broker.public("GET", "folders")
+    items = list(folders.get("items", [])) if status == 200 else []
+    folder_ids = {str(f["id"]) for f in items}
+    default = await deliverables_folder(execution) or root_folder(items)
+    targets = report.get("targets") or {}
+    found: list[tuple[str, dict[str, Any] | None, bytes | None]] = []
+    for path in report.get("modified") or []:
+        placed = place(path, folder_ids, default)
+        key = targets.get(path) or (placed[0] + "/" + placed[1] if placed else None)
+        found.append((path, bases.get(key) if key else None, contents.get(path)))
+    return found
+
+
+def approval_pending(approval: dict[str, Any] | None, reason: str) -> bool:
+    """Whether an approval nobody answered during the wait can still be
+    answered: it was asked, and its own expiry has not passed."""
+    if approval is None or reason != "expired":
+        return False
+    from datetime import datetime, timezone
+
+    try:
+        expires = datetime.fromisoformat(str(approval.get("expires_at") or ""))
+    except ValueError:
+        return False
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    return expires > datetime.now(timezone.utc)
+
+
+def note_change(
+    report: dict[str, Any],
+    entry: dict[str, Any],
+    content: bytes,
+    reason: str,
+    approval: dict[str, Any] | None = None,
+) -> None:
+    """Record what became of a project file the turn changed: applied (no
+    reason), or not applied and why. The bytes the turn wants to write go to
+    the examiner when one runs on this turn (examiner_turn.changed)."""
+    from services.orchestrator import examiner_turn
+
+    code = reason.split(":", 1)[0].strip()
+    state = (
+        "applied"
+        if not reason
+        else "awaiting_approval"
+        if approval_pending(approval, code)
+        else "not_applied"
+    )
+    name = str(entry.get("relative_path") or "")
+    identifier = str((approval or {}).get("id") or "")
+    report.setdefault("changes", []).append(
+        {
+            "path": name,
+            "file_id": str(entry.get("file_id") or ""),
+            "state": state,
+            "reason": code,
+            "approval_id": identifier,
+        }
+    )
+    examiner_turn.changed(name, content, state, code, identifier)
+
+
+async def changed_files(
+    execution: Any, workspace: Any, tools: Any, base: Any
+) -> list[tuple[str, str, bytes]]:
+    """The project files the turn has changed in its workspace so far, each as
+    (workspace path, project path, the bytes the turn wants to write). Reads
+    only: nothing is saved and no approval is asked. A file whose bytes the
+    project already holds is not a change."""
+    if not enabled():
+        return []
+    report, contents = await _export_and_save_new_files(
+        execution, workspace, tools, base, dry=True
+    )
+    if not report.get("modified") or not contents:
+        return []
+    return [
+        (path, str(entry.get("relative_path") or ""), content)
+        for path, entry, content in await modified_targets(execution, report, contents)
+        if entry is not None
+        and content is not None
+        and entry.get("relative_path")
+        and entry.get("sha256") != hashlib.sha256(content).hexdigest()
+    ]
+
+
 async def save_modified_files(
     execution: Any, tools: Any, report: dict[str, Any], contents: dict[str, bytes]
 ) -> None:
@@ -714,28 +824,15 @@ async def save_modified_files(
     """
     from services.retrieval.project_identity import ProjectError
 
-    modified = report.get("modified") or []
-    if not modified:
+    if not report.get("modified"):
         return
-    # Session base versions carry ids only, and files saved by earlier turns of
-    # the session are not in its base: resolve paths against the project files.
-    bases = await project_file_paths(execution)
-    status, folders = await execution.broker.public("GET", "folders")
-    items = list(folders.get("items", [])) if status == 200 else []
-    folder_ids = {str(f["id"]) for f in items}
-    default = await deliverables_folder(execution) or root_folder(items)
     deadline = time.monotonic() + 300
-    targets = report.get("targets") or {}
-    for path in modified:
-        placed = place(path, folder_ids, default)
-        key = targets.get(path) or (placed[0] + "/" + placed[1] if placed else None)
-        entry = bases.get(key) if key else None
+    for path, entry, content in await modified_targets(execution, report, contents):
         if entry is None:
             report.setdefault("not_saved", []).append(
                 {"path": path, "reason": "no_base_file"}
             )
             continue
-        content = contents.get(path)
         if content is None:
             report.setdefault("not_saved", []).append(
                 {"path": path, "reason": "missing"}
@@ -758,6 +855,7 @@ async def save_modified_files(
             continue
         if not allowed_type(str(entry.get("relative_path"))):
             report.setdefault("not_saved", []).append({"path": path, "reason": "type"})
+            note_change(report, entry, content, "type")
             continue
         status, file = await execution.broker.public(
             "GET", "files/" + str(entry["file_id"])
@@ -766,11 +864,16 @@ async def save_modified_files(
             report.setdefault("not_saved", []).append(
                 {"path": path, "reason": "file_unavailable"}
             )
+            note_change(report, entry, content, "file_unavailable")
             continue
         effect = overwrite_effects(file, content)
-        approval, reason = await approved_overwrite(execution, tools, effect, deadline)
+        issued: list[dict[str, Any]] = []
+        approval, reason = await approved_overwrite(
+            execution, tools, effect, deadline, issued=issued
+        )
         if approval is None:
             report.setdefault("not_saved", []).append({"path": path, "reason": reason})
+            note_change(report, entry, content, reason, issued[0] if issued else None)
             continue
         boundary = "atlas-" + uuid4().hex
         body = b"".join(
@@ -812,6 +915,7 @@ async def save_modified_files(
                     + str(error.args[-1] if error.args else error)[:80],
                 }
             )
+            note_change(report, entry, content, "post_failed")
             continue
         if status != 201:
             report.setdefault("not_saved", []).append(
@@ -821,7 +925,9 @@ async def save_modified_files(
                     + str(version.get("error", "unknown"))[:80],
                 }
             )
+            note_change(report, entry, content, "post_failed")
             continue
+        note_change(report, entry, content, "")
         # A new version is not a publication receipt: it is reported on its own.
         report.setdefault("saved_modified", []).append(
             {
@@ -874,7 +980,7 @@ async def save_stopped_turn_files(
         "modified": [],
     }
     try:
-        report, _ = await _export_and_save_new_files(
+        report, contents = await _export_and_save_new_files(
             execution, workspace, tools, base, state
         )
     except Exception as error:  # noqa: BLE001 - the stopped turn says its status
@@ -882,6 +988,26 @@ async def save_stopped_turn_files(
             "work_save stopped_turn error=%s", type(error).__name__
         )
         return empty
+    from services.orchestrator import examiner_turn
+
+    try:
+        # What the turn changed in project files stays in its workspace: when
+        # an examination runs on this turn, it is recorded as not applied,
+        # with the bytes, to be examined.
+        examined = examiner_turn.current.get() is not None
+        for _, entry, content in (
+            await modified_targets(execution, report, contents) if examined else []
+        ):
+            if (
+                entry is not None
+                and content is not None
+                and entry.get("sha256") != hashlib.sha256(content).hexdigest()
+            ):
+                note_change(report, entry, content, "turn_stopped")
+    except Exception as error:  # noqa: BLE001 - the new files are saved all the same
+        logging.getLogger(__name__).warning(
+            "work_save stopped_turn_changes error=%s", type(error).__name__
+        )
     report["modified"] = []
     report["turn_state"] = state
     log_report(report)

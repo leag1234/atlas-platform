@@ -621,7 +621,9 @@ async def observe(
         *(_one(file, instruments, missing) for file in ordered[:FILES])
     )
     observation = Observation(
-        files=list(described), names=[file.name for file in ordered]
+        files=list(described),
+        names=[file.name for file in ordered],
+        states={file.name: file.state for file in ordered if file.state},
     )
     if len(ordered) > FILES:
         observation.cut = True
