@@ -10,6 +10,16 @@ existing check layers read to stand aside (governs).
 - At the start of the turn, while the workspace is prepared, the exam is
   written from the person's own messages (start: a task of its own, raised to
   the project's privacy level before its first call).
+- The files the person provided to the work are the session's base files
+  (the project files the Work session was given, each at the version the
+  turn started from). Their names are read while the exam is prepared
+  (Examination._provided) and told to the exam writer; their text is read
+  from the project's store when a judgement is about to run
+  (Examination.material: a few files, those the person's messages name
+  first, each bounded, within MATERIAL_SECONDS) and shown to the judge and
+  the second reader as given data, never as a deliverable. It follows the
+  privacy level as the delivered files do: it travels only in the calls
+  that carry them, and nothing is read for a turn limited to owned servers.
 - When the work has ended and its files are saved, the delivered files are
   described while the workspace still exists (Examination.observe), within
   ATLAS_EXAMINER_OBSERVE_SECONDS and never beyond the turn's own time. This
@@ -72,6 +82,7 @@ from services.orchestrator.examiner import (
     Exam,
     FailedCall,
     FileObservation,
+    Material,
     Observation,
     Pages,
     Reply,
@@ -113,6 +124,15 @@ BUDGET_MAX_EUR = Decimal("0.10")
 BUDGET_FILES_MAX_EUR = Decimal("0.30")
 STANDING_FILES = 12
 COPY_FAILED = "ATLAS_EXAMINER_COPY_FAILED"
+# The files the person provided (the session's base files): how many are
+# looked up by name, how long that may take, how many requests at a time; and
+# for the few whose text the judge is shown, the bytes read of each and the
+# time their reading may take in all.
+PROVIDED_LISTED = 40
+PROVIDED_SECONDS = 10.0
+PROVIDED_REQUESTS = 4
+MATERIAL_BYTES = 8 * 1024 * 1024
+MATERIAL_SECONDS = 20.0
 
 Complete = Callable[[dict[str, Any], float], Awaitable[dict[str, Any]]]
 
@@ -546,8 +566,16 @@ class ProductInstruments:
                     error.errors(include_input=False, include_url=False), default=str
                 )[:400]
             }
+        from services.orchestrator.examiner_observe import STEP_READ
+
+        # Each step's text is compared with the step before it: more of the
+        # page is read than a writer's own use of it reports.
         result = await app_render.use(
-            content, validated, list(use_tools.READ_ALL), seconds
+            content,
+            validated,
+            list(use_tools.READ_ALL),
+            seconds,
+            step_text=STEP_READ,
         )
         if result.get("error") == "app_runtime_unavailable":
             return {
@@ -626,6 +654,19 @@ class ProductInstruments:
                 + ("; stopped at its time limit" if result.get("timed_out") else ""),
             )
         return None
+
+
+# ---- what the person provided ----------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Provided:
+    """A file the person provided to the work: a base file of the session,
+    by its project path, at the version the turn started from."""
+
+    name: str
+    file_id: str
+    version_id: str
 
 
 # ---- what the turn delivered -----------------------------------------------------
@@ -785,8 +826,19 @@ class Examination:
         *,
         complete: Complete | None = None,
         conversation: str = "",
+        base: Sequence[Any] = (),
     ) -> None:
         self.messages = list(messages)
+        # The session's base files (file and version identifiers): what the
+        # person provided to the work.
+        self.base = [
+            (str(version["file_id"]), str(version["version_id"]))
+            for version in base
+            if isinstance(version, dict)
+            and version.get("file_id")
+            and version.get("version_id")
+        ]
+        self.shown: Material | None = None
         # What the turn's own history holds of the person's messages, and the
         # earlier ones it lacks because their turns did not complete (_said).
         self.heard = list(messages)
@@ -815,6 +867,9 @@ class Examination:
         self.in_turn = Decimal(0)
         self.said: asyncio.Task[None] = asyncio.create_task(
             self._said(), name="examiner-messages"
+        )
+        self.provided: asyncio.Task[list[Provided]] = asyncio.create_task(
+            self._provided(), name="examiner-provided"
         )
         self.exam: asyncio.Task[Exam | None] = asyncio.create_task(
             self._exam(), name="examiner-exam"
@@ -878,6 +933,85 @@ class Examination:
         self.messages = [text for _, text, _ in asked]
         self.turn = max(1, len(self.messages))
 
+    async def _provided(self) -> list[Provided]:
+        """The files the person provided, by name: the first PROVIDED_LISTED
+        base files of the session, read from the project within
+        PROVIDED_SECONDS. A file that cannot be looked up is left out. Never
+        raises."""
+        if not self.base:
+            return []
+        gate = asyncio.Semaphore(PROVIDED_REQUESTS)
+
+        async def one(file_id: str, version_id: str) -> Provided | None:
+            async with gate:
+                status, file = await self.broker.public("GET", "files/" + file_id)
+            name = file.get("relative_path") if status == 200 else None
+            if not isinstance(name, str) or not name:
+                return None
+            return Provided(name, file_id, version_id)
+
+        try:
+            async with asyncio.timeout(PROVIDED_SECONDS):
+                found = await asyncio.gather(
+                    *(one(*version) for version in self.base[:PROVIDED_LISTED]),
+                    return_exceptions=True,
+                )
+        except Exception as error:  # noqa: BLE001 - examined without them
+            log.warning("examiner_provided_unread error=%s", type(error).__name__)
+            return []
+        return [item for item in found if isinstance(item, Provided)]
+
+    async def material(self) -> Material | None:
+        """The provided files as the judge is shown them, read once per turn
+        (a base version never changes): the text of the first
+        examiner_observe.MATERIAL_FILES, the ones the person's messages name
+        first, each read from the project's store within MATERIAL_BYTES; the
+        others by name. A file that cannot be read says so. None when the
+        person provided nothing, or when no independent reader may be asked
+        at this level (nothing is read then). Never raises."""
+        from services.orchestrator import examiner_observe
+
+        if self.shown is not None:
+            return self.shown
+        if not self.base or privacy.owned_only():
+            return None
+        try:
+            listed = await self.provided
+        except Exception:  # noqa: BLE001 - examined without them
+            return None
+        if not listed:
+            return None
+        said = "\n".join(self.messages).casefold()
+
+        def named(item: Provided) -> bool:
+            # The person names the file they speak of: its path or its name.
+            path = item.name.casefold()
+            return path in said or PurePosixPath(path).name in said
+
+        ordered = sorted(listed, key=lambda item: not named(item))
+        chosen = ordered[: examiner_observe.MATERIAL_FILES]
+
+        async def one(item: Provided) -> FileObservation:
+            try:
+                content = await self.broker.content(
+                    item.file_id, item.version_id, MATERIAL_BYTES
+                )
+            except Exception as error:  # noqa: BLE001 - said in the observation
+                return examiner_observe.unread(item.name, examiner.cause_of(error))
+            return await examiner_observe.provided(item.name, bytes(content))
+
+        try:
+            async with asyncio.timeout(MATERIAL_SECONDS):
+                files = list(await asyncio.gather(*(one(item) for item in chosen)))
+        except TimeoutError:
+            files = [examiner_observe.unread(item.name, "timeout") for item in chosen]
+        left_out = [item.name for item in ordered[len(chosen) :]]
+        more = len(self.base) - len(listed)
+        if more > 0:
+            left_out.append(f"({more} more, not looked up)")
+        self.shown = Material(files, left_out)
+        return self.shown
+
     def unheard(self) -> list[str]:
         """The person's earlier messages that the turn's own history does not
         hold because their turns failed, stopped or were set aside, oldest
@@ -899,7 +1033,12 @@ class Examination:
         privacy.elevate(self.project_privacy)
         self.level = privacy.current()
         try:
-            return await examiner.write_exam(self.messages, self.caller, self.usage)
+            # The names of the files the person provided, when there are any
+            # (their lookup is bounded: the exam never waits longer).
+            names = [item.name for item in await self.provided]
+            return await examiner.write_exam(
+                self.messages, self.caller, self.usage, provided=names
+            )
         finally:
             self.exam_seconds = time.monotonic() - started
 
@@ -1111,6 +1250,7 @@ class Examination:
                             earlier=earlier,
                             usage=self.usage,
                             judge_seconds=JUDGEMENT_SECONDS - 120,
+                            material=await self.material(),
                         )
                     result.seconds = time.monotonic() - self.started
         except TimeoutError:
@@ -1174,10 +1314,15 @@ def person_texts(request: Any) -> list[str]:
 
 
 def start(
-    request: Any, broker: Any, session: str, saved_reply: str | None = None
+    request: Any,
+    broker: Any,
+    session: str,
+    saved_reply: str | None = None,
+    base: Sequence[Any] | None = None,
 ) -> Examination | None:
     """Begin the examination of a Work turn, or None when the examiner is off
-    (or the turn only acknowledges a saved memory). Never raises."""
+    (or the turn only acknowledges a saved memory). base: the session's base
+    files, what the person provided to the work. Never raises."""
     chosen = mode()
     if chosen == "off" or saved_reply is not None:
         return None
@@ -1203,8 +1348,11 @@ def start(
                 session,
                 request=request,
                 conversation=conversation,
+                base=base or (),
             )
-        return Examination(said, writer, broker, session, conversation=conversation)
+        return Examination(
+            said, writer, broker, session, conversation=conversation, base=base or ()
+        )
     except Exception as error:  # noqa: BLE001 - shadow: the turn never sees it
         log.warning("examiner_start_failed error=%s", type(error).__name__)
         return None

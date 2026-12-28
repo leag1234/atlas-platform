@@ -4,7 +4,10 @@
    seeing the work, then audited against the person's words by a second model
    (write_exam).
 2. When the turn ends, code describes every delivered file without judging it
-   (examiner_observe.observe: the observation).
+   (examiner_observe.observe: the observation). The files the person provided
+   to the work are read too, as given data in a section of their own
+   (Material): the exam writer knows them by name only, the judge and the
+   second reader read their text, bounded, and nobody judges them.
 3. A model of another family than the writer judges each check of the exam by
    reading the observation; it may use the files through instruments, by
    structured actions only (a workbook what-if, steps on a web page, a look at
@@ -183,8 +186,10 @@ a real browser, test runs). Read it in full before anything else. Then you work 
              or CSS selector of the element>", "value": "..."}, {"action": "click", "target": "..."},
              {"action": "key", "target": "...", "value": "Enter"}, {"action": "reload"}]}}
    OPERATES a delivered web page in a real browser without network, from a fresh load: runs the steps in order and
-   returns the visible text, the field values and the stored data after each step, with page errors and dialogs.
-   Stored data survives a reload step. Use the fields and texts listed in the observation.
+   returns, for each step, what it changed since the step before it (lines of the visible text added, removed or
+   changed, field values, stored data), then the visible text, the field values and the stored data after the last
+   step, with page errors and dialogs. Stored data survives a reload step. Use the fields and texts listed in the
+   observation.
 {"look": {"file": "<delivered file>", "page": 1, "question": "..."}}  a vision model looks at one delivered image, or
    at one rendered page of a delivered document, deck, workbook or PDF ("page" counts from 1), and answers a precise
    question. One aspect per question.
@@ -203,6 +208,8 @@ How to judge:
 - "not_proven": you could not establish it either way (a part of the observation that could not be made, an action
   answered as unavailable, nothing to operate it with). Say why.
 - Figures are compared exactly. For a behaviour check, really make the change and report before and after.
+- A section "MATERIAL PROVIDED BY THE PERSON", when the observation has one, holds files the person gave to the
+  work: given data to compare the delivered files with, never a deliverable and never graded.
 - You do not have the assistant's written reply: grade the files only. One verdict per exam check.
 - Rounds are limited: use actions only for what the observation does not already show."""
 
@@ -237,6 +244,27 @@ EARLIER_NOTE = (
     "EARLIER DELIVERIES (files delivered after an earlier message and not "
     "delivered again since: described as they were then; no action reaches them)"
 )
+# The head of the section that holds the files the person provided to the
+# work (Material), in the observation the judge and the second reader read.
+MATERIAL_NOTE = (
+    "MATERIAL PROVIDED BY THE PERSON (files the person gave to the work, read "
+    "as they stood before this turn: given data to compare the delivered files "
+    "with, never a deliverable and never judged; no action reaches them; a "
+    "check that depends on a part of this material that is cut, not shown or "
+    "could not be read is not_proven)"
+)
+# Said to the exam writer with the names of the provided files, after the
+# person's messages.
+PROVIDED_NOTE = (
+    "FILES THE PERSON PROVIDED WITH THIS WORK (names only: you do not see what "
+    "they hold, and the exam is still written from the person's words alone. "
+    "When the person asks for something taken from one of these files, a check "
+    "may require that the result agrees with that file, which the grader will "
+    "read; never guess what a file holds):"
+)
+# The names of provided files the exam writer is told, each bounded.
+MAX_PROVIDED_NAMES = 40
+NAME_CHARACTERS = 200
 NOTHING_DELIVERED = "nothing was delivered"
 NOT_UNDERSTOOD = (
     "[reply not understood: send one JSON object with what_if, app, look or verdicts]"
@@ -434,6 +462,10 @@ class Observation:
     # How each changed version of an existing project file stands, by name
     # (Delivered.state); empty when every file is a new one.
     states: dict[str, str] = field(default_factory=dict)
+    # The files the person provided to the work, as given data (Material):
+    # the text of those shown, and the names of those that are not.
+    material: list[FileObservation] = field(default_factory=list)
+    material_left_out: list[str] = field(default_factory=list)
 
     def text(self) -> str:
         names = sorted(self.names or [item.name for item in self.files])
@@ -450,7 +482,26 @@ class Observation:
         parts.extend(item.text for item in self.files)
         if self.tests:
             parts.append(self.tests)
+        if self.material or self.material_left_out:
+            # Apart from what is delivered, and after it: given data.
+            parts.append(MATERIAL_NOTE)
+            parts.extend(item.text for item in self.material)
+            if self.material_left_out:
+                parts.append(
+                    f"... {len(self.material_left_out)} more provided file(s) are "
+                    f"not shown here: {self.material_left_out}"
+                )
         return "\n\n".join(parts)
+
+
+@dataclass
+class Material:
+    """The files the person provided to the work, read as given data: the
+    text of the first ones (bounded, each cut said in its text; a file that
+    could not be read says so), and the names of those not shown."""
+
+    files: list[FileObservation] = field(default_factory=list)
+    left_out: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -498,6 +549,8 @@ class Result:
     retried_calls: list[FailedCall] = field(default_factory=list)
     observe_seconds: float = 0.0
     judge_seconds: float = 0.0
+    # How many files the person provided were shown to the judge as given data.
+    provided: int = 0
 
     def record(self) -> dict[str, Any]:
         """The whole result as JSON data (the store's body)."""
@@ -561,6 +614,7 @@ def counts(result: Result) -> dict[str, Any]:
         "cost_eur": str(result.cost_eur),
         "seconds": round(result.seconds, 1),
         "files": result.files,
+        "provided_files": result.provided,
         "formats": sorted(set(result.formats)),
         "observation_chars": len(result.observation),
         "could_not_run": sorted(set(result.could_not_run)),
@@ -717,10 +771,13 @@ async def write_exam(
     usage: Usage,
     *,
     seconds: float = CALL_SECONDS * 2,
+    provided: Sequence[str] = (),
 ) -> Exam | None:
     """The exam, written from the person's messages alone and audited against
     them by the second reader. None when it could not be written; when only
-    the audit failed, the draft stands (and the failed call is recorded)."""
+    the audit failed, the draft stands (and the failed call is recorded).
+    provided names the files the person gave to the work: the exam writer and
+    the auditor are told that they exist, by name only."""
     said = person_messages(messages)
     if not said:
         return None
@@ -728,6 +785,17 @@ async def write_exam(
     user = "\n\n".join(
         f"Message {number}:\n{message}" for number, message in enumerate(said, 1)
     )
+    names = [str(name)[:NAME_CHARACTERS] for name in provided if name]
+    listed = names[:MAX_PROVIDED_NAMES]
+    if listed:
+        more = len(names) - len(listed)
+        user += (
+            "\n\n"
+            + PROVIDED_NOTE
+            + "\n"
+            + "\n".join(f"- {name}" for name in listed)
+            + (f"\n... and {more} more" if more else "")
+        )
     reply = await _ask(
         model,
         usage,
@@ -747,6 +815,7 @@ async def write_exam(
     awaits = awaited if isinstance(awaited, bool) else None
     payload = {
         "person_messages": said,
+        **({"files_the_person_provided": listed} if listed else {}),
         "draft_exam": [asdict(check) for check in draft],
     }
     audit = await _ask(
@@ -868,6 +937,23 @@ def failures(result: Result) -> list[dict[str, Any]]:
             }
         )
     return found
+
+
+def proven(result: Result) -> list[dict[str, Any]]:
+    """The proven checks of a result, as the writer of a repair is given
+    them: what must remain true while the failed ones are repaired."""
+    if result.exam is None:
+        return []
+    by_id = {check.id: check for check in result.exam.checks}
+    return [
+        {
+            "id": verdict.id,
+            "must_be_true": by_id[verdict.id].statement,
+            "expected": by_id[verdict.id].expected,
+        }
+        for verdict in result.verdicts
+        if verdict.status == "proven" and verdict.id in by_id
+    ]
 
 
 def evidence(result: Result) -> list[dict[str, Any]]:
@@ -1459,6 +1545,7 @@ async def examine(
     observe_seconds: float = OBSERVE_SECONDS,
     judge_seconds: float = JUDGE_SECONDS,
     standing: str | None = None,
+    material: Material | None = None,
 ) -> Result:
     """Examine what was delivered for the person's messages. Never raises.
 
@@ -1468,8 +1555,14 @@ async def examine(
     goes), else made here. deliverable_asked: whether the latest message asks
     for a file, when the caller knows; unknown, the exam says. earlier: the
     observations of files delivered after earlier messages and not delivered
-    again. usage: the calls already made for this examination."""
-    from services.orchestrator.examiner_observe import format_of, observe
+    again. usage: the calls already made for this examination. material: the
+    files the person provided to the work, already read (given data shown to
+    the judge and the second reader in a section of the observation)."""
+    from services.orchestrator.examiner_observe import (
+        format_of,
+        observe,
+        with_material,
+    )
 
     started = time.monotonic()
     usage = usage if usage is not None else Usage()
@@ -1491,6 +1584,10 @@ async def examine(
     if observation is None:
         observation = await observe(files, instruments, observe_seconds)
         observed_in = time.monotonic() - started
+    unread: list[str] = []
+    if material is not None:
+        with_material(observation, material)
+        unread = ["material:unreadable" for item in material.files if item.unreadable]
     judging = time.monotonic()
     verdicts, summary, rounds, could_not_run = await judge(
         exam,
@@ -1515,12 +1612,13 @@ async def examine(
         failed_calls=list(usage.failed),
         cost_eur=usage.cost_eur,
         seconds=time.monotonic() - started,
-        could_not_run=[*observation.could_not_run, *could_not_run],
+        could_not_run=[*observation.could_not_run, *unread, *could_not_run],
         formats=[format_of(file.name) for file in files],
         files=len(files),
         retried_calls=list(usage.retried),
         observe_seconds=observed_in,
         judge_seconds=time.monotonic() - judging,
+        provided=len(observation.material),
     )
 
 

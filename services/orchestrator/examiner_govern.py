@@ -16,18 +16,31 @@ turn's time and budget allow; the state of the work survives a failed turn.
   reserve of time and budget kept from the loop's share (loop_limits).
 - Repair on evidence. Each confirmed failure goes back to the writer with
   what was expected and what was observed, while the turn can afford a
-  repair, another examination and the reply (affordable). After a repair the
-  result is examined again in full. Repairs stop when a round proves no more
-  critical check than the examination it answers, when every failed check
-  was already sent back REPAIR_SENDS times (a check the writer cannot fix is
-  not asked again and again), when repairs and their examinations have
-  taken REPAIR_SHARE of the loop's time or cost, or when the envelope is
-  spent. The first repair is not counted against that share.
-- The best examined version is kept. When the last examined version proves
-  fewer critical checks than an earlier one, the earlier bytes are published
-  again as the current version of the file (the publisher keeps what it
-  published), and the evidence says so; when that cannot be done, the last
-  version stays and the record says that the better one was not restored.
+  repair, another examination and the reply (affordable). The request also
+  lists the checks the same examination proved, as conditions that must
+  remain true: a writer told only what failed repairs that check alone, and
+  made a guide fit its page by breaking the order of its parts. After a
+  repair the result is examined again in full. A check that was proven in
+  the examination a repair answered and fails after it is a regression: it
+  goes back once, named as broken by the last change, with the checks still
+  failed that may go back. Repairs stop when a round proves no more
+  critical check than the examination it answers and broke nothing that was
+  never sent back (trading one failure for another is not the end of the
+  repair), when every failed check was already sent back REPAIR_SENDS times
+  (a check the writer cannot fix is not asked again and again), when repairs
+  and their examinations have taken REPAIR_SHARE of the loop's time or cost,
+  or when the envelope is spent. The first repair is not counted against
+  that share.
+- The best examined version is kept (_rank): the one that proves the most
+  critical checks and, between versions that prove as many, the one that
+  keeps the most of what the turn's first examination proved (a repair must
+  not cost the person something they already had); the earliest when they
+  are still equal. When that is not the last examined version, its bytes
+  are published again as the current version of the file (the publisher
+  keeps what it published), and the evidence says so, with the checks the
+  later version no longer met when that decided; when it cannot be done, the
+  last version stays and the record says that the better one was not
+  restored.
 - The existing check layers stand aside while the examiner rules
   (examiner_turn.governs). It does not rule, and they work as before, when no
   independent model may be asked at the turn's privacy level, from a final
@@ -50,6 +63,17 @@ turn's time and budget allow; the state of the work survives a failed turn.
   not_applicable and a result that only restates what earlier turns left
   leave the turn's own outcome as it was. The examiner's own state is kept
   as it is in the event and the store, beside the outcome reported.
+- A turn that delivered nothing new while an earlier examined result of the
+  session exists says what is true of the files that exist (Standing): first
+  that the request was not carried out and that the project files are as
+  they were, then what the earlier evidence proved of them, then the checks
+  the new request added, as not done. It never lists as failed the checks
+  the existing files still meet. The examiner's own state for the turn
+  stays what it is (failed: nothing was delivered although a file was
+  asked), and the turn ends failed as before.
+- The plan the person sees closes on what the examiner reported
+  (work_plan.examined): finished when a usable result was delivered, stopped
+  when nothing usable or nothing new was.
 - The reply is written from the evidence: one call of the turn's own model
   reads the evidence table and the writer's draft, then code adds a status
   block made of counts and of the statements of the checks that failed or
@@ -96,6 +120,7 @@ from services.orchestrator.examiner import (
     Exam,
     FailedCall,
     FileObservation,
+    Material,
     Result,
     Verdict,
 )
@@ -177,10 +202,23 @@ REPAIR = (
     "The delivered result was examined against the definition of done before "
     "your answer was accepted, and it does not pass. Each check below failed: "
     "what must be true, what was expected, and what the examiner observed in "
-    "the delivered files.\n{failures}\nRepair the files so that every check "
-    "holds, each one where it is:\n{files}\nThen answer. Change only what the "
-    "failed checks need: what already holds must stay as it is. The result "
-    "will be examined again in full."
+    "the delivered files.\n{failures}\n{regressed}{kept}Repair the files so "
+    "that every check holds, each one where it is:\n{files}\nThen answer. "
+    "Change only what the failed checks need: what already holds must stay as "
+    "it is. The result will be examined again in full."
+)
+# Said with the failed checks that the last repair broke.
+REPAIR_REGRESSED = (
+    'The checks marked "regression" were proven before your last change and '
+    "fail now: that change broke them. Put them right again without undoing "
+    "what the change repaired.\n"
+)
+REGRESSION = "proven before your last change, failing after it"
+# Said with the checks the same examination proved: the conditions of a repair.
+REPAIR_KEPT = (
+    "These checks are proven on the same files. They are conditions of the "
+    "repair: each must remain true. Fix the failed checks without breaking "
+    "these.\n{proven}\n"
 )
 # How each examined file is repaired, by how it reached the examiner.
 REPAIR_PUBLISHED = "published in this turn: publish it again under the same name"
@@ -253,6 +291,9 @@ path and nothing about where the links are.
 - When "the_person_receives" says files, the work is delivered: never call it failed, stopped or not completed \
 because a check failed or could not be verified. Say what is delivered, then what does not meet the request. Only \
 when it says nothing usable do you say that the work did not produce a usable result, and why.
+- When "the_person_receives" says nothing new, say first that this request was not carried out and that the \
+existing files are as they were before it; then, briefly, what the earlier examination showed of those files, and \
+what was asked now and is not done. Never present the existing files as failed, missing or changed.
 - Name plainly each check that failed or could not be verified, and why, in the person's own terms: no check \
 identifier, no technical vocabulary of the examination.
 - When an earlier version was put back because it passed more checks, say so in one sentence.
@@ -306,8 +347,9 @@ class Closing:
     # only case in which the examiner ends the turn failed.
     nothing_usable: bool = False
     # The outcome the person is told, beside the examiner's own state:
-    # "proven", "delivered_with_open_checks", "nothing_usable", or "own"
-    # when the turn's own outcome stands.
+    # "proven", "delivered_with_open_checks", "nothing_usable", "nothing_new"
+    # (nothing delivered in this turn, the files an earlier turn left stand
+    # as they were examined), or "own" when the turn's own outcome stands.
     reported: str = "own"
 
 
@@ -321,6 +363,20 @@ class Proposal:
     folder: dict[str, Any]
     strategy: str
     versions: list[str]
+
+
+@dataclass
+class Standing:
+    """What is true of the files that exist when a turn delivered nothing
+    new: what an earlier turn's evidence says of them (the statements of its
+    exam, by status), and what this turn's request added and did not do."""
+
+    files: list[str]
+    proven: list[str]
+    failed: list[str]
+    unproven: list[str]
+    # The checks that stem from the person's latest message.
+    asked: list[str]
 
 
 def key_of(files: Sequence[Delivered]) -> frozenset[str]:
@@ -347,17 +403,27 @@ def repair_request(
     result: Result,
     files: dict[str, str] | None = None,
     only: Sequence[str] | None = None,
+    regressed: Sequence[str] = (),
 ) -> str:
-    """What the writer is told with a result that failed checks; files says,
-    for each examined file, how it is repaired; only names the failed checks
-    that go back (all of them when None)."""
+    """What the writer is told with a result that failed checks: the failed
+    checks, then the checks the same examination proved, as conditions that
+    must remain true. files says, for each examined file, how it is repaired;
+    only names the failed checks that go back (all of them when None);
+    regressed, those the last repair broke, said as such."""
     failures = [
-        failure
+        {**failure, "regression": REGRESSION} if failure["id"] in regressed else failure
         for failure in examiner.failures(result)
         if only is None or failure["id"] in only
     ]
+    proven = examiner.proven(result)
     return REPAIR.format(
         failures=json.dumps(failures, ensure_ascii=False, indent=1),
+        regressed=REPAIR_REGRESSED
+        if any("regression" in failure for failure in failures)
+        else "",
+        kept=REPAIR_KEPT.format(proven=json.dumps(proven, ensure_ascii=False, indent=1))
+        if proven
+        else "",
         files=json.dumps(files or {}, ensure_ascii=False, indent=1),
     )
 
@@ -367,6 +433,94 @@ def usable(final: Examined) -> bool:
     delivered file that the observation did not find impossible to open."""
     unreadable = {item.name for item in final.result.observed if item.unreadable}
     return any(file.name not in unreadable for file in final.files)
+
+
+def files_left(previous: dict[str, Any]) -> list[str]:
+    """The files a stored result says exist: those its turn delivered, else
+    the ones it kept from earlier turns."""
+    for kept in ("delivered", "standing"):
+        listed = previous.get(kept)
+        names = [
+            str(item.get("name"))
+            for item in (listed if isinstance(listed, list) else [])
+            if isinstance(item, dict) and item.get("name")
+        ]
+        if names:
+            return names
+    return []
+
+
+def standing_state(
+    previous: dict[str, Any] | None, result: Result, messages: int
+) -> Standing | None:
+    """What stands when this turn delivered nothing although a file was
+    asked (result) and the session's latest stored result (previous) holds a
+    judgement of files that exist; None otherwise. messages is the number of
+    the person's messages: a check of this turn's exam that stems from the
+    last one is what the new request added."""
+    if result.reason != "nothing_delivered" or not isinstance(previous, dict):
+        return None
+    files = files_left(previous)
+    raw_exam = previous.get("exam")
+    checks = raw_exam.get("checks") if isinstance(raw_exam, dict) else None
+    statements = {
+        str(check.get("id")): str(check.get("statement") or "").strip()
+        for check in (checks if isinstance(checks, list) else [])
+        if isinstance(check, dict)
+    }
+    by_status: dict[str, list[str]] = {status: [] for status in examiner.STATUSES}
+    verdicts = previous.get("verdicts")
+    for verdict in verdicts if isinstance(verdicts, list) else []:
+        if not isinstance(verdict, dict):
+            continue
+        statement = statements.get(str(verdict.get("id")))
+        status = str(verdict.get("status"))
+        if statement and status in by_status:
+            by_status[status].append(statement)
+    if not files or not any(by_status.values()):
+        return None
+    known = set(by_status["proven"])
+    asked = [
+        check.statement.strip()
+        for check in (result.exam.file_checks() if result.exam is not None else [])
+        # In the same words as a check the existing files already prove: not
+        # something the new request added.
+        if check.turn >= messages and check.statement.strip() not in known
+    ]
+    return Standing(
+        files, by_status["proven"], by_status["failed"], by_status["not_proven"], asked
+    )
+
+
+def standing_block(language: str, standing: Standing, stopped: str = "") -> str:
+    """The status of a turn that delivered nothing new, in the person's
+    language: first that the request was not carried out and that the
+    project files are as they were; then the state of the existing files as
+    last examined, with the checks that failed or could not be verified
+    then; then what the new request asked, as not done."""
+    from packages.addressing import addressed_table
+    from services.orchestrator.work_progress import PLAN_LABELS
+
+    words = addressed_table(PLAN_LABELS.get(language, PLAN_LABELS["en"]), language)
+    total = len(standing.proven) + len(standing.failed) + len(standing.unproven)
+    lines = [
+        words["examined_nothing_new"],
+        words["examined_standing_counts"].format(
+            proven=len(standing.proven),
+            total=total,
+            failed=len(standing.failed),
+            open=len(standing.unproven),
+        ),
+    ]
+    for key, statements in (
+        ("examined_failed_item", standing.failed),
+        ("examined_open_item", standing.unproven),
+        ("examined_not_done_item", standing.asked),
+    ):
+        lines.extend("- " + words[key].format(statement=item) for item in statements)
+    if stopped:
+        lines.append(words["examined_stopped"].format(reason=stopped))
+    return "\n".join(lines)
 
 
 def state_of_work(previous: dict[str, Any] | None) -> str:
@@ -404,18 +558,7 @@ def state_of_work(previous: dict[str, Any] | None) -> str:
         else:
             unproven.append(entry)
     delivered = previous.get("delivered")
-    names = [
-        str(item.get("name"))
-        for item in (delivered if isinstance(delivered, list) else [])
-        if isinstance(item, dict) and item.get("name")
-    ]
-    if not names:
-        standing = previous.get("standing")
-        names = [
-            str(item.get("name"))
-            for item in (standing if isinstance(standing, list) else [])
-            if isinstance(item, dict) and item.get("name")
-        ]
+    names = files_left(previous)
     stopped = str(previous.get("stop_reason") or "")
     ended = str(previous.get("terminal") or "")
     ended = "" if ended == "completed" else ended
@@ -462,6 +605,7 @@ def status_block(
     stopped: str = "",
     awaiting: Sequence[str] = (),
     unapplied: Sequence[str] = (),
+    unkept: Sequence[str] = (),
 ) -> str:
     """The status code adds to the reply: counts, then the statement of each
     check that failed or could not be verified, in the person's language
@@ -508,11 +652,20 @@ def status_block(
                     lines.append(
                         "- " + words[key].format(statement=check.statement.strip())
                     )
+    # unkept: what the later version no longer met, when that is why the
+    # earlier one is the better (it proved as many critical checks).
+    checks = "; ".join(unkept)
     if restored:
-        lines.append(words["examined_restored"].format(files=", ".join(restored)))
+        lines.append(
+            words["examined_restored_lost" if unkept else "examined_restored"].format(
+                files=", ".join(restored), checks=checks
+            )
+        )
     if not_restored:
         lines.append(
-            words["examined_not_restored"].format(files=", ".join(not_restored))
+            words[
+                "examined_not_restored_lost" if unkept else "examined_not_restored"
+            ].format(files=", ".join(not_restored), checks=checks)
         )
     if stopped and examiner.judged(result):
         lines.append(words["examined_stopped"].format(reason=stopped))
@@ -538,6 +691,7 @@ class Governed(Examination):
         request: Any = None,
         complete: Complete | None = None,
         conversation: str = "",
+        base: Sequence[Any] = (),
     ) -> None:
         super().__init__(
             messages,
@@ -546,6 +700,7 @@ class Governed(Examination):
             session,
             complete=complete,
             conversation=conversation,
+            base=base,
         )
         self.collector.previews = {}
         self.language = str(getattr(request, "lang", "") or "en")
@@ -566,6 +721,11 @@ class Governed(Examination):
         # How many times each failed check went back to the writer, and the
         # loop's envelope with what repairs started from (time, spend).
         self.sent: dict[str, int] = {}
+        # The checks a repair broke that went back as regressions, and what
+        # the version replaced by an earlier one no longer met of what the
+        # first examination proved, when that decided (statements).
+        self.regressions: list[str] = []
+        self.unkept: list[str] = []
         self.envelope: tuple[float, Decimal] | None = None
         self.repair_from: tuple[float, Decimal] | None = None
         self.repair_stop = ""
@@ -613,6 +773,19 @@ class Governed(Examination):
         self.final: Examined | None = None
         self.closing: Closing | None = None
         governing.set(self)
+        # A run of the turn made again reports for itself.
+        self._tell_plan("")
+
+    @staticmethod
+    def _tell_plan(reported: str) -> None:
+        """The plan the person sees closes on what the examiner reported
+        (work_plan.ChatPlan.finish). Never raises."""
+        try:
+            from services.orchestrator import work_plan
+
+            work_plan.examined(reported)
+        except Exception as error:  # noqa: BLE001 - the plan closes as before
+            log.warning("examiner_plan_untold error=%s", type(error).__name__)
 
     @property
     def rules(self) -> bool:
@@ -910,10 +1083,15 @@ class Governed(Examination):
             for failure in failures
             if self.sent.get(str(failure["id"]), 0) < REPAIR_SENDS
         ]
+        # What the last repair broke, and of it what never went back: a
+        # repair that traded one failure for another is not over.
+        broken = self._broken(examined)
+        fresh = [identifier for identifier in broken if not self.sent.get(identifier)]
         reason = ""
         if (
             self.handed is not None
             and examined.proven_critical <= self.handed.proven_critical
+            and not fresh
         ):
             reason = "no_critical_check_gained"
         elif not again:
@@ -940,6 +1118,7 @@ class Governed(Examination):
             self.sent[identifier] = self.sent.get(identifier, 0) + 1
         self.handed = examined
         self.repairs += 1
+        self.regressions.extend(fresh)
         log.warning(
             json.dumps(
                 {
@@ -947,11 +1126,81 @@ class Governed(Examination):
                     "repairs": self.repairs,
                     "failed": len(failures),
                     "sent": len(again),
+                    "regressions": len(fresh),
                     "proven_critical": examined.proven_critical,
                 }
             )
         )
-        return repair_request(examined.result, self._how_repaired(examined), again)
+        return repair_request(
+            examined.result, self._how_repaired(examined), again, broken
+        )
+
+    def _broken(self, examined: Examined) -> list[str]:
+        """The checks the last repair broke: proven in the examination its
+        request came from, failed in this one."""
+        if self.handed is None or self.handed is examined:
+            return []
+        before = {
+            verdict.id
+            for verdict in self.handed.result.verdicts
+            if verdict.status == "proven"
+        }
+        return [
+            verdict.id
+            for verdict in examined.result.verdicts
+            if verdict.status == "failed" and verdict.id in before
+        ]
+
+    def _first_proven(self) -> set[str]:
+        """What the turn's first judged examination proved: what the person
+        had before any repair."""
+        for examined in self.examined:
+            if examiner.judged(examined.result):
+                return {
+                    verdict.id
+                    for verdict in examined.result.verdicts
+                    if verdict.status == "proven"
+                }
+        return set()
+
+    def _rank(self, examined: Examined) -> tuple[int, int]:
+        """How good an examined version is: the critical checks it proves,
+        then how much it keeps of what the first examination proved."""
+        first = self._first_proven()
+        return (
+            examined.proven_critical,
+            sum(
+                1
+                for verdict in examined.result.verdicts
+                if verdict.status == "proven" and verdict.id in first
+            ),
+        )
+
+    def _best(self, last: Examined) -> Examined:
+        """The best examined version of the turn (the module's description):
+        the last one unless an earlier one ranks higher, the earliest of
+        those. When the earlier one proves as many critical checks, what the
+        last one no longer meets of the first examination is kept to be
+        said (unkept)."""
+        best = last
+        for candidate in self.examined:
+            if self._rank(candidate) > self._rank(best):
+                best = candidate
+        self.unkept = []
+        if best is not last and best.proven_critical == last.proven_critical:
+            first = self._first_proven()
+            met = {
+                verdict.id
+                for verdict in last.result.verdicts
+                if verdict.status == "proven"
+            }
+            exam = best.result.exam
+            self.unkept = [
+                check.statement.strip()
+                for check in (exam.checks if exam is not None else [])
+                if check.id in first and check.id not in met
+            ]
+        return best
 
     @staticmethod
     def _spent(model: Any) -> Decimal:
@@ -1258,12 +1507,19 @@ class Governed(Examination):
                     )
                 observing = time.monotonic()
                 bound = min(OBSERVE_SECONDS, seconds / 3)
+                # What the person provided is read beside the observation,
+                # within its own bound: given data for the judge.
+                reading = asyncio.ensure_future(self._material(bound))
                 try:
                     async with asyncio.timeout(bound + 5):
                         observation = await observe(files, self.instruments, bound)
+                    material = await reading
                 except TimeoutError:
                     cause = "observation_deadline"
                     raise
+                finally:
+                    if not reading.done():
+                        reading.cancel()
                 watched = time.monotonic() - observing
                 self.spent("observation", watched)
                 judging = time.monotonic()
@@ -1278,6 +1534,7 @@ class Governed(Examination):
                     earlier=self._earlier(files),
                     usage=self.usage,
                     judge_seconds=max(1.0, seconds - (judging - started)),
+                    material=material,
                 )
                 self.spent("judgement", time.monotonic() - judging)
                 result.observe_seconds = watched
@@ -1296,6 +1553,18 @@ class Governed(Examination):
             unproven.observation = observation.text()
             unproven.observed = list(observation.files)
         return unproven
+
+    async def _material(self, seconds: float) -> Material | None:
+        """The provided files, read within the time the observation has;
+        None when they could not be read in it. Never raises."""
+        try:
+            async with asyncio.timeout(max(1.0, seconds)):
+                return await self.material()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 - examined without them
+            log.warning("examiner_material_unread error=%s", type(error).__name__)
+            return None
 
     # ---- the end of the turn ----------------------------------------------------
 
@@ -1336,6 +1605,8 @@ class Governed(Examination):
         self._account(model)
         self.idle, self.unable = False, not closing.decides
         self.closing = closing
+        if closing.decides:
+            self._tell_plan(closing.reported)
         return closing
 
     async def _close(
@@ -1358,14 +1629,30 @@ class Governed(Examination):
         state = final.result.state
         await self._standing(tools)
         self.regressed = self._regressed(final.result)
-        block = status_block(
-            self.language,
-            final.result,
-            restored=self.restored,
-            not_restored=self.not_restored,
-            stopped=stopped_words,
-            awaiting=self.awaiting,
-            unapplied=[entry["file"] for entry in self.unapplied],
+        # Nothing new although a file was asked, while files an earlier turn
+        # left exist: what is said is their state, never a list of failures.
+        standing = (
+            standing_state(
+                self.previous,
+                final.result,
+                len(examiner.person_messages(self.messages)),
+            )
+            if not final.files
+            else None
+        )
+        block = (
+            standing_block(self.language, standing, stopped_words)
+            if standing is not None
+            else status_block(
+                self.language,
+                final.result,
+                restored=self.restored,
+                not_restored=self.not_restored,
+                stopped=stopped_words,
+                awaiting=self.awaiting,
+                unapplied=[entry["file"] for entry in self.unapplied],
+                unkept=self.unkept,
+            )
         )
         if not examiner.judged(final.result):
             return Closing(state, block=block, restored=list(self.restored))
@@ -1375,7 +1662,7 @@ class Governed(Examination):
         left = seconds - (time.monotonic() - started) - 5
         writing_started = time.monotonic()
         text = await self._apart(
-            self._reply(final, draft, stopped_words, left, received)
+            self._reply(final, draft, stopped_words, left, received, standing)
         )
         self.spent("reply", time.monotonic() - writing_started)
         return Closing(
@@ -1389,6 +1676,8 @@ class Governed(Examination):
             if state == "proven"
             else "delivered_with_open_checks"
             if received
+            else "nothing_new"
+            if standing is not None
             else "nothing_usable",
         )
 
@@ -1496,10 +1785,7 @@ class Governed(Examination):
         last = self.settled
         if last is None:
             return
-        best = last
-        for candidate in self.examined:
-            if candidate.proven_critical > best.proven_critical:
-                best = candidate
+        best = self._best(last)
         if best is last:
             return
         now = {file.name: file.content for file in last.files}
@@ -1539,6 +1825,7 @@ class Governed(Examination):
                     "files": len(self.restored),
                     "proven_critical": best.proven_critical,
                     "replaced_proven_critical": last.proven_critical,
+                    "kept_what_was_proven": len(self.unkept),
                     "before_save": True,
                 }
             )
@@ -1607,14 +1894,15 @@ class Governed(Examination):
         that proved more critical checks, published again as the current
         version of its files. When that cannot be done the last version
         stays, and the record says the better one was not restored."""
-        best = last
         if not examiner.judged(last.result):
             # Not judged: nothing says it is worse than an earlier version.
             return last
-        for candidate in self.examined:
-            if candidate.proven_critical > best.proven_critical:
-                best = candidate
+        unkept = list(self.unkept)
+        best = self._best(last)
         if best is last:
+            # The version put back before the save is the one examined here:
+            # why it was preferred still stands.
+            self.unkept = unkept if self.restored else []
             return last
         now = {file.name: file.content for file in last.files}
         standing = {file.name: file.state for file in last.files}
@@ -1648,6 +1936,7 @@ class Governed(Examination):
                     "files": len(self.restored),
                     "proven_critical": best.proven_critical,
                     "replaced_proven_critical": last.proven_critical,
+                    "kept_what_was_proven": len(self.unkept),
                 }
             )
         )
@@ -1730,10 +2019,13 @@ class Governed(Examination):
         stopped_words: str,
         seconds: float,
         received: bool = True,
+        standing: Standing | None = None,
     ) -> str | None:
         """The reply to the person, written from the evidence by the turn's
         own model; the exam's checks about the reply are its requirements,
-        judged once on its text, and a failure allows one rewrite."""
+        judged once on its text, and a failure allows one rewrite. standing:
+        what is true of the existing files when the turn delivered nothing
+        new, given in place of checks that nothing was judged against."""
         from packages.addressing import answer_instruction
 
         started = time.monotonic()
@@ -1744,12 +2036,32 @@ class Governed(Examination):
         content: dict[str, Any] = {
             "person_messages": examiner.person_messages(self.messages),
             "delivered_files": names,
-            "the_person_receives": "files" if received else "nothing usable",
+            "the_person_receives": "files"
+            if received
+            else "nothing new: this request was not carried out, and the existing "
+            "files are as they were before it"
+            if standing is not None
+            else "nothing usable",
             "examination": {
                 "state": result.state,
-                "checks": examiner.evidence(result),
+                # Nothing was judged in a turn that delivered nothing: the
+                # state of the existing files is given below instead.
+                "checks": [] if standing is not None else examiner.evidence(result),
                 **({"note": result.reason} if result.reason else {}),
             },
+            **(
+                {
+                    "existing_files": standing.files,
+                    "earlier_examination_of_the_existing_files": {
+                        "proven": standing.proven,
+                        "failed": standing.failed,
+                        "not_verified": standing.unproven,
+                    },
+                    "asked_now_and_not_done": standing.asked,
+                }
+                if standing is not None
+                else {}
+            ),
             **({"work_stopped_because": stopped_words} if stopped_words else {}),
             **(
                 {"earlier_version_put_back_for": self.restored} if self.restored else {}
@@ -1757,6 +2069,11 @@ class Governed(Examination):
             **(
                 {"better_earlier_version_not_put_back_for": self.not_restored}
                 if self.not_restored
+                else {}
+            ),
+            **(
+                {"the_later_version_no_longer_met": self.unkept}
+                if self.unkept and (self.restored or self.not_restored)
                 else {}
             ),
             **(
@@ -1912,8 +2229,10 @@ class Governed(Examination):
             "repairs": self.repairs,
             "repair_stop": self.repair_stop,
             "checks_sent_back": dict(self.sent),
+            "regressions_sent_back": list(self.regressions),
             "restored": list(self.restored),
             "not_restored": list(self.not_restored),
+            "restored_for_what_was_proven": list(self.unkept),
             "answer_verdicts": [asdict(verdict) for verdict in self.answer_verdicts],
             "answer_rewritten": self.answer_rewritten,
         }

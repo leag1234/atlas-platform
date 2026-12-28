@@ -73,6 +73,11 @@ CONTAINER_SECONDS = CHECK_SECONDS + ASSERT_SECONDS + MINIMUM_SECONDS
 # within USE_SECONDS (browser start included).
 USE_SECONDS = 25.0
 USE_STEPS = 30
+# The longest line the worker may write (its final report, one line of JSON):
+# the state after each of USE_STEPS steps, each with the page's text, fields
+# and stored data. The stream's default (64 KiB) is passed by a long page
+# written in a script that JSON escapes, operated in many steps.
+REPORT_BYTES = 8 * 1024 * 1024
 USE_CONTAINER_SECONDS = USE_SECONDS + MINIMUM_SECONDS
 # A container older than this is an orphan, whichever kind of run started it.
 REAP_AFTER_SECONDS = max(CONTAINER_SECONDS, USE_CONTAINER_SECONDS)
@@ -323,6 +328,7 @@ async def _run(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
         start_new_session=local,
+        limit=REPORT_BYTES,
     )
     stages: list[str] = []
     result: dict[str, Any] | None = None
@@ -476,8 +482,13 @@ async def check(
     return report
 
 
-def use_settings(steps: list[dict[str, Any]], read: list[str]) -> dict[str, object]:
-    """The worker's settings for use(): the agent's steps and what to report."""
+def use_settings(
+    steps: list[dict[str, Any]], read: list[str], step_text: int | None = None
+) -> dict[str, object]:
+    """The worker's settings for use(): the agent's steps and what to report.
+    step_text, when given, is how much of the page's visible text the worker
+    reports after each step (its own bound otherwise, and never more than it
+    reports of the last state)."""
     return {
         "use": {
             "steps": list(steps)[:USE_STEPS],
@@ -485,6 +496,7 @@ def use_settings(steps: list[dict[str, Any]], read: list[str]) -> dict[str, obje
             # Steps stop here; the browser start and the final report fit in
             # the rest of USE_SECONDS.
             "budget_ms": int((USE_SECONDS - MINIMUM_SECONDS) * 1000),
+            **({"step_text": int(step_text)} if step_text else {}),
         },
         "load_ms": LOAD_MS,
     }
@@ -495,12 +507,15 @@ async def use(
     steps: list[dict[str, Any]],
     read: list[str],
     seconds: float = USE_SECONDS,
+    step_text: int | None = None,
 ) -> dict[str, Any]:
     """Use the page as the person will: open the file itself (not the side
     view's sandboxed copy, so storage is real and survives a reload), run the
     agent's steps (click, set, key, reload, wait) and return the state after
     each, with page errors, blocked requests and dialogs. Same container and
-    isolation as check(); never remembered, each call is a fresh browser."""
+    isolation as check(); never remembered, each call is a fresh browser.
+    step_text: how much visible text to report after each step, for a caller
+    that compares the steps (use_settings)."""
     if mode() == "off":
         return {"error": "app_runtime_unavailable", "reason": "off"}
     seconds = min(seconds, USE_SECONDS)
@@ -515,7 +530,10 @@ async def use(
     try:
         left = seconds - (time.monotonic() - started)
         stages, result = await _run(
-            document, left, use_settings(steps, read), USE_CONTAINER_SECONDS
+            document,
+            left,
+            use_settings(steps, read, step_text),
+            USE_CONTAINER_SECONDS,
         )
     except OSError as error:
         log.warning("app_use_unavailable error=%s", type(error).__name__)

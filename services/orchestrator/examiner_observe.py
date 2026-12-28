@@ -27,12 +27,36 @@ Bounds: CELLS non-empty cells per sheet, TEXT characters of running text per
 file, FILE characters per file, TOTAL characters in all, FILES files; the
 text says each time something was cut. An instrument that fails or exceeds
 the time given is named in the text and in Observation.could_not_run.
+
+The files the person provided to the work are read by the same readers, as
+given data (provided, with_material): no instrument runs on them (a
+workbook's results are the stored ones, a web page is its source), each is
+cut at MATERIAL_TEXT characters, at most MATERIAL_FILES are shown, within
+MATERIAL_TOTAL characters and what TOTAL leaves after the delivered files;
+every cut and every file left out is said.
+
+A web page the judge operates (describe_app) answers with what each step
+changed since the step before it (step_changes: lines of the visible text
+added, removed or changed, field values, stored keys), then the state after
+the last step. The visible text of that state is shown up to STEP_TEXT
+characters. It was 600: a list of fifteen lines already passed it, so the
+judge could not see what its step had done and repeated steps until its
+rounds were spent. STEP_TEXT is what the observation shows of the same page
+when it opens (PAGE_TEXT): forty lines of sixty characters, a list and its
+form. The changes are computed on all the text read (STEP_READ characters a
+step, the bound the render worker already keeps for a page's last state), so
+a line that changed past the cut is still named. The whole answer stays
+within what an action returns to the judge (examiner.OUTPUT_CHARACTERS): the
+changes of the steps keep CHANGES_ROOM characters of it, the text of the last
+state giving way when the page is long, and every cut is said.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
+import difflib
 import io
 import json
 import math
@@ -41,9 +65,11 @@ import time
 from typing import Any, cast
 
 from services.orchestrator.examiner import (
+    OUTPUT_CHARACTERS,
     Delivered,
     FileObservation,
     Instruments,
+    Material,
     Observation,
     cause_of,
 )
@@ -58,8 +84,28 @@ FILE = 60_000
 TOTAL = 120_000
 FILES = 40
 TEST_OUTPUT = 1800
-STEP_TEXT = 600
+# The visible text shown of a web page after the judge's last step, and what
+# is read of it after each step to say what the step changed (the module's
+# description).
+STEP_TEXT = PAGE_TEXT
+STEP_READ = 4000
+# What one step changed: lines named per kind of change, and of each line.
+CHANGED_LINES = 12
+CHANGED_LINE = 160
+# The room the changes of the steps keep in an action's answer: the text of
+# the last state gives way to them when the page is long.
+CHANGES_ROOM = 1500
+# Two lines are one line that changed when they are this much alike (the
+# share of their characters they have in common, in order), looked for among
+# at most this many pairs of lines.
+ALIKE = 0.6
+PAIRED_LINES = 2500
+STEP_HEAD = 240
 STATE_ITEMS = 400
+# The files the person provided: how many are shown, of each, and in all.
+MATERIAL_FILES = 5
+MATERIAL_TEXT = 4000
+MATERIAL_TOTAL = 16_000
 STORED_TOLERANCE = 0.005
 COLOURS = 6
 
@@ -429,10 +475,17 @@ def _state_lines(state: Any, indent: str, text_limit: int) -> list[str]:
         return [f"{indent}state unreadable: {str(state['error'])[:160]}"]
     lines = []
     text = str(state.get("text") or "")
-    lines.append(
-        f"{indent}visible text: {text[:text_limit]}"
-        + (" ... (cut)" if len(text) > text_limit else "")
-    )
+    cut = ""
+    if len(text) > text_limit:
+        cut = (
+            f" ... (cut: {len(text) - text_limit} more characters read on the "
+            "page are not shown)"
+        )
+    elif len(text) >= STEP_READ:
+        cut = (
+            f" ... (cut: the page holds more text than the {STEP_READ} characters read)"
+        )
+    lines.append(f"{indent}visible text: {text[:text_limit]}{cut}")
     fields = state.get("fields") or []
     if fields:
         listed = "; ".join(
@@ -440,12 +493,147 @@ def _state_lines(state: Any, indent: str, text_limit: int) -> list[str]:
             for field in fields
             if isinstance(field, dict)
         )
-        lines.append(f"{indent}fields ({len(fields)}): {listed[: STATE_ITEMS * 2]}")
+        lines.append(
+            f"{indent}fields ({len(fields)}): {listed[: STATE_ITEMS * 2]}"
+            + (" ... (cut)" if len(listed) > STATE_ITEMS * 2 else "")
+        )
     storage = state.get("storage")
     if isinstance(storage, dict) and any(storage.values()):
+        stored = json.dumps(storage, ensure_ascii=False)
         lines.append(
-            f"{indent}stored data: "
-            + json.dumps(storage, ensure_ascii=False)[: STATE_ITEMS * 2]
+            f"{indent}stored data: {stored[: STATE_ITEMS * 2]}"
+            + (" ... (cut)" if len(stored) > STATE_ITEMS * 2 else "")
+        )
+    return lines
+
+
+def _clip(text: object, limit: int = CHANGED_LINE) -> str:
+    value = " ".join(str(text).split())
+    return value if len(value) <= limit else value[:limit] + "... (cut)"
+
+
+def _lines(state: Any) -> list[str]:
+    """The non-empty lines of the visible text of a page state."""
+    text = str(state.get("text") or "") if isinstance(state, dict) else ""
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def _named(found: list[str], indent: str, mark: str) -> list[str]:
+    shown = [f"{indent}  {mark} {line}" for line in found[:CHANGED_LINES]]
+    if len(found) > CHANGED_LINES:
+        shown.append(f"{indent}  ... {len(found) - CHANGED_LINES} more not shown")
+    return shown
+
+
+def _paired(
+    gone: list[str], come: list[str]
+) -> tuple[list[tuple[str, str]], list[str], list[str]]:
+    """Lines replaced by others, read as a person would: as many lines for as
+    many are each one line that changed; otherwise each new line is the
+    changed form of the old line it most resembles, when they are alike, and
+    what is left was only removed or only added."""
+    if not gone or not come:
+        return [], gone, come
+    if len(gone) == len(come):
+        return list(zip(gone, come)), [], []
+    if len(gone) * len(come) > PAIRED_LINES:
+        return [], gone, come
+    left = list(gone)
+    pairs: list[tuple[str, str]] = []
+    added: list[str] = []
+    for now in come:
+        best, score = -1, ALIKE
+        for index, was in enumerate(left):
+            ratio = difflib.SequenceMatcher(None, was, now, autojunk=False).ratio()
+            if ratio > score:
+                best, score = index, ratio
+        if best < 0:
+            added.append(now)
+        else:
+            pairs.append((left.pop(best), now))
+    return pairs, left, added
+
+
+def step_changes(before: Any, after: Any, indent: str = "   ") -> list[str]:
+    """What a step changed on a page, from its state before and after: the
+    lines of the visible text that were added, removed or changed, the field
+    values and the stored keys that changed. Empty when nothing did."""
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return []
+    lines: list[str] = []
+    old, new = _lines(before), _lines(after)
+    added: list[str] = []
+    removed: list[str] = []
+    changed: list[str] = []
+    matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
+    for tag, first, last, start, stop in matcher.get_opcodes():
+        if tag == "equal":
+            continue
+        pairs, gone, come = _paired(old[first:last], new[start:stop])
+        changed.extend(f"{_clip(was)} -> {_clip(now)}" for was, now in pairs)
+        removed.extend(_clip(line) for line in gone)
+        added.extend(_clip(line) for line in come)
+    if added or removed or changed:
+        lines.append(
+            f"{indent}visible text: {len(added)} line(s) added, {len(removed)} "
+            f"removed, {len(changed)} changed"
+        )
+        lines.extend(_named(added, indent, "+"))
+        lines.extend(_named(removed, indent, "-"))
+        lines.extend(_named(changed, indent, "~"))
+        cut = max(len(str(state.get("text") or "")) for state in (before, after))
+        if cut >= STEP_READ:
+            lines.append(
+                f"{indent}  (the text is read up to {STEP_READ} characters: a "
+                "line may show as added or removed only because it crossed "
+                "that limit)"
+            )
+    was_fields = {
+        str(field.get("name")): field.get("value")
+        for field in before.get("fields") or []
+        if isinstance(field, dict)
+    }
+    fields: list[str] = []
+    for field in after.get("fields") or []:
+        if not isinstance(field, dict):
+            continue
+        key = str(field.get("name"))
+        if was_fields.get(key) == field.get("value"):
+            continue
+        was = _clip(json.dumps(was_fields.get(key), ensure_ascii=False), 80)
+        now = _clip(json.dumps(field.get("value"), ensure_ascii=False), 80)
+        fields.append(f"{key}: {was} -> {now}")
+    if fields:
+        lines.append(f"{indent}fields changed: " + "; ".join(fields[:CHANGED_LINES]))
+    stored: list[str] = []
+    was_stored, now_stored = before.get("storage"), after.get("storage")
+    areas = sorted(
+        {
+            *(was_stored if isinstance(was_stored, dict) else {}),
+            *(now_stored if isinstance(now_stored, dict) else {}),
+        }
+    )
+    for area in areas:
+        earlier = was_stored.get(area) if isinstance(was_stored, dict) else None
+        later = now_stored.get(area) if isinstance(now_stored, dict) else None
+        earlier = earlier if isinstance(earlier, dict) else {}
+        later = later if isinstance(later, dict) else {}
+        for key in sorted({*earlier, *later}):
+            if key not in earlier:
+                stored.append(f"{area} + {key} = {_clip(later[key], 80)}")
+            elif key not in later:
+                stored.append(f"{area} - {key}")
+            elif earlier[key] != later[key]:
+                stored.append(f"{area} ~ {key} = {_clip(later[key], 80)}")
+    if stored:
+        lines.append(
+            f"{indent}stored keys changed (+ added, - removed, ~ new value): "
+            + "; ".join(stored[:CHANGED_LINES])
+            + (
+                f"; ... {len(stored) - CHANGED_LINES} more"
+                if len(stored) > CHANGED_LINES
+                else ""
+            )
         )
     return lines
 
@@ -455,49 +643,119 @@ def describe_app(
     outcome: dict[str, Any],
     opened_only: bool = False,
     asked: Sequence[dict[str, Any]] = (),
+    limit: int = OUTPUT_CHARACTERS,
 ) -> str:
-    """What a web page showed in the browser (app_render.use's result): after
-    it opened, then after each step (asked: the steps as they were asked,
-    for the value each one set)."""
+    """What a web page showed in the browser (app_render.use's result). For
+    the observation (opened_only): the page as it opened. For steps the judge
+    asked (asked: the steps as they were asked, for the value each one set):
+    what each step did and changed since the step before it, then the state
+    after the last one, the whole within limit characters (the changes take
+    the room the last state leaves, and say when they are cut)."""
     steps = [step for step in outcome.get("steps") or [] if isinstance(step, dict)]
     first = steps[0] if steps else {}
     state = first.get("state") if isinstance(first.get("state"), dict) else {}
     title = state.get("title") if isinstance(state, dict) else ""
-    lines = [
+    head = (
         (f"BROWSER OBSERVATION of {name}" if opened_only else f"APP {name}")
         + f": opened without network, title {title!r}"
         + ("" if outcome.get("loaded", True) else "; THE PAGE DID NOT LOAD")
-    ]
-    lines.extend(_state_lines(state, "   ", PAGE_TEXT if opened_only else STEP_TEXT))
-    previous = state
+    )
+    errors = [str(e.get("message"))[:160] for e in outcome.get("page_errors") or []]
+    tail = (
+        f"page errors: {errors[:5]}; blocked requests: "
+        f"{(outcome.get('blocked_requests') or [])[:5]}; dialogs: "
+        f"{[d.get('message') for d in outcome.get('dialogs') or []][:5]}"
+    )
+    if len(tail) > STATE_ITEMS * 2:
+        tail = tail[: STATE_ITEMS * 2] + " ... (cut)"
+    if opened_only or len(steps) <= 1:
+        return "\n".join(
+            [
+                head,
+                *_state_lines(state, "   ", PAGE_TEXT if opened_only else STEP_TEXT),
+                tail,
+            ]
+        )
+    told = (
+        "   (each step: what it did, then what it changed since the step before "
+        "it; the state after the last step follows)"
+    )
+
+    def last_state(text: int) -> list[str]:
+        return [
+            f"state after step {steps[-1].get('step')} (the last one):",
+            *_state_lines(steps[-1].get("state"), "   ", text),
+        ]
+
+    def length(lines: Sequence[str]) -> int:
+        return sum(len(line) + 1 for line in lines)
+
+    # The room the changes of the steps have: what the last state and a line
+    # that says steps are not described leave of the answer.
+    fixed = length((head, told, tail)) + 240
+    final = last_state(STEP_TEXT)
+    room = limit - fixed - length(final)
+    if room < CHANGES_ROOM:
+        # The changes come first: the last state leaves them room, and says
+        # how much of its text it then does not show.
+        final = last_state(max(CHANGES_ROOM // 2, STEP_TEXT - (CHANGES_ROOM - room)))
+        room = limit - fixed - length(final)
+    lead: list[str] = []
+    previous: Any = state
+    described = 0
     for position, step in enumerate(steps[1:]):
-        described = str(step.get("action"))
+        action = str(step.get("action"))
         if step.get("target"):
-            described += f" {step['target']!r}"
+            action += f" {step['target']!r}"
         value = asked[position].get("value") if position < len(asked) else None
         if value is not None:
-            described += f" = {json.dumps(value, ensure_ascii=False)}"
+            action += f" = {json.dumps(value, ensure_ascii=False)}"
         result = (
             "ok" + (f" (found by {step['found_by']})" if step.get("found_by") else "")
             if step.get("ok")
             else "NOT DONE: " + str(step.get("error") or "failed")[:200]
         )
-        lines.append(f"step {step.get('step')}: {described}: {result}")
+        block = [f"step {step.get('step')}: {_clip(action, STEP_HEAD)}: {result}"]
         now = step.get("state")
-        if now == previous:
-            lines.append("   nothing changed on the page or in its stored data")
+        readable = isinstance(now, dict) and not now.get("error")
+        if not readable:
+            cause = now.get("error") if isinstance(now, dict) else "no state"
+            block.append(f"   state unreadable: {str(cause)[:160]}")
         else:
-            lines.extend(_state_lines(now, "   ", STEP_TEXT))
+            block.extend(
+                step_changes(previous, now)
+                or ["   nothing changed on the page or in its stored data"]
+            )
         if step.get("page_errors"):
-            lines.append(f"   page errors: {step['page_errors']}"[:STATE_ITEMS])
-        previous = now
-    errors = [str(e.get("message"))[:160] for e in outcome.get("page_errors") or []]
-    lines.append(
-        f"page errors: {errors[:5]}; blocked requests: "
-        f"{(outcome.get('blocked_requests') or [])[:5]}; dialogs: "
-        f"{[d.get('message') for d in outcome.get('dialogs') or []][:5]}"
-    )
-    return "\n".join(lines)
+            block.append(f"   page errors: {step['page_errors']}"[:STATE_ITEMS])
+        size = length(block)
+        if size > room:
+            # The step is still named, with as many of its changes as fit.
+            kept = [block[0]]
+            used = len(block[0]) + 1
+            for line in block[1:]:
+                if used + len(line) + 1 > room - 80:
+                    break
+                kept.append(line)
+                used += len(line) + 1
+            if used <= room:
+                kept.append("   ... (what this step changed is cut here)")
+                lead.extend(kept)
+                described += 1
+            break
+        lead.extend(block)
+        room -= size
+        described += 1
+        if readable:
+            # The next step is compared with the last state that was read.
+            previous = now
+    left = len(steps) - 1 - described
+    if left > 0:
+        lead.append(
+            f"... {left} more step(s) ran and are not described: the answer "
+            "has no more room (send fewer steps in one action to read each one)"
+        )
+    return "\n".join([head, told, *lead, *final, tail])
 
 
 async def _web_page(
@@ -575,6 +833,82 @@ def plain_text(name: str, content: bytes) -> tuple[str, bool]:
         + body[:SOURCE]
         + ("\n... (truncated)" if cut else "")
     ), cut
+
+
+# ---- the material the person provided -------------------------------------------
+
+
+def provided_text(name: str, content: bytes) -> tuple[str, bool]:
+    """One provided file as text, by the readers of a delivered file and
+    without any instrument: a workbook's formulas with the results stored in
+    the file, a document without its page count, a web page as its source."""
+    kind = kind_of(name)
+    if kind == "workbook":
+        return workbook_text(
+            name, content, None, "results are those stored in the file"
+        )
+    if kind == "presentation":
+        return presentation_text(name, content)
+    if kind == "document":
+        return document_text(name, content, "pages not counted")
+    if kind == "pdf":
+        return pdf_text(name, content)
+    if kind == "image":
+        return image_text(name, content)
+    return plain_text(name, content)
+
+
+async def provided(name: str, content: bytes) -> FileObservation:
+    """A provided file as the judge is shown it: its text up to MATERIAL_TEXT
+    characters, the cut said; a file that cannot be read says so. Never
+    raises."""
+    try:
+        text, cut = await asyncio.to_thread(provided_text, name, content)
+    except Exception as error:  # noqa: BLE001 - said in the observation
+        return unread(name, type(error).__name__)
+    if len(text) > MATERIAL_TEXT:
+        text = (
+            text[:MATERIAL_TEXT]
+            + f"\n... (cut: {len(text) - MATERIAL_TEXT} more characters of this "
+            "provided file are not shown)"
+        )
+        cut = True
+    return FileObservation(name, "provided", text, cut=cut)
+
+
+def unread(name: str, cause: str) -> FileObservation:
+    """A provided file that could not be read, said as such."""
+    return FileObservation(
+        name,
+        "provided",
+        f"PROVIDED FILE {name}: could not be read here ({cause}); what depends "
+        "on it cannot be established",
+        unreadable=True,
+    )
+
+
+def with_material(observation: Observation, material: Material) -> None:
+    """Put the provided files in an observation, within MATERIAL_TOTAL
+    characters and what TOTAL leaves after the delivered files: a file that
+    does not fit whole is cut and says so, one that has no room at all is
+    named with those left out."""
+    room = min(
+        MATERIAL_TOTAL, TOTAL - sum(len(item.text) for item in observation.files)
+    )
+    shown: list[FileObservation] = []
+    left_out = list(material.left_out)
+    for item in material.files[:MATERIAL_FILES]:
+        if room <= 200:
+            left_out.append(item.name)
+            continue
+        text, cut = item.text, item.cut
+        if len(text) > room:
+            text, cut = text[:room] + "\n... (provided material cut here)", True
+        room -= len(text)
+        shown.append(replace(item, text=text, cut=cut))
+    left_out.extend(item.name for item in material.files[MATERIAL_FILES:])
+    observation.material = shown
+    observation.material_left_out = left_out
 
 
 # ---- the whole delivery --------------------------------------------------------

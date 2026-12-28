@@ -96,6 +96,8 @@ LABELS: dict[str, dict[str, str]] = {
 # "examined_" entries are the status block a governed Work turn adds to its
 # reply (examiner_govern.py): counts of the exam's checks, then one line per
 # check that failed or could not be verified, with the check's own statement.
+# The three last ones are said when a turn delivered nothing new while an
+# earlier examined result of the session exists (examiner_govern.Standing).
 PLAN_LABELS: dict[str, dict[str, str]] = {
     "fr": {
         "title": "Plan",
@@ -130,9 +132,14 @@ PLAN_LABELS: dict[str, dict[str, str]] = {
         "examined_not_verified": "**Ce résultat n’a pas été vérifié** : le contrôle indépendant n’a pas pu être exécuté.",
         "examined_restored": "La version précédente de {files} a été conservée : la suivante validait moins de points.",
         "examined_not_restored": "Une version précédente de {files} validait plus de points et n’a pas pu être rétablie.",
+        "examined_restored_lost": "La version précédente de {files} a été conservée : la suivante ne respectait plus ce qui était déjà prouvé ({checks}).",
+        "examined_not_restored_lost": "Une version précédente de {files} respectait encore ce qui était déjà prouvé ({checks}) et n’a pas pu être rétablie.",
         "examined_stopped": "Le travail s’est arrêté avant la fin : {reason}.",
         "examined_awaiting": "En attente d’approbation : {files}. Le fichier du projet reste inchangé tant que la modification n’est pas approuvée.",
         "examined_not_applied": "Non appliqué au projet : {files}. Le fichier du projet est inchangé.",
+        "examined_nothing_new": "**Cette demande n’a pas été réalisée** : aucun fichier n’a été modifié ni ajouté, et les fichiers du projet sont tels qu’ils étaient avant.",
+        "examined_standing_counts": "État des fichiers existants, d’après leur dernier contrôle : {proven} sur {total} prouvés, {failed} en échec, {open} non vérifiés.",
+        "examined_not_done_item": "Non fait : {statement}",
     },
     "en": {
         "title": "Plan",
@@ -167,9 +174,14 @@ PLAN_LABELS: dict[str, dict[str, str]] = {
         "examined_not_verified": "**This result was not verified**: the independent check could not run.",
         "examined_restored": "The earlier version of {files} was kept: the later one passed fewer points.",
         "examined_not_restored": "An earlier version of {files} passed more points and could not be put back.",
+        "examined_restored_lost": "The earlier version of {files} was kept: the later one no longer met what was already proven ({checks}).",
+        "examined_not_restored_lost": "An earlier version of {files} still met what was already proven ({checks}) and could not be put back.",
         "examined_stopped": "The work stopped before its end: {reason}.",
         "examined_awaiting": "Awaiting approval: {files}. The project file is unchanged until the change is approved.",
         "examined_not_applied": "Not applied to the project: {files}. The project file is unchanged.",
+        "examined_nothing_new": "**This request was not carried out**: no file was changed or added, and the project files are as they were before it.",
+        "examined_standing_counts": "State of the existing files, as last checked: {proven} of {total} proven, {failed} failed, {open} not verified.",
+        "examined_not_done_item": "Not done: {statement}",
     },
     "de": {
         "title": "Plan",
@@ -204,9 +216,14 @@ PLAN_LABELS: dict[str, dict[str, str]] = {
         "examined_not_verified": "**Dieses Ergebnis wurde nicht geprüft**: Die unabhängige Prüfung konnte nicht ausgeführt werden.",
         "examined_restored": "Die frühere Version von {files} wurde beibehalten: Die spätere erfüllte weniger Punkte.",
         "examined_not_restored": "Eine frühere Version von {files} erfüllte mehr Punkte und konnte nicht wiederhergestellt werden.",
+        "examined_restored_lost": "Die frühere Version von {files} wurde beibehalten: Die spätere erfüllte nicht mehr, was bereits belegt war ({checks}).",
+        "examined_not_restored_lost": "Eine frühere Version von {files} erfüllte noch, was bereits belegt war ({checks}), und konnte nicht wiederhergestellt werden.",
         "examined_stopped": "Die Arbeit wurde vor dem Ende beendet: {reason}.",
         "examined_awaiting": "Wartet auf Freigabe: {files}. Die Projektdatei bleibt unverändert, bis die Änderung freigegeben ist.",
         "examined_not_applied": "Nicht auf das Projekt angewendet: {files}. Die Projektdatei ist unverändert.",
+        "examined_nothing_new": "**Diese Anfrage wurde nicht ausgeführt**: Keine Datei wurde geändert oder hinzugefügt, und die Projektdateien sind wie zuvor.",
+        "examined_standing_counts": "Stand der vorhandenen Dateien laut ihrer letzten Prüfung: {proven} von {total} belegt, {failed} fehlgeschlagen, {open} nicht geprüft.",
+        "examined_not_done_item": "Nicht erledigt: {statement}",
     },
     "es": {
         "title": "Plan",
@@ -241,9 +258,14 @@ PLAN_LABELS: dict[str, dict[str, str]] = {
         "examined_not_verified": "**Este resultado no se ha verificado**: la comprobación independiente no pudo ejecutarse.",
         "examined_restored": "Se conservó la versión anterior de {files}: la posterior cumplía menos puntos.",
         "examined_not_restored": "Una versión anterior de {files} cumplía más puntos y no se pudo restablecer.",
+        "examined_restored_lost": "Se conservó la versión anterior de {files}: la posterior ya no cumplía lo que estaba demostrado ({checks}).",
+        "examined_not_restored_lost": "Una versión anterior de {files} aún cumplía lo que estaba demostrado ({checks}) y no se pudo restablecer.",
         "examined_stopped": "El trabajo se detuvo antes del final: {reason}.",
         "examined_awaiting": "Pendiente de aprobación: {files}. El archivo del proyecto no cambia hasta que se apruebe la modificación.",
         "examined_not_applied": "No aplicado al proyecto: {files}. El archivo del proyecto no ha cambiado.",
+        "examined_nothing_new": "**Esta solicitud no se ha realizado**: no se ha modificado ni añadido ningún archivo, y los archivos del proyecto están como estaban antes.",
+        "examined_standing_counts": "Estado de los archivos existentes, según su última comprobación: {proven} de {total} demostrados, {failed} fallidos, {open} sin verificar.",
+        "examined_not_done_item": "No realizado: {statement}",
     },
     "it": {
         "title": "Piano",
@@ -278,9 +300,14 @@ PLAN_LABELS: dict[str, dict[str, str]] = {
         "examined_not_verified": "**Questo risultato non è stato verificato**: il controllo indipendente non ha potuto essere eseguito.",
         "examined_restored": "È stata mantenuta la versione precedente di {files}: quella successiva soddisfaceva meno punti.",
         "examined_not_restored": "Una versione precedente di {files} soddisfaceva più punti e non è stato possibile ripristinarla.",
+        "examined_restored_lost": "È stata mantenuta la versione precedente di {files}: quella successiva non rispettava più ciò che era già dimostrato ({checks}).",
+        "examined_not_restored_lost": "Una versione precedente di {files} rispettava ancora ciò che era già dimostrato ({checks}) e non è stato possibile ripristinarla.",
         "examined_stopped": "Il lavoro si è interrotto prima della fine: {reason}.",
         "examined_awaiting": "In attesa di approvazione: {files}. Il file del progetto resta invariato finché la modifica non viene approvata.",
         "examined_not_applied": "Non applicato al progetto: {files}. Il file del progetto è invariato.",
+        "examined_nothing_new": "**Questa richiesta non è stata eseguita**: nessun file è stato modificato o aggiunto, e i file del progetto sono come erano prima.",
+        "examined_standing_counts": "Stato dei file esistenti, secondo il loro ultimo controllo: {proven} su {total} dimostrati, {failed} non riusciti, {open} non verificati.",
+        "examined_not_done_item": "Non eseguito: {statement}",
     },
 }
 # Units are the same short forms in the five languages, except German minutes.

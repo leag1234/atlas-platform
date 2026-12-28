@@ -801,14 +801,25 @@ class InPlaceTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_worse_repair_is_not_what_the_person_is_asked_to_approve(
         self,
     ) -> None:
+        again = Call(
+            "e3", "edit_file", json.dumps({"path": FOLDER + "/" + SETTINGS, "n": 3})
+        )
         outcome = await run_turn(
             "govern",
-            [Turn("", (EDIT,)), said(), Turn("", (EDIT,)), said("Shorter.")],
+            [
+                Turn("", (EDIT,)),
+                said(),
+                Turn("", (EDIT,)),
+                said(),
+                Turn("", (again,)),
+                said("Shorter."),
+            ],
             project=dict(self.project),
             # The first change keeps the earlier months and misses the amount:
             # one critical check of two. Its repair loses the earlier months,
-            # and for this judge nothing holds without them.
-            edits=[WRONG, LOST],
+            # and for this judge nothing holds without them; what it broke
+            # goes back once, and the next change is no better.
+            edits=[WRONG, LOST, LOST + b"\n"],
             judge=lambda text: {
                 "C1": "proven"
                 if "january: 600" in text and "650" in text
@@ -827,7 +838,8 @@ class InPlaceTests(unittest.IsolatedAsyncioTestCase):
             "The earlier version of subsidy.yaml was kept", outcome.item.reponse
         )
         self.assertEqual(outcome.stored[0]["restored"], [SETTINGS])
-        self.assertEqual(len(outcome.calls(examiner.GRADE_SYS)), 2)
+        self.assertEqual(outcome.stored[0]["regressions_sent_back"], ["C2"])
+        self.assertEqual(len(outcome.calls(examiner.GRADE_SYS)), 3)
 
     async def test_a_stopped_turn_is_examined_on_the_change_it_did_not_apply(
         self,

@@ -557,6 +557,18 @@ SET_ANY = r"""
 DESCRIBE = "(el) => [el.tagName.toLowerCase(), String(el.type || '').toLowerCase(), !!el.isContentEditable]"
 
 
+def step_text_limit(use: dict[str, Any]) -> int:
+    """How much visible text is reported after each step: the caller's own
+    bound when it asks for one (use.step_text: a caller that compares the
+    steps reads more of the page), never under USE_STEP_TEXT nor over what is
+    reported of the last state."""
+    try:
+        asked = int(use.get("step_text") or 0)
+    except (TypeError, ValueError):
+        asked = 0
+    return min(USE_FINAL_TEXT, max(USE_STEP_TEXT, asked))
+
+
 def use_set(locator: Any, value: Any) -> None:
     tag, kind, editable = locator.evaluate(DESCRIBE)
     if tag == "select":
@@ -601,7 +613,7 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
 
     def limits(final: bool) -> dict[str, Any]:
         return {
-            "text": (USE_FINAL_TEXT if final else USE_STEP_TEXT)
+            "text": (USE_FINAL_TEXT if final else step_text_limit(use))
             if "text" in read
             else 0,
             "fields": USE_FIELDS,
