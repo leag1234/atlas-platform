@@ -817,7 +817,11 @@ async def process_scoped_project(request: ChatRequest, item: Interaction) -> Non
                     coverage["warnings"][:8]
                 )
             item.tokens = {"in": model.input_tokens, "out": model.output_tokens}
-        item.reponse = answer_content(item.reponse)
+        from services.orchestrator import examiner_turn
+
+        if not examiner_turn.governs(item):
+            # A reply written from the examiner's evidence is left as written.
+            item.reponse = answer_content(item.reponse)
         if session_context.warning:
             item.reponse += "\n\n" + session_context.warning
         terminal = "completed" if item.state == "done" else "failed"

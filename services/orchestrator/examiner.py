@@ -21,6 +21,8 @@ delivered although a deliverable was asked; partial when a non-critical check
 failed or a critical one is not proven; proven otherwise. Two more states say
 that nothing was judged: not_proven (no exam could be written) and
 not_applicable (no file was asked and none delivered: lot 1 examines files).
+The exam's checks about the written reply are judged apart, on the reply's
+own text (judge_answer), and never enter this state.
 
 This module holds the logic and nothing of a turn's plumbing. It talks to the
 outside through two interfaces, ModelCaller and Instruments; the product's
@@ -188,6 +190,16 @@ Reply with one JSON object: {"decision": "confirmed|overturned|unclear", "reason
   what the observation shows. Quote what meets it.
 - "unclear": the observation does not let you decide."""
 
+ANSWER_SYS = """You grade the written reply an assistant sent to a person against the requirements an exam \
+holds for that reply. The exam was written from the person's messages before the work existed. You receive the \
+person's messages, the requirements, the names of the delivered files and the reply.
+
+Reply with one JSON object: {"verdicts": [{"id": "A1", "status": "proven|failed|not_proven", "evidence": "..."}]}
+- "proven": the reply says it. Quote the words of the reply.
+- "failed": you read the whole reply and it does not say it, or says the contrary. Say what is missing.
+- "not_proven": the reply does not let you decide.
+- Wording, order and language of the reply are free unless the person gave them. One verdict per requirement."""
+
 LOOK_SYS = "You look at one image and answer the question precisely and literally. Describe only what is visible. If something asked about is not clearly visible, say so."
 
 EARLIER_NOTE = (
@@ -322,6 +334,9 @@ class Exam:
 
     def file_checks(self) -> list[Check]:
         return [check for check in self.checks if check.on != "answer"]
+
+    def answer_checks(self) -> list[Check]:
+        return [check for check in self.checks if check.on == "answer"]
 
 
 @dataclass(frozen=True)
@@ -666,6 +681,137 @@ def overall(exam: Exam | None, verdicts: Sequence[Verdict]) -> State:
     ):
         return "partial"
     return "proven"
+
+
+def proven_critical(result: Result) -> int:
+    """How many critical checks of the exam a result proves."""
+    if result.exam is None:
+        return 0
+    critical = {check.id for check in result.exam.checks if check.critical}
+    return sum(
+        1
+        for verdict in result.verdicts
+        if verdict.status == "proven" and verdict.id in critical
+    )
+
+
+def definition_of_done(exam: Exam) -> list[dict[str, Any]]:
+    """The exam as the writer of the work receives it: what must be true of
+    the finished result, without the examiner's own bookkeeping."""
+    return [
+        {
+            "id": check.id,
+            "must_be_true": check.statement,
+            "expected": check.expected,
+            "critical": check.critical,
+            "about": "the reply" if check.on == "answer" else "the delivered files",
+        }
+        for check in exam.checks
+    ]
+
+
+def failures(result: Result) -> list[dict[str, Any]]:
+    """The failed checks of a result, each with what was expected and what
+    was observed (the judge's evidence and the second reader's reason): what
+    goes back to the writer for a repair."""
+    if result.exam is None:
+        return []
+    by_id = {check.id: check for check in result.exam.checks}
+    found: list[dict[str, Any]] = []
+    for verdict in result.verdicts:
+        check = by_id.get(verdict.id)
+        if verdict.status != "failed" or check is None:
+            continue
+        reading = verdict.second_reader
+        found.append(
+            {
+                "id": check.id,
+                "must_be_true": check.statement,
+                "expected": check.expected,
+                "observed": verdict.evidence,
+                **(
+                    {"second_reader": reading.reason}
+                    if reading is not None and reading.reason
+                    else {}
+                ),
+                "critical": check.critical,
+            }
+        )
+    return found
+
+
+def evidence(result: Result) -> list[dict[str, Any]]:
+    """Every judged check of a result with its status and evidence: the table
+    the reply to the person is written from."""
+    if result.exam is None:
+        return []
+    by_id = {check.id: check for check in result.exam.checks}
+    return [
+        {
+            "must_be_true": by_id[verdict.id].statement,
+            "expected": by_id[verdict.id].expected,
+            "critical": by_id[verdict.id].critical,
+            "status": verdict.status,
+            "evidence": verdict.evidence,
+        }
+        for verdict in result.verdicts
+        if verdict.id in by_id
+    ]
+
+
+async def judge_answer(
+    exam: Exam,
+    messages: Sequence[str],
+    reply: str,
+    delivered: Sequence[str],
+    model: ModelCaller,
+    usage: Usage,
+    *,
+    seconds: float = CALL_SECONDS,
+) -> list[Verdict]:
+    """The verdicts of the exam's checks about the reply, on the reply as
+    written: one call of the judge. A call that fails proves nothing. Never
+    raises."""
+    checks = exam.answer_checks()
+    if not checks:
+        return []
+    payload = {
+        "person_messages": person_messages(messages),
+        "requirements": [asdict(check) for check in checks],
+        "delivered_files": sorted(delivered),
+        "reply": reply[: OUTPUT_CHARACTERS * 4],
+    }
+    before = len(usage.failed)
+    answer = await _ask(
+        model,
+        usage,
+        "judge",
+        _system(ANSWER_SYS, json.dumps(payload, ensure_ascii=False)),
+        CONFIRM_TOKENS,
+        min(CALL_SECONDS, seconds),
+    )
+    cause = usage.failed[-1].cause if len(usage.failed) > before else "no verdict given"
+    value = json_object(answer) if answer else None
+    raw = value.get("verdicts") if isinstance(value, dict) else None
+    given = {
+        str(item.get("id")): item
+        for item in (raw if isinstance(raw, list) else [])
+        if isinstance(item, dict)
+    }
+    verdicts: list[Verdict] = []
+    for check in checks:
+        item = given.get(check.id)
+        status = item.get("status") if item is not None else None
+        verdicts.append(
+            Verdict(
+                check.id,
+                cast(Status, status) if status in STATUSES else "not_proven",
+                _text((item or {}).get("evidence") or "", EVIDENCE_CHARACTERS)
+                if item is not None
+                else cause,
+            )
+        )
+    return verdicts
 
 
 # ---- the judge's actions -------------------------------------------------------

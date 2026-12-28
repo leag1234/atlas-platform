@@ -92,7 +92,10 @@ LABELS: dict[str, dict[str, str]] = {
 
 # The plan of a turn (work_plan.py): its title with the estimate, the heading
 # repeated in the final answer, and the steps of an app turn, which the code
-# defines (one call writes the app, the code checks it and stores it).
+# defines (one call writes the app, the code checks it and stores it). The
+# "examined_" entries are the status block a governed Work turn adds to its
+# reply (examiner_govern.py): counts of the exam's checks, then one line per
+# check that failed or could not be verified, with the check's own statement.
 PLAN_LABELS: dict[str, dict[str, str]] = {
     "fr": {
         "title": "Plan",
@@ -121,6 +124,13 @@ PLAN_LABELS: dict[str, dict[str, str]] = {
         "state_pending": "à faire",
         "state_failed": "échoué",
         "state_skipped": "non fait",
+        "examined_counts": "**Vérifié par rapport à la demande** : {proven} sur {total} prouvés, {failed} en échec, {open} non vérifiés.",
+        "examined_failed_item": "En échec : {statement}",
+        "examined_open_item": "Non vérifié : {statement}",
+        "examined_not_verified": "**Ce résultat n’a pas été vérifié** : le contrôle indépendant n’a pas pu être exécuté.",
+        "examined_restored": "La version précédente de {files} a été conservée : la suivante validait moins de points.",
+        "examined_not_restored": "Une version précédente de {files} validait plus de points et n’a pas pu être rétablie.",
+        "examined_stopped": "Le travail s’est arrêté avant la fin : {reason}.",
     },
     "en": {
         "title": "Plan",
@@ -149,6 +159,13 @@ PLAN_LABELS: dict[str, dict[str, str]] = {
         "state_pending": "to do",
         "state_failed": "failed",
         "state_skipped": "not done",
+        "examined_counts": "**Checked against the request**: {proven} of {total} proven, {failed} failed, {open} not verified.",
+        "examined_failed_item": "Failed: {statement}",
+        "examined_open_item": "Not verified: {statement}",
+        "examined_not_verified": "**This result was not verified**: the independent check could not run.",
+        "examined_restored": "The earlier version of {files} was kept: the later one passed fewer points.",
+        "examined_not_restored": "An earlier version of {files} passed more points and could not be put back.",
+        "examined_stopped": "The work stopped before its end: {reason}.",
     },
     "de": {
         "title": "Plan",
@@ -177,6 +194,13 @@ PLAN_LABELS: dict[str, dict[str, str]] = {
         "state_pending": "offen",
         "state_failed": "fehlgeschlagen",
         "state_skipped": "nicht erledigt",
+        "examined_counts": "**Gegen die Anfrage geprüft**: {proven} von {total} belegt, {failed} fehlgeschlagen, {open} nicht geprüft.",
+        "examined_failed_item": "Fehlgeschlagen: {statement}",
+        "examined_open_item": "Nicht geprüft: {statement}",
+        "examined_not_verified": "**Dieses Ergebnis wurde nicht geprüft**: Die unabhängige Prüfung konnte nicht ausgeführt werden.",
+        "examined_restored": "Die frühere Version von {files} wurde beibehalten: Die spätere erfüllte weniger Punkte.",
+        "examined_not_restored": "Eine frühere Version von {files} erfüllte mehr Punkte und konnte nicht wiederhergestellt werden.",
+        "examined_stopped": "Die Arbeit wurde vor dem Ende beendet: {reason}.",
     },
     "es": {
         "title": "Plan",
@@ -205,6 +229,13 @@ PLAN_LABELS: dict[str, dict[str, str]] = {
         "state_pending": "pendiente",
         "state_failed": "fallido",
         "state_skipped": "no hecho",
+        "examined_counts": "**Comprobado con la solicitud**: {proven} de {total} demostrados, {failed} fallidos, {open} sin verificar.",
+        "examined_failed_item": "Fallido: {statement}",
+        "examined_open_item": "Sin verificar: {statement}",
+        "examined_not_verified": "**Este resultado no se ha verificado**: la comprobación independiente no pudo ejecutarse.",
+        "examined_restored": "Se conservó la versión anterior de {files}: la posterior cumplía menos puntos.",
+        "examined_not_restored": "Una versión anterior de {files} cumplía más puntos y no se pudo restablecer.",
+        "examined_stopped": "El trabajo se detuvo antes del final: {reason}.",
     },
     "it": {
         "title": "Piano",
@@ -233,6 +264,13 @@ PLAN_LABELS: dict[str, dict[str, str]] = {
         "state_pending": "da fare",
         "state_failed": "non riuscito",
         "state_skipped": "non fatto",
+        "examined_counts": "**Verificato rispetto alla richiesta**: {proven} su {total} dimostrati, {failed} non riusciti, {open} non verificati.",
+        "examined_failed_item": "Non riuscito: {statement}",
+        "examined_open_item": "Non verificato: {statement}",
+        "examined_not_verified": "**Questo risultato non è stato verificato**: il controllo indipendente non ha potuto essere eseguito.",
+        "examined_restored": "È stata mantenuta la versione precedente di {files}: quella successiva soddisfaceva meno punti.",
+        "examined_not_restored": "Una versione precedente di {files} soddisfaceva più punti e non è stato possibile ripristinarla.",
+        "examined_stopped": "Il lavoro si è interrotto prima della fine: {reason}.",
     },
 }
 # Units are the same short forms in the five languages, except German minutes.
@@ -319,6 +357,8 @@ STEPS = {
     "bash": "running_command",
     "publish_document": "publishing",
     "publish_scheduled_file": "publishing",
+    # The examination of the delivered result (examiner_govern.STATUS_TOOL).
+    "examine_result": "checking",
     "list_targets": "machine",
     "remote_run": "machine",
     "remote_fetch": "machine",

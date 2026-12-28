@@ -1485,6 +1485,11 @@ async def review(
     title); sources, the texts of the files the publication names as its
     sources.
     """
+    from services.orchestrator import examiner_turn
+
+    if examiner_turn.governs():
+        # The examiner judges the delivered file (examiner_govern.py).
+        return Outcome()
     seconds = min(CHECK_SECONDS, seconds)
     started = time.monotonic()
     outcome = Outcome()
@@ -1752,6 +1757,16 @@ def verification(outcome: Outcome) -> dict[str, Any]:
     the project contract): the plan closes its check step only on "passed",
     and the closing instruction says "verified" only then (work_plan.py,
     work_closing.py)."""
+    from services.orchestrator import examiner_turn
+
+    if examiner_turn.governs():
+        # Said by the examiner, once it has judged (examiner_govern.py).
+        return {
+            "status": "not_run",
+            "command": None,
+            "exit_code": None,
+            "reason": "the result is examined before the answer",
+        }
     if announced(outcome):
         status, reason = "failed", "the file lacks what the request asks"
     elif outcome.gaps:
@@ -1776,6 +1791,11 @@ def decide(tools: Any, outcome: Outcome) -> str:
     open carries them: the note for the answer (and output["gaps"]). A new
     version that could not be judged adds the changes the answer must name.
     """
+    from services.orchestrator import examiner_turn
+
+    if examiner_turn.governs():
+        # Neither a refusal nor a note: the examiner judges what is delivered.
+        return ""
     if not outcome.gaps:
         return outcome.changed
     # Pictures this turn had no time to draw cannot be repaired in it: the

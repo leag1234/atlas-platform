@@ -194,8 +194,10 @@ async def run_turn(
         environment["ATLAS_DATA_DIR"] = folder
         with (
             unittest.TestCase().assertLogs("services.orchestrator", "WARNING") as logs,
+            # Work runs by its switches (ATLAS_PROJECT_MODE, ATLAS_STABLE), set
+            # above: replacing the function that reads them would leave the
+            # replacement in a module first imported during this turn.
             patch.dict(os.environ, environment),
-            patch("services.orchestrator.code_workspace.enabled", return_value=True),
             patch.object(code_mode, "execution_broker", return_value=broker),
             patch.object(code_mode, "WorkExecution", return_value=execution),
             patch.object(code_mode, "execute_turn", side_effect=turn),

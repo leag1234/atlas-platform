@@ -205,8 +205,12 @@ async def review(
     measured gaps are said).
     """
     from services.orchestrator import deliverable_check as check
+    from services.orchestrator import examiner_turn
     from services.orchestrator.work_pictures import plan_profiles
 
+    if examiner_turn.governs():
+        # The examiner looks at the delivered image (examiner_govern.py).
+        return check.Outcome()
     seconds = min(check.CHECK_SECONDS, seconds)
     started = time.monotonic()
     outcome = check.Outcome()

@@ -315,6 +315,11 @@ def calculation_check(tools: Any, content: Content) -> str:
     value the person types, so the same content sent again is published, with
     a note for the answer instead of a claim that the file calculates.
     """
+    from services.orchestrator import examiner_turn
+
+    if examiner_turn.governs():
+        # The examiner judges the delivered workbook (examiner_govern.py).
+        return ""
     request = getattr(tools, "request_text", "")
     refused = getattr(tools, "calculation_refusals", None)
     if not isinstance(request, str) or not isinstance(refused, set):
@@ -452,7 +457,11 @@ def substance_check(tools: Any, raw: bytes, publication_seconds: float) -> str:
     direction 2026-12-25).
     """
     from packages.doc_render import references
+    from services.orchestrator import examiner_turn
 
+    if examiner_turn.governs():
+        # The examiner judges the delivered workbook (examiner_govern.py).
+        return ""
     try:
         found = references.findings(raw)
     except Exception:  # noqa: BLE001 - a workbook this check cannot read

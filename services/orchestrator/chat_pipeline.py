@@ -1924,6 +1924,12 @@ async def _answer_constraints(
 
     if answer_constraints.mode() == "off":
         return
+    from services.orchestrator import examiner_turn
+
+    if examiner_turn.governs(item):
+        # A Work reply written from the examiner's evidence, its own
+        # requirements judged there (examiner_govern.py).
+        return
     streamed = bool(request.atlas_ui and holder is not None and holder.passed)
     left = time_left()
     made = [

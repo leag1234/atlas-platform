@@ -35,15 +35,22 @@ def _measurement_account(identities: Iterable[object]) -> bool:
     return False
 
 
+# Switches that take one of their own named values instead of on or off.
+VALUED: dict[str, frozenset[str]] = {
+    # The examiner's mode (examiner_turn.mode).
+    "ATLAS_EXAMINER": frozenset({"off", "shadow", "govern"}),
+}
+
+
 def _parse(header: str) -> tuple[dict[str, str], int]:
     parsed: dict[str, str] = {}
     unknown = 0
     for part in header.split(","):
         name, separator, value = part.partition("=")
         name, value = name.strip(), value.strip().lower()
-        if not separator or value not in {"on", "off"}:
+        if not separator or value not in VALUED.get(name, {"on", "off"}):
             continue
-        if name in {
+        if name in VALUED or name in {
             "ATLAS_SECOND_READING",
             "ATLAS_ACTION_CLAIMS",
             "ATLAS_INVISIBLE_REVIEW",
