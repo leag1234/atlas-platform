@@ -1355,8 +1355,16 @@ async def process_work(
 
     # The examiner in shadow mode (examiner_turn.py; nothing unless
     # ATLAS_EXAMINER=shadow): its exam is written from the person's own
-    # messages while the workspace is prepared, without seeing the work.
-    examination = examiner_turn.start(request, broker, session_id, saved_reply)
+    # messages while the workspace is prepared, without seeing the work. The
+    # session's base files are what the person provided to the work: given
+    # data its judge reads, never deliverables.
+    examination = examiner_turn.start(
+        request,
+        broker,
+        session_id,
+        saved_reply,
+        base=execution.session.get("base_file_versions"),
+    )
     # In govern mode its evidence decides the turn (examiner_govern.py).
     governed: Any = (
         examination if examination is not None and examination.governed else None

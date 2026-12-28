@@ -127,6 +127,8 @@ class Outcome:
     # Every operation asked of the project's broker, in order.
     operations: list[str] = field(default_factory=list)
     workspace_writes: list[str] = field(default_factory=list)
+    # The provided files whose content was read from the project's store.
+    read: list[str] = field(default_factory=list)
 
     def calls(self, instructions: str) -> list[dict[str, Any]]:
         return [
@@ -246,13 +248,20 @@ async def run_turn(
     actions: list[dict[str, Any]] | None = None,
     kept: bool = True,
     awaits: bool | None = None,
+    provided: dict[str, bytes | None] | None = None,
 ) -> Outcome:
     """One Work turn through process_work, the examiner set as given.
 
     With a script, the real loop runs it: each publish_document call
     publishes the next invented version of the file. Without one, the loop is
     replaced by a turn that publishes the first version (or nothing) and ends
-    done, or stopped for the reason given."""
+    done, or stopped for the reason given. provided: the files the person
+    gave to the work, by project path (the session's base files); None for
+    one whose content cannot be read."""
+    given = {
+        f"123e4567-e89b-12d3-a456-4266141750{number:02d}": (name, content)
+        for number, (name, content) in enumerate((provided or {}).items())
+    }
     session = dict(
         id=SESSION,
         conversation_id=CONVERSATION,
@@ -266,7 +275,9 @@ async def run_turn(
             cost_eur=1.0,
             per_call_eur=0.1,
         ),
-        base_file_versions=[],
+        base_file_versions=[
+            dict(file_id=file_id, version_id="v-" + file_id) for file_id in given
+        ],
         environment={},
     )
     outcome = Outcome(Interaction())
@@ -280,6 +291,15 @@ async def run_turn(
             return 200, session
         if tail == "":
             return 200, {"privacy": level}
+        if tail.startswith("files/") and tail.removeprefix("files/") in given:
+            file_id = tail.removeprefix("files/")
+            return 200, dict(
+                id=file_id,
+                version_id="v-" + file_id,
+                folder_id="folder",
+                relative_path=given[file_id][0],
+                mime="application/octet-stream",
+            )
         if tail == f"conversations/{CONVERSATION}/turns" and transcript:
             # The transcript: the question of every turn of the conversation,
             # of a failed one too, then the turn that is running.
@@ -309,9 +329,18 @@ async def run_turn(
             outcome.progress.extend(data.get("progress") or [])
         return dict(session=session, events=[])
 
+    async def stored_content(file_id: str, version_id: str, limit: int) -> bytes:
+        await asyncio.sleep(0)
+        name, content = given[file_id]
+        outcome.read.append(name)
+        if content is None:
+            raise OSError("unreadable")
+        return content
+
     broker = MagicMock(org=ORG, project=PROJECT)
     broker.public = AsyncMock(side_effect=public)
     broker.call = AsyncMock(side_effect=called)
+    broker.content = AsyncMock(side_effect=stored_content)
     workspace = MagicMock()
     workspace.prepare = AsyncMock()
     workspace.cleanup = AsyncMock()
@@ -515,6 +544,23 @@ def publication() -> Turn:
     return Turn("", (PUBLISH,))
 
 
+def versions_script(versions: int, last: str = "The tally is ready.") -> list[Turn]:
+    """A writer that publishes one version after another, each by a call of
+    its own (the loop does not run the same call a third time), and answers
+    after each."""
+    script: list[Turn] = []
+    for number in range(versions):
+        call = Call(
+            f"v{number}",
+            "publish_document",
+            json.dumps({"path": NAME, "title": f"Version {number}"}),
+        )
+        script.extend(
+            [Turn("", (call,)), done(last if number == versions - 1 else "Done.")]
+        )
+    return script
+
+
 class UnchangedTests(unittest.IsolatedAsyncioTestCase):
     """Off and shadow leave the turn as it was: the same loop, the same
     messages to the writer, the same answer, state and deliverables."""
@@ -709,9 +755,13 @@ class GovernedLoopTests(unittest.IsolatedAsyncioTestCase):
         handed = outcome.rounds[2][-1]
         self.assertEqual(handed["role"], "user")
         self.assertEqual(outcome.rounds[2][-2]["content"], "The tally is ready.")
-        back = json.loads(
-            handed["content"].split("delivered files.\n", 1)[1].split("\nRepair", 1)[0]
+        failed, kept = (
+            handed["content"]
+            .split("delivered files.\n", 1)[1]
+            .split("\nRepair", 1)[0]
+            .split("\nThese checks are proven on the same files.")
         )
+        back = json.loads(failed)
         self.assertEqual(
             back,
             [
@@ -726,6 +776,16 @@ class GovernedLoopTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         self.assertIn("examined again in full", handed["content"])
+        # What the same examination proved is given as what must remain true.
+        self.assertIn("Fix the failed checks without breaking these.", kept)
+        self.assertEqual(
+            json.loads(kept[kept.index("[") :]),
+            [
+                {"id": "C2", "must_be_true": ROWS, "expected": ""},
+                {"id": "C3", "must_be_true": HEADER, "expected": ""},
+            ],
+        )
+        self.assertNotIn("regression", handed["content"])
         # The failure was read a second time before it went back, and the
         # repaired file was examined again.
         self.assertEqual(len(outcome.calls(examiner.CONFIRM_SYS)), 1)
@@ -838,9 +898,12 @@ class GovernedLoopTests(unittest.IsolatedAsyncioTestCase):
             if "does not pass" in str(messages[-1]["content"])
         ]
         self.assertEqual(len(requests), 2)
-        self.assertIn(HEADER, requests[0])
-        self.assertNotIn(HEADER, requests[1])
-        self.assertIn(colours, requests[1])
+        asked = [request.split("\nThese checks are proven")[0] for request in requests]
+        self.assertIn(HEADER, asked[0])
+        # Proven by then: no longer asked, and named as what must stay true.
+        self.assertNotIn(HEADER, asked[1])
+        self.assertIn(HEADER, requests[1])
+        self.assertIn(colours, asked[1])
         stops = [e for e in outcome.events if e["event"] == "examiner_repair_stopped"]
         self.assertEqual([stop["reason"] for stop in stops], ["checks_already_sent"])
         (stored,) = outcome.stored
@@ -913,9 +976,10 @@ class GovernedLoopTests(unittest.IsolatedAsyncioTestCase):
         outcome = await run_turn(
             "govern",
             # The first version lacks its header (a secondary check); the
-            # repair adds it and loses the candidates (a critical one).
-            script=[publication(), done(), publication(), done("Header added.")],
-            versions=[BARE, EMPTY],
+            # repair adds it and loses the candidates (critical ones). What it
+            # broke goes back once, and the next version is no better.
+            script=versions_script(3, "Header added."),
+            versions=[BARE, EMPTY, EMPTY + b"\n"],
             judged=lambda text: {
                 "C1": "proven" if "sum,21" in text else "failed",
                 "C2": "proven" if "Lindqvist,12" in text else "failed",
@@ -927,6 +991,8 @@ class GovernedLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             outcome.deliverables[0]["sha256"], hashlib.sha256(BARE).hexdigest()
         )
+        self.assertEqual(outcome.stored[0]["regressions_sent_back"], ["C1", "C2"])
+        self.assertEqual(outcome.stored[0]["repair_stop"], "no_critical_check_gained")
         # The evidence is the kept version's: partly proven, delivered.
         self.assertEqual((outcome.item.state, outcome.terminal), ("done", "completed"))
         (given,) = outcome.replies()
@@ -950,13 +1016,14 @@ class GovernedLoopTests(unittest.IsolatedAsyncioTestCase):
 
         outcome = await run_turn(
             "govern",
-            script=[publication(), done(), publication(), done("Header added.")],
-            versions=[BARE, EMPTY],
+            script=versions_script(3, "Header added."),
+            versions=[BARE, EMPTY, EMPTY + b"\n"],
             restore=refused,
         )
         # The last version stays delivered, with its own evidence.
         self.assertEqual(
-            outcome.deliverables[0]["sha256"], hashlib.sha256(EMPTY).hexdigest()
+            outcome.deliverables[0]["sha256"],
+            hashlib.sha256(EMPTY + b"\n").hexdigest(),
         )
         self.assertEqual(outcome.item.state, "done")
         (stored,) = outcome.stored
@@ -1282,7 +1349,9 @@ class AfterAFailedTurnTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             (result["state"], result["reason"]), ("failed", "nothing_delivered")
         )
-        self.assertEqual(result["reported"], "nothing_usable")
+        # The file of the earlier turn exists as it was examined: nothing new
+        # is what is reported, never that nothing usable exists.
+        self.assertEqual(result["reported"], "nothing_new")
         self.assertEqual((second.item.state, second.terminal), ("failed", "failed"))
         # What the earlier turn proved of the file that exists stays the
         # state of the work: a second relaunch still reads it.

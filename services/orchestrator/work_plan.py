@@ -31,6 +31,26 @@ and the delivery; in a file turn the editing steps typed "code" are among them
 (staging 2026-11-20: "change the title to the new one" stayed open while the
 one publication of the turn had changed it).
 
+When an independent examiner decided the turn (ATLAS_EXAMINER=govern,
+examiner_govern.py), the plan closes on what the person received, as the
+examiner reported it (ChatPlan.examined), never on the count of tool calls.
+The steps are the writer's own account of the way to the result, and whether
+each one happened is inferred from typed tool calls: one call that builds and
+publishes a whole file does the work of several steps, and the plan then
+showed a proven, delivered workbook as "stopped", three of its five steps not
+done (staging 2026-12-28). The evidence is about the result itself:
+
+- a result delivered and usable (proven, or delivered with checks still open)
+  closes the plan as finished: the steps that make and hand over the result
+  are done, since the result exists and was read by the examiner; a step that
+  was seen to fail stays failed;
+- the check step is the one step whose truth is the examiner's own state: done
+  when every check is proven, or when a check of the work itself passed, and
+  shown as not done otherwise (the status block under the answer names the
+  checks that failed or could not be verified);
+- nothing usable, or nothing new, closes the plan as stopped whatever the
+  turn's own account says.
+
 Every label is service text (work_progress.PLAN_LABELS), never in prompts/.
 Logs carry counts, types and sizes, never the request or the step texts.
 """
@@ -75,6 +95,9 @@ REPORTED = frozenset({"completed", "in_progress", "pending", "failed"})
 SIZES = ("small", "medium", "large")
 # Tools whose calls are plan bookkeeping, not work on a step.
 PLAN_TOOLS = frozenset({"update_plan", "todowrite", "todoread"})
+# What an examiner that decided the turn reported when the person received a
+# usable result (examiner_govern.Closing.reported): the plan closes finished.
+DELIVERED = frozenset({"proven", "delivered_with_open_checks"})
 BOOKKEEPING = frozenset(
     {
         "switch_tool_group",
@@ -214,6 +237,10 @@ class ChatPlan:
     # The model reports its own progress (update_plan, todowrite): from then on
     # the tool calls only count, they no longer move the plan by themselves.
     reported: bool = False
+    # What the examiner reported for the turn when its evidence decided it
+    # (examiner_govern.Closing.reported); "" when no examiner decided: the
+    # plan then closes on what the tool calls showed, as before.
+    examined: str = ""
 
     # ---- proposal -----------------------------------------------------------
 
@@ -595,15 +622,32 @@ class ChatPlan:
     # ---- end ----------------------------------------------------------------
 
     def finish(self, success: bool, cost_eur: float = 0.0) -> None:
-        """Close the plan: code-checked final states, then record the measures."""
+        """Close the plan: code-checked final states, then record the measures.
+
+        When an examiner decided the turn, what it reported the person
+        received decides (the module's description): success is that report,
+        and the steps of a delivered result are done."""
         if self.finished or not self.steps:
             return
         now = time.monotonic()
+        delivered = self.examined in DELIVERED
+        if self.examined:
+            success = delivered
         worked = True
         for step in self.steps:
             if step.type not in {"deliver", "test"} and step.status != "completed":
                 worked = worked and step.status != "failed" and self._seen(step)
             if step.status in {"completed", "failed"}:
+                continue
+            if delivered:
+                # The result exists and the examiner read it: the steps that
+                # make it and hand it over are done. The check step follows
+                # the examination, or a check of the work itself that passed.
+                if step.type != "test" or self.examined == "proven" or self._seen(step):
+                    step.started = step.started or now
+                    step.status, step.finished = "completed", now
+                else:
+                    step.status = "skipped"
                 continue
             # An answer is not a delivery: the work it hands over must have been seen.
             # A missing check is shown on its own step and does not undo the delivery.
@@ -744,8 +788,13 @@ class ChatPlan:
         spent = elapsed(self.language, time.monotonic() - self.started)
         # The title says "done" only when the work and its delivery were; a check that
         # did not run is shown on its own step.
-        done = self.success and all(
-            step.status == "completed" for step in self.steps if step.type != "test"
+        # A result the examiner reported as delivered is finished work,
+        # whatever one step showed on the way.
+        done = self.success and (
+            self.examined in DELIVERED
+            or all(
+                step.status == "completed" for step in self.steps if step.type != "test"
+            )
         )
         note = plan_label(
             self.language,
@@ -761,6 +810,15 @@ class ChatPlan:
 
 
 current: ContextVar[ChatPlan | None] = ContextVar("atlas_chat_plan", default=None)
+
+
+def examined(reported: str) -> None:
+    """What the examiner that decided this turn reported the person received
+    (examiner_govern.Closing.reported), for the plan shown in this turn, if
+    one is: it closes on that report (ChatPlan.finish). "" withdraws it."""
+    plan = current.get()
+    if plan is not None and not plan.finished:
+        plan.examined = reported
 
 
 # ---- the plan of an app turn (code-defined) ---------------------------------
