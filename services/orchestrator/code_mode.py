@@ -1291,6 +1291,12 @@ async def process_work(
             }
         )
     )
+    from services.orchestrator import examiner_turn
+
+    # The examiner in shadow mode (examiner_turn.py; nothing unless
+    # ATLAS_EXAMINER=shadow): its exam is written from the person's own
+    # messages while the workspace is prepared, without seeing the work.
+    examination = examiner_turn.start(request, broker, session_id, saved_reply)
     started = time.monotonic()
 
     def left(reserve: float = 0.0) -> Limits:
@@ -1580,6 +1586,8 @@ async def process_work(
                         ],
                     ),
                 )
+                if examination is not None:
+                    await examination.observe(tools, left().wall_clock)
                 return
             file_requested = bool(model.file_requested)
             selection.deliverable_pending = lambda: code_deliverable_pending(
@@ -1964,6 +1972,11 @@ async def process_work(
                     file_version_ids=[r["file_version_id"] for r in tools.deliverables],
                 ),
             )
+            if examination is not None:
+                # The delivered files are described while the workspace exists
+                # (bounded, and within the turn's own time); the judgement runs
+                # after the turn.
+                await examination.observe(tools, left().wall_clock)
     except asyncio.CancelledError:
         terminal = "cancelled"
         raise
@@ -1987,6 +2000,10 @@ async def process_work(
             request.lang,
         )
     finally:
+        if examination is not None:
+            # No waiting here: the judgement is handed to its own task. A turn
+            # that failed or stopped is examined too.
+            examination.finish(tools, model, terminal)
         item.verification = tools.verification.status().model_dump()
         renewal.cancel()
         await asyncio.gather(renewal, return_exceptions=True)

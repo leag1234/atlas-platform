@@ -402,6 +402,44 @@ and the value on hosted instances, and its bound.
 - **Where.** `packages/session_context.py`, `packages/session_state.py`,
   `packages/chat_context.py`, `services/orchestrator/context_trim.py`.
 
+### 3.19 Examiner (shadow mode)
+
+- **What.** A delivered result is presumed not done until proven. An exam is written from
+  the person's own messages, before and without seeing the work, and audited against
+  their words by a second model. When the work has ended, code describes every delivered
+  file without judging it (the observation: every cell of a workbook with its formula and
+  the result the office engine recomputes, each slide of a deck, the paragraphs, tables
+  and rendered pages of a document, what a web page shows in the browser, the size and
+  colours of an image, the run of a code tree's tests). A model of another family than
+  the one that did the work judges each check of the exam on that observation; it may use
+  the files by structured actions only (a workbook what-if, steps on a web page, a look
+  at one picture or rendered page) and answers `proven`, `failed` or `not_proven` with
+  its evidence. Every failure is read again by a second reader (confirmed, overturned or
+  unclear). A check that could not run is `not_proven`, never `proven`: a failed call, an
+  instrument that is not available, a privacy level that leaves no independent model.
+  Overall: `failed` when a critical check failed or nothing was delivered although a file
+  was asked, `partial` when a secondary check failed or a critical one is not proven,
+  `proven` otherwise; `not_proven` when nothing could be established and
+  `not_applicable` when no file was asked or delivered.
+- **Shadow mode.** The examiner records and changes nothing: no refusal, no note, no
+  status. The exam is written while the workspace is prepared; the observation is made
+  before the workspace goes, within `ATLAS_EXAMINER_OBSERVE_SECONDS` (default 20) and the
+  turn's own time; the judgement runs after the turn in a task of its own. One `examiner`
+  event with counts and codes goes to the journal (never a word of the person or of the
+  files); the full result is kept by Work session and turn under
+  `$ATLAS_DATA_DIR/examiner` for 30 days (`examiner_store.results()`).
+- **Where.** `services/orchestrator/examiner.py` (the logic, usable offline on a folder
+  of files and a list of messages with any implementation of its two interfaces),
+  `examiner_observe.py`, `examiner_turn.py` (the turn, the gateway calls, the product's
+  instruments), `examiner_store.py`.
+- **Switches.** `ATLAS_EXAMINER` (`shadow`; default `off`: nothing runs; `shadow` in
+  `staging.env` only). The reading profiles are the roles `examiner` and
+  `examiner_second` of `picture_roles` in `services/model-gateway/routing.yaml`;
+  `ATLAS_EXAMINER_PROFILE` and `ATLAS_EXAMINER_SECOND_PROFILE` name others.
+- **Not covered yet.** App and drawing turns answered in the chat (`app_turn.py`), chat
+  answers without a file, and the written reply itself (checks about the answer are kept
+  in the exam and not judged).
+
 ## 4. How it is measured
 
 - **Unit and integration tests in CI** (`make lint`, `make typecheck`, `make test`, the

@@ -1,0 +1,932 @@
+"""The examiner in a Work turn: shadow mode (lot 1).
+
+ATLAS_EXAMINER=shadow runs the examiner (examiner.py) on every Work turn and
+records its result; nothing the person receives changes: no refusal, no note,
+no status, no step shown. Unset or "off" (the default), nothing runs.
+
+- At the start of the turn, while the workspace is prepared, the exam is
+  written from the person's own messages (start: a task of its own, raised to
+  the project's privacy level before its first call).
+- When the work has ended and its files are saved, the delivered files are
+  described while the workspace still exists (Examination.observe), within
+  ATLAS_EXAMINER_OBSERVE_SECONDS and never beyond the turn's own time. This
+  is the only time the examiner adds before the answer.
+- The judgement and the second reading run after the turn, in a task that
+  outlives the request (the pattern of session_updates.schedule: a named
+  task held in a module set until done), with its own deadline. A failed or
+  stopped turn is examined too: nothing delivered is a result. A turn the
+  person cancelled is not.
+- The result goes to the examiner's store (examiner_store.py) and one
+  "examiner" event with counts only goes to the journal.
+
+Independence: the exam writer and the judge use a profile of another model
+family than the turn's own profile; the second reader (audit of the exam,
+confirmation of a failure) uses a third family when one exists. The two
+profiles are declared in the gateway's routing (roles "examiner" and
+"examiner_second" of picture_roles in services/model-gateway/routing.yaml)
+and an instance may name others (ATLAS_EXAMINER_PROFILE,
+ATLAS_EXAMINER_SECOND_PROFILE). A turn limited to owned servers (Strict, or Enhanced
+without the pseudonymiser) has one model only: no call is made, nothing is
+proven. Calls are single attempts on the profile's own model: a fallback to
+another role's model would undo the independence.
+
+Costs: each call's budget follows the size it reads, within the gateway's
+maximum for its kind of call. What the exam cost by the end of the turn is
+added to the turn's spend like the other checks; what the judgement costs
+after the turn is in the event and the stored result only (the turn's
+account is closed by then).
+
+Instruments: the Work container's office engine (code_worker.recalculate,
+use_file), the preview renderer (deliverable_render.render_pages), the app
+render container (app_render.use), the vision role of the gateway. After the
+turn its workspace is gone: a what-if then runs in a workspace of the
+examiner's own, without network, created when first needed and erased with
+the judgement.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from collections.abc import Awaitable, Callable, Sequence
+from contextvars import ContextVar
+from dataclasses import asdict, dataclass, field
+from decimal import ROUND_CEILING, Decimal
+import hashlib
+import itertools
+import json
+import logging
+import os
+from pathlib import Path, PurePosixPath
+import time
+from typing import Any
+from uuid import uuid4
+
+from packages import privacy
+from services.orchestrator import examiner, examiner_store
+from services.orchestrator.examiner import (
+    Delivered,
+    Exam,
+    FailedCall,
+    FileObservation,
+    Observation,
+    Pages,
+    Reply,
+    Result,
+    Role,
+    TestRun,
+    Unavailable,
+    Usage,
+)
+
+log = logging.getLogger(__name__)
+
+# The description of the delivered files, before the answer: bounded.
+OBSERVE_SECONDS = 20.0
+# Kept of the turn's own time when the observation starts.
+TURN_MARGIN_SECONDS = 8.0
+# The judgement after the turn, its wait for a free place included.
+JUDGEMENT_SECONDS = 900.0
+EXAM_WAIT_SECONDS = 240.0
+JUDGEMENTS = 2
+# Delivered bytes kept for the examination, per turn.
+KEPT_BYTES = 64 * 1024 * 1024
+PAGE_SECONDS = 60.0
+LOOK_PAGES = 12
+TEST_SECONDS = 60.0
+# A call's budget: its input at one token per byte (the gateway's reservation)
+# and its output room, at rates above every profile's prices
+# (source_faithfulness.BUDGET_EUR_PER_BYTE), within the gateway's maximum: 0.10
+# EUR for a call that reads the person's messages, 0.30 EUR for one that reads
+# files (contracts/m21-profiles.json).
+BUDGET_EUR_PER_BYTE = Decimal("0.000002")
+BUDGET_EUR_PER_OUTPUT_TOKEN = Decimal("0.000006")
+BUDGET_MAX_EUR = Decimal("0.10")
+BUDGET_FILES_MAX_EUR = Decimal("0.30")
+STANDING_FILES = 12
+COPY_FAILED = "ATLAS_EXAMINER_COPY_FAILED"
+
+Complete = Callable[[dict[str, Any], float], Awaitable[dict[str, Any]]]
+
+tasks: set[asyncio.Task[None]] = set()
+
+
+def mode() -> str:
+    """ "shadow" or "off" (ATLAS_EXAMINER; anything else is off)."""
+    value = os.environ.get("ATLAS_EXAMINER", "off").strip().lower()
+    return "shadow" if value == "shadow" else "off"
+
+
+def observe_seconds() -> float:
+    try:
+        value = float(os.environ.get("ATLAS_EXAMINER_OBSERVE_SECONDS", ""))
+    except ValueError:
+        return OBSERVE_SECONDS
+    return value if 0 <= value <= 120 else OBSERVE_SECONDS
+
+
+def safe_code(text: object, fallback: str) -> str:
+    """A cause as it may enter the journal: a lower-case code with an
+    underscore (the instruments' own codes), else the fallback. Anything else
+    could be content of a file."""
+    value = str(text or "").strip()
+    plain = value.replace("_", "")
+    if (
+        "_" in value
+        and len(value) <= 40
+        and plain.isascii()
+        and plain.isalpha()
+        and plain.islower()
+    ):
+        return value
+    return fallback
+
+
+# ---- independence ---------------------------------------------------------------
+
+
+def profile_model(profile: str) -> str | None:
+    """The provider model a profile reaches here (routing.yaml, with the
+    environment's overrides), or None for a profile not served here."""
+    import yaml
+
+    from packages.profiles import PROFILES, enabled_hidden_profiles
+
+    path = Path(__file__).resolve().parents[1] / "model-gateway" / "routing.yaml"
+    routing = yaml.safe_load(path.read_text())
+    try:
+        if profile in enabled_hidden_profiles():
+            entry = routing["hidden_roles"][routing["hidden_profiles"][profile]]
+        elif profile not in PROFILES:
+            return None
+        elif provider := os.environ.get("ATLAS_PROVIDER"):
+            # A provider preset answers every public profile with one model.
+            return "provider:" + provider
+        else:
+            entry = routing["serverless"][routing["public_profiles"][profile]]
+        return str(os.environ.get(entry["env"], entry["model"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def family(model: str) -> str:
+    """A model's family: the leading letters of its identifier, its
+    publisher's prefix left out (two sizes or versions of one model line are
+    one family)."""
+    name = model.rsplit("/", 1)[-1].lower()
+    return "".join(itertools.takewhile(str.isalpha, name)) or name
+
+
+def declared(role: str) -> str:
+    """The profile the routing declares for a role of the examiner ("" when
+    it is not served here)."""
+    from packages.profiles import picture_profile
+
+    try:
+        return picture_profile(role) or ""
+    except (OSError, ValueError):
+        return ""
+
+
+def independent_profiles(writer: str | None) -> tuple[str | None, str | None]:
+    """The judge's profile and the second reader's: the judge's is of another
+    family than the writer's; the second reader's of a third family when one
+    is served here, else the judge's own. (None, None) when no profile of
+    another family than the writer's exists."""
+    from packages.profiles import PROFILES, accepted_profile, enabled_hidden_profiles
+
+    try:
+        served = [*PROFILES, *enabled_hidden_profiles()]
+    except ValueError:
+        served = list(PROFILES)
+    families: dict[str, str] = {}
+    for name in served:
+        model = profile_model(name)
+        if model is not None:
+            families[name] = family(model)
+    written_by = families.get(writer or "")
+    if written_by is None and writer:
+        resolved = profile_model(writer)
+        written_by = family(resolved) if resolved else None
+
+    def first(preferred: str, excluded: set[str | None]) -> str | None:
+        for name in dict.fromkeys([preferred, *served]):
+            if (
+                name in families
+                and accepted_profile(name)
+                and families[name] not in excluded
+            ):
+                return name
+        return None
+
+    judge = first(
+        os.environ.get("ATLAS_EXAMINER_PROFILE", "").strip() or declared("examiner"),
+        {written_by},
+    )
+    if judge is None:
+        return None, None
+    second = first(
+        os.environ.get("ATLAS_EXAMINER_SECOND_PROFILE", "").strip()
+        or declared("examiner_second"),
+        {written_by, families[judge]},
+    )
+    return judge, second or judge
+
+
+# ---- the model, through the gateway ----------------------------------------------
+
+
+async def _complete(payload: dict[str, Any], seconds: float) -> dict[str, Any]:
+    from packages.ports import atlas_ports
+    from services.orchestrator.model import GatewayModel
+
+    return await GatewayModel.post(
+        os.environ.get("ATLAS_GATEWAY_URL", atlas_ports().url("gateway")).rstrip("/")
+        + "/agent/complete",
+        payload,
+        seconds,
+    )
+
+
+def budget(messages: list[dict[str, Any]], max_tokens: int, reads_files: bool) -> str:
+    """The cost budget of one call, from the size it reads and may write."""
+    size = len(json.dumps(messages, ensure_ascii=False).encode())
+    need = size * BUDGET_EUR_PER_BYTE + max_tokens * BUDGET_EUR_PER_OUTPUT_TOKEN
+    ceiling = BUDGET_FILES_MAX_EUR if reads_files else BUDGET_MAX_EUR
+    return str(min(ceiling, need).quantize(Decimal("0.0001"), rounding=ROUND_CEILING))
+
+
+class GatewayCaller:
+    """examiner.ModelCaller on the product's gateway (JSON calls of open
+    models, as deliverable_check and expectations make them)."""
+
+    def __init__(self, writer: str | None, complete: Complete | None = None) -> None:
+        self.writer = writer
+        self.judge_profile, self.second_profile = independent_profiles(writer)
+        self.call = complete or _complete
+
+    async def complete(
+        self,
+        role: Role,
+        messages: list[dict[str, Any]],
+        *,
+        max_tokens: int,
+        seconds: float,
+    ) -> Reply:
+        from packages.profiles import chat_seconds
+
+        if privacy.owned_only():
+            # Owned servers answer every profile with one model: no independent
+            # reader exists, and no content leaves for a shared provider.
+            raise Unavailable("privacy_level")
+        second = role == "audit" or role == "confirm"
+        profile = self.second_profile if second else self.judge_profile
+        if profile is None:
+            raise Unavailable("no_independent_profile")
+        reads_files = role != "exam" and role != "audit"
+        limit = min(seconds, chat_seconds(False))
+        payload: dict[str, Any] = {
+            "messages": messages,
+            "tools": [],
+            "profile": profile,
+            "max_tokens": max_tokens,
+            "timeout": round(max(1.0, limit), 1),
+            "budget_eur": budget(messages, max_tokens, reads_files),
+            "sampling_temperature": 0.0,
+            "single_attempt": True,
+            "local_enabled": False,
+        }
+        if role != "look":
+            payload["response_format"] = {"type": "json_object"}
+        if reads_files:
+            payload["has_attachments"] = True
+        reply = await self.call(payload, limit + 5)
+        return Reply(
+            str(reply.get("text") or ""), examiner.cost_of(reply.get("cost_eur"))
+        )
+
+
+# ---- the instruments -------------------------------------------------------------
+
+
+class ProductInstruments:
+    """examiner.Instruments on the product's own instruments.
+
+    workspace is the turn's while it exists (recalculation, tests); after the
+    turn, scratch makes the examiner's own workspace when a workbook is first
+    used, and close() erases it."""
+
+    def __init__(
+        self,
+        workspace: Any = None,
+        *,
+        verification: Any = None,
+        scratch: Callable[[], Any] | None = None,
+    ) -> None:
+        self.workspace = workspace
+        self.verification = verification
+        self.scratch = scratch
+        self.own: Any = None
+        self.placed: dict[str, str] = {}
+        self.rendered: dict[str, Pages] = {}
+
+    async def _own(self) -> Any:
+        if self.own is None:
+            if self.scratch is None:
+                raise Unavailable("no_workspace")
+            workspace = self.scratch()
+            try:
+                await workspace.prepare()
+            except BaseException:
+                self.own = workspace
+                await self.close()
+                raise
+            self.own = workspace
+        return self.own
+
+    async def close(self) -> None:
+        """Erase the examiner's own workspace, if one was made. Never raises."""
+        workspace, self.own = self.own, None
+        if workspace is None:
+            return
+        try:
+            await workspace.cleanup()
+        except Exception as error:  # noqa: BLE001 - logged, the result stands
+            log.warning("examiner_workspace_cleanup error=%s", type(error).__name__)
+
+    async def recalculate(self, name: str, content: bytes, seconds: float) -> bytes:
+        workspace = self.workspace if self.workspace is not None else await self._own()
+        result = await workspace.invoke(
+            "recalculate",
+            {
+                "content": base64.b64encode(content).decode(),
+                "timeout_seconds": max(1.0, seconds - 5),
+            },
+            seconds,
+        )
+        if not isinstance(result, dict) or result.get("error"):
+            raise Unavailable(
+                safe_code(
+                    result.get("error") if isinstance(result, dict) else "",
+                    "engine_error",
+                )
+            )
+        if not result.get("recalculated"):
+            return content
+        return base64.b64decode(str(result["content"]), validate=True)
+
+    async def what_if(
+        self,
+        name: str,
+        content: bytes,
+        edits: list[dict[str, Any]],
+        read: list[str],
+        seconds: float,
+    ) -> dict[str, Any]:
+        from pydantic import ValidationError
+
+        from services.orchestrator import use_tools
+
+        digest = hashlib.sha256(content).hexdigest()
+        path = self.placed.get(digest) or (
+            "examiner/" + digest[:16] + PurePosixPath(name).suffix.lower()
+        )
+        try:
+            arguments = use_tools.arguments(
+                "use_file", json.dumps({"path": path, "edits": edits, "read": read})
+            )
+        except ValidationError as error:
+            return {
+                "error": "invalid action: "
+                + json.dumps(
+                    error.errors(include_input=False, include_url=False), default=str
+                )[:400]
+            }
+        # Always a workspace of the examiner's own: the turn's is never written.
+        workspace = await self._own()
+        if digest not in self.placed:
+            await workspace.write_bytes(path, content, min(seconds, 60))
+            self.placed[digest] = path
+        result = await workspace.invoke(
+            "use_file", arguments, min(seconds, use_tools.FILE_SECONDS)
+        )
+        outcome = dict(result)
+        failure = str(outcome.get("error") or "")
+        if failure and (failure.startswith("office_") or failure == "use_file_timeout"):
+            outcome["unavailable"] = True
+        return outcome
+
+    async def pages(self, name: str, content: bytes, seconds: float) -> Pages:
+        from services.retrieval import deliverable_render
+
+        digest = hashlib.sha256(content).hexdigest()
+        if digest in self.rendered:
+            return self.rendered[digest]
+        try:
+            rendered = await asyncio.to_thread(
+                deliverable_render.render_pages,
+                content,
+                PurePosixPath(name).suffix.lower(),
+                timeout=min(seconds, PAGE_SECONDS),
+            )
+        except deliverable_render.RenderUnavailable as error:
+            reason = str(error)
+            raise Unavailable(
+                "render_" + reason if reason.isidentifier() else "render_unavailable"
+            ) from None
+        laid_out = Pages(
+            rendered.total, tuple(page.jpeg for page in rendered.pages[:LOOK_PAGES])
+        )
+        self.rendered[digest] = laid_out
+        return laid_out
+
+    async def app(
+        self, name: str, content: bytes, steps: list[dict[str, Any]], seconds: float
+    ) -> dict[str, Any]:
+        from pydantic import ValidationError
+
+        from services.orchestrator import app_render, use_tools
+
+        if len(content) > use_tools.APP_BYTES:
+            return {"error": "file_size_limit"}
+        try:
+            validated = [
+                use_tools.AppStep.model_validate(step).model_dump() for step in steps
+            ]
+        except ValidationError as error:
+            return {
+                "error": "invalid step: "
+                + json.dumps(
+                    error.errors(include_input=False, include_url=False), default=str
+                )[:400]
+            }
+        result = await app_render.use(
+            content, validated, list(use_tools.READ_ALL), seconds
+        )
+        if result.get("error") == "app_runtime_unavailable":
+            return {
+                "error": "app_runtime_" + str(result.get("reason") or "unavailable"),
+                "unavailable": True,
+            }
+        return result
+
+    async def tests(self, names: Sequence[str], seconds: float) -> TestRun | None:
+        """The delivered tree's Python tests, run in a copy of the turn's
+        workspace; when the examiner cannot run a tree's tests itself, the
+        harness's own record of the test command the work ran
+        (code_verification.Verification), said as such."""
+        tested = [
+            path
+            for path in (PurePosixPath(name) for name in names)
+            if path.suffix == ".py"
+            and (path.name.startswith("test") or path.stem.endswith("_test"))
+        ]
+        own = (
+            await self._run_tests(seconds)
+            if tested and self.workspace is not None
+            else None
+        )
+        if own is not None:
+            return own
+        runs = getattr(self.verification, "runs", None)
+        if isinstance(runs, list) and runs and isinstance(runs[-1], dict):
+            last = runs[-1]
+            status = self.verification.status()
+            code = last.get("exit_code")
+            return TestRun(
+                str(last.get("command") or "")[:300],
+                code if isinstance(code, int) else None,
+                "",
+                "not run again by the examiner: this is the harness's record of "
+                "the last test command the work itself ran during the turn "
+                f"(status {getattr(status, 'status', 'unknown')}: "
+                f"{getattr(status, 'reason', '')})",
+            )
+        if tested and self.workspace is not None:
+            raise Unavailable("no_test_runner")
+        return None
+
+    async def _run_tests(self, seconds: float) -> TestRun | None:
+        """One run of the Python tests in a copy of the workspace (the
+        workspace itself is never written); None when no runner here finds a
+        test to run."""
+        for command in (
+            "python3 -m pytest -q -x --no-header",
+            "python3 -m unittest discover -v",
+        ):
+            result = await self.workspace.invoke(
+                "run_command",
+                {
+                    "command": "rm -rf /tmp/examiner-tree && "
+                    "cp -a . /tmp/examiner-tree 2>/dev/null || "
+                    "{ echo " + COPY_FAILED + "; exit 97; }; "
+                    "cd /tmp/examiner-tree && " + command,
+                    "timeout_seconds": max(1.0, min(TEST_SECONDS, seconds - 5)),
+                    "memory_mb": 512,
+                },
+                seconds,
+            )
+            output = str(result.get("output") or "").strip()
+            if result.get("error") or output.startswith(COPY_FAILED):
+                raise Unavailable("copy_failed")
+            if "No module named pytest" in output or "Ran 0 tests" in output:
+                continue
+            code = result.get("exit_code")
+            return TestRun(
+                command,
+                code if isinstance(code, int) else None,
+                output,
+                "run by the examiner in a copy of the workspace"
+                + ("; stopped at its time limit" if result.get("timed_out") else ""),
+            )
+        return None
+
+
+# ---- what the turn delivered -----------------------------------------------------
+
+
+@dataclass
+class Collector:
+    """The bytes of what the turn published, by their digest and by name."""
+
+    files: dict[str, tuple[str, bytes]] = field(default_factory=dict)
+    size: int = 0
+    dropped: int = 0
+
+    def add(self, name: str, content: bytes) -> None:
+        digest = hashlib.sha256(content).hexdigest()
+        if digest in self.files:
+            self.files[digest] = (name, content)
+            return
+        if self.size + len(content) > KEPT_BYTES:
+            self.dropped += 1
+            return
+        self.size += len(content)
+        self.files[digest] = (name, content)
+
+
+current: ContextVar[Collector | None] = ContextVar("atlas_examiner", default=None)
+
+
+def delivered(name: str, content: bytes) -> None:
+    """A file the turn published (terminal_client.ProjectPublisher): kept for
+    the examination when one runs on this turn, else nothing."""
+    collector = current.get()
+    if collector is not None:
+        collector.add(name, content)
+
+
+# ---- one turn --------------------------------------------------------------------
+
+_gate: asyncio.Semaphore | None = None
+
+
+def gate() -> asyncio.Semaphore:
+    global _gate
+    if _gate is None:
+        _gate = asyncio.Semaphore(JUDGEMENTS)
+    return _gate
+
+
+def log_event(session: str, turn: int, result: Result, **more: Any) -> None:
+    """The journal's event: counts and codes, never a word of the person's
+    messages, of the files or of a model's answer."""
+    log.warning(
+        json.dumps(
+            {
+                "event": "examiner",
+                "mode": "shadow",
+                "session": session,
+                "turn": turn,
+                **examiner.counts(result),
+                **more,
+            }
+        )
+    )
+
+
+class Examination:
+    """The examination of one Work turn (see the module's description)."""
+
+    def __init__(
+        self,
+        messages: Sequence[str],
+        writer: str | None,
+        broker: Any,
+        session: str,
+        *,
+        complete: Complete | None = None,
+    ) -> None:
+        self.messages = list(messages)
+        self.turn = max(1, len(self.messages))
+        self.broker = broker
+        self.session = session
+        self.usage = Usage()
+        self.caller = GatewayCaller(writer, complete)
+        self.collector = Collector()
+        current.set(self.collector)
+        self.started = time.monotonic()
+        self.level: privacy.Level = privacy.current()
+        self.observation: Observation | None = None
+        self.files: list[Delivered] | None = None
+        self.not_kept = 0
+        self.observe_seconds = 0.0
+        self.skipped = ""
+        self.in_turn = Decimal(0)
+        self.exam: asyncio.Task[Exam | None] = asyncio.create_task(
+            self._exam(), name="examiner-exam"
+        )
+
+    async def _exam(self) -> Exam | None:
+        from packages.provider_calls import ProviderCalls, use
+
+        # This task's calls are the examiner's: the request's own record of
+        # provider calls never waits for them (provider_calls.py).
+        use(ProviderCalls())
+        try:
+            status, project = await self.broker.public("GET", "")
+        except Exception as error:  # noqa: BLE001 - no exam, said in the event
+            self.usage.failed.append(
+                FailedCall("exam", "project_" + type(error).__name__)
+            )
+            return None
+        if status != 200:
+            self.usage.failed.append(FailedCall("exam", "project_unavailable"))
+            return None
+        # The project's level holds for the examiner's calls as for the turn's.
+        privacy.elevate(project.get("privacy"))
+        self.level = privacy.current()
+        return await examiner.write_exam(self.messages, self.caller, self.usage)
+
+    def _delivered(self, tools: Any) -> list[Delivered]:
+        """The files the turn delivered, with the bytes it published."""
+        if self.files is not None:
+            return self.files
+        by_name = {name: content for name, content in self.collector.files.values()}
+        files: list[Delivered] = []
+        receipts = getattr(tools, "deliverables", None)
+        for receipt in receipts if isinstance(receipts, list) else []:
+            if not isinstance(receipt, dict):
+                continue
+            kept = self.collector.files.get(str(receipt.get("sha256") or ""))
+            name = str(receipt.get("relative_path") or (kept[0] if kept else ""))
+            content = kept[1] if kept else by_name.get(name)
+            if not name or content is None:
+                self.not_kept += 1
+                continue
+            files.append(Delivered(name, content, self.turn))
+        self.files = files
+        return files
+
+    def _judgeable(self) -> bool:
+        """False once it is known that no judge will read an observation."""
+        if self.exam.cancelled():
+            return False
+        if not self.exam.done():
+            return True
+        exam = self.exam.result() if self.exam.exception() is None else None
+        return exam is not None and bool(exam.file_checks())
+
+    async def observe(self, tools: Any, turn_seconds_left: float) -> None:
+        """Describe the delivered files while the workspace exists, within the
+        observation's bound and the turn's own time. Never raises (but lets a
+        cancellation of the turn through)."""
+        try:
+            files = self._delivered(tools)
+            if not files or not self._judgeable():
+                return
+            bound = min(observe_seconds(), turn_seconds_left - TURN_MARGIN_SECONDS)
+            if bound < 2:
+                self.skipped = "no_time_left"
+                return
+            started = time.monotonic()
+            instruments = ProductInstruments(
+                getattr(tools, "workspace", None),
+                verification=getattr(tools, "verification", None),
+            )
+            from services.orchestrator.examiner_observe import observe
+
+            try:
+                async with asyncio.timeout(bound + 2):
+                    self.observation = await observe(files, instruments, bound)
+            except TimeoutError:
+                self.skipped = "bound_exceeded"
+            self.observe_seconds = time.monotonic() - started
+            if self.skipped:
+                log.warning(
+                    json.dumps(
+                        {
+                            "event": "examiner_observation_skipped",
+                            "reason": self.skipped,
+                            "bound_seconds": round(bound, 1),
+                        }
+                    )
+                )
+        except Exception as error:  # noqa: BLE001 - shadow: the turn never sees it
+            self.skipped = "error_" + type(error).__name__
+            log.warning("examiner_observe_failed error=%s", type(error).__name__)
+
+    def finish(self, tools: Any, model: Any, terminal: str) -> None:
+        """End of the turn (no waiting here): count what the exam cost so
+        far in the turn's spend, then hand the judgement to its own task."""
+        try:
+            if current.get() is self.collector:
+                current.set(None)
+            if terminal == "cancelled":
+                self.exam.cancel()
+                log.warning(
+                    json.dumps(
+                        {
+                            "event": "examiner",
+                            "mode": "shadow",
+                            "session": self.session,
+                            "turn": self.turn,
+                            "state": "skipped",
+                            "reason": "turn_cancelled",
+                        }
+                    )
+                )
+                return
+            files = self._delivered(tools)
+            self.in_turn = self.usage.cost_eur
+            if self.in_turn > 0:
+                from packages.provider_calls import add_cost
+
+                add_cost(self.in_turn)
+                if model is not None and isinstance(
+                    getattr(model, "spent", None), Decimal
+                ):
+                    model.spent += self.in_turn
+            asked = True if getattr(model, "file_requested", None) is True else None
+            task = asyncio.create_task(
+                self._judgement(files, asked, terminal), name="examiner-judgement"
+            )
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+        except Exception as error:  # noqa: BLE001 - shadow: the turn never sees it
+            log.warning("examiner_finish_failed error=%s", type(error).__name__)
+
+    def _scratch(self) -> Any:
+        from services.orchestrator.code_workspace import Workspace
+
+        workspace = Workspace(
+            self.session,
+            org=self.broker.org,
+            project=self.broker.project,
+            workspace=str(uuid4()),
+            generation=1,
+        )
+        # The examiner's instruments never reach the network.
+        workspace.egress = False
+        return workspace
+
+    async def _judgement(
+        self, files: list[Delivered], asked: bool | None, terminal: str
+    ) -> None:
+        """The task that outlives the turn: judge, store, tell the journal.
+        Never raises."""
+        try:
+            await self._judge(files, asked, terminal)
+        except Exception as error:  # noqa: BLE001 - shadow: nobody waits for it
+            log.warning("examiner_judgement_failed error=%s", type(error).__name__)
+
+    async def _judge(
+        self, files: list[Delivered], asked: bool | None, terminal: str
+    ) -> None:
+        from packages.provider_calls import ProviderCalls, use
+
+        use(ProviderCalls())
+        privacy.elevate(self.level)
+        instruments = ProductInstruments(scratch=self._scratch)
+        result: Result | None = None
+        standing: list[FileObservation] = []
+        try:
+            async with asyncio.timeout(JUDGEMENT_SECONDS):
+                try:
+                    async with asyncio.timeout(EXAM_WAIT_SECONDS):
+                        exam = await self.exam
+                except Exception as error:  # noqa: BLE001 - no exam: nothing proven
+                    self.exam.cancel()
+                    self.usage.failed.append(
+                        FailedCall("exam", examiner.cause_of(error))
+                    )
+                    exam = None
+                privacy.elevate(self.level)
+                early = examiner.conclude(
+                    self.messages,
+                    files,
+                    exam,
+                    self.usage,
+                    deliverable_asked=asked,
+                    started=self.started,
+                )
+                previous = await asyncio.to_thread(
+                    examiner_store.earlier, self.session, self.turn
+                )
+                names = {file.name for file in files}
+                earlier = [
+                    FileObservation(
+                        str(item.get("name") or ""),
+                        str(item.get("kind") or "file"),
+                        str(item.get("text") or ""),
+                        item.get("after_message")
+                        if isinstance(item.get("after_message"), int)
+                        else None,
+                    )
+                    for item in (previous or {}).get("standing") or []
+                    if isinstance(item, dict) and item.get("name") not in names
+                ][:STANDING_FILES]
+                standing = list(earlier)
+                if early is not None:
+                    result = early
+                else:
+                    assert exam is not None
+                    async with gate():
+                        result = await examiner.examine(
+                            self.messages,
+                            files,
+                            self.caller,
+                            instruments,
+                            exam=exam,
+                            observation=self.observation,
+                            deliverable_asked=asked,
+                            earlier=earlier,
+                            usage=self.usage,
+                            judge_seconds=JUDGEMENT_SECONDS - 120,
+                        )
+                    result.seconds = time.monotonic() - self.started
+        except TimeoutError:
+            self.usage.failed.append(FailedCall("judgement", "deadline"))
+        except Exception as error:  # noqa: BLE001 - recorded: nothing is proven
+            self.usage.failed.append(FailedCall("judgement", type(error).__name__))
+        finally:
+            await instruments.close()
+        if result is None:
+            result = Result(
+                "not_proven",
+                reason="judgement_not_completed",
+                calls=self.usage.calls,
+                failed_calls=list(self.usage.failed),
+                cost_eur=self.usage.cost_eur,
+                seconds=time.monotonic() - self.started,
+                files=len(files),
+            )
+        if self.not_kept or self.collector.dropped:
+            result.could_not_run.append("delivery:bytes_not_kept")
+        if self.skipped:
+            result.could_not_run.append("observation:" + self.skipped)
+        standing = [*standing, *result.observed][-STANDING_FILES:]
+        profiles = {
+            "writer_profile": self.caller.writer or "",
+            "judge_profile": self.caller.judge_profile or "",
+            "second_profile": self.caller.second_profile or "",
+        }
+        await asyncio.to_thread(
+            examiner_store.save,
+            self.session,
+            self.turn,
+            {
+                **result.record(),
+                **profiles,
+                "terminal": terminal,
+                "privacy": self.level,
+                "standing": [asdict(item) for item in standing],
+            },
+        )
+        log_event(
+            self.session,
+            self.turn,
+            result,
+            terminal=terminal,
+            privacy=self.level,
+            observe_seconds=round(self.observe_seconds, 1),
+            cost_in_turn_eur=str(self.in_turn),
+            **profiles,
+        )
+
+
+def start(
+    request: Any, broker: Any, session: str, saved_reply: str | None = None
+) -> Examination | None:
+    """Begin the examination of a Work turn, or None when the examiner is off
+    (or the turn only acknowledges a saved memory). Never raises."""
+    if mode() != "shadow" or saved_reply is not None:
+        return None
+    try:
+        own = request.__dict__.get("person_messages")
+        messages = own if isinstance(own, list) else request.person_texts
+        return Examination(
+            [str(message) for message in messages],
+            str(getattr(request, "model", "") or "") or None,
+            broker,
+            session,
+        )
+    except Exception as error:  # noqa: BLE001 - shadow: the turn never sees it
+        log.warning("examiner_start_failed error=%s", type(error).__name__)
+        return None
+
+
+async def idle() -> None:
+    """Wait for the judgements in flight (tests, an orderly stop)."""
+    while tasks:
+        await asyncio.gather(*list(tasks), return_exceptions=True)
