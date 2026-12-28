@@ -4,7 +4,7 @@ from collections.abc import Callable
 
 from packages import attached_blocks, linear_scan, privacy
 from packages.profiles import (
-    accepted_profile,
+    selectable_profile,
     chat_seconds,
     context_window,
     default_profile,
@@ -508,7 +508,8 @@ class ChatRequest(VisionInput):
         self.file_version_ids = [str(UUID(v)) for v in self.file_version_ids]
         if len(set(self.file_version_ids)) != len(self.file_version_ids):
             raise ValueError("selector_conflict")
-        if not accepted_profile(self.model):
+        # A profile reserved to the service's own roles is never a chat's model.
+        if not selectable_profile(self.model):
             raise ValueError("invalid_profile")
         maximum = 6000
         if "max_tokens" not in self.model_fields_set:

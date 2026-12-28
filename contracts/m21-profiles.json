@@ -6,7 +6,11 @@
   ],
   "hidden_models": [
     "atlas-mistral",
-    "atlas-mini"
+    "atlas-mini",
+    "atlas-examiner"
+  ],
+  "internal_models": [
+    "atlas-examiner"
   ],
   "max_output_tokens": 6000,
   "max_seconds": 120,

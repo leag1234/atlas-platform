@@ -117,9 +117,31 @@ hidden_roles:
     capabilities:
       ministral-8b-2512: {context: 262144, tools: false, vision: false, reasoning: false}
 
+  # The examiner's exam writer and judge (services/orchestrator/examiner_turn.py), a role of
+  # its own so that its reasoning effort applies to these calls only (efforts are set per
+  # model). Measured 2026-12-28 with the examiner's own code, offline, on a private set of 33
+  # planted defects and 10 sound controls (provider direct, one attempt, the examiner's token
+  # limits and timeouts): this model flags 29 defects with reasoning off, 31 at "low", 31 to
+  # 33 at "high" (the provider's default), 10 of 10 controls judged sound each time; "low"
+  # takes a median of 43 s per case against 35 to 61 s. The fast role's model flags 18 with
+  # reasoning off and returns no exam on a third of the cases with reasoning on (its whole
+  # output room spent thinking). The provider refuses "medium" for this model (HTTP 400): its
+  # efforts are none, low and high. Context and price: the provider's model list, read
+  # 2026-12-28.
+  examiner_judge:
+    provider: scaleway
+    env: EXAMINER_MODEL
+    model: deepseek-v4.1-flash-1214
+    fallback: fast
+    capabilities:
+      deepseek-v4.1-flash-1214: {context: 256000, tools: true, vision: false, reasoning_effort: low}
+
 hidden_profiles:
   atlas-mistral: mistral
   atlas-mini: mini
+  # Reserved to the service's own roles (contracts/m21-profiles.json, internal_models): never
+  # a model a person or an API client can choose.
+  atlas-examiner: examiner_judge
 
 # Pictures by code (services/orchestrator/pictures): the profile each step runs on, read by
 # the orchestrator so that no model name appears there. The painter writes four SVG drafts in
@@ -172,6 +194,15 @@ picture_roles:
   # model family than the profile that did the work, and of two families when three are
   # served: the orchestrator takes another served profile when a declared one is not
   # (ATLAS_EXAMINER_PROFILE and ATLAS_EXAMINER_SECOND_PROFILE override these). Calls are
-  # single attempts on the profile's own model, at the routing's reasoning effort.
-  examiner: atlas-deepseek
+  # single attempts on the profile's own model, at the routing's reasoning effort: no
+  # fallback role answers in its place. The second reader runs with reasoning off: measured
+  # the same day, its audit then applies to every exam, against 25 of 43 at "low" (answers
+  # cut at the token limit) and 16 of 43 at the provider's default (calls over 120 s).
+  examiner: atlas-examiner
   examiner_second: atlas-qwen
+
+# The public profile a role above runs on where its own profile is not enabled
+# (ATLAS_HIDDEN_PROFILES): read by packages/profiles.picture_profile. A role without an entry
+# has no profile there, as before.
+picture_role_fallbacks:
+  examiner: atlas-deepseek
