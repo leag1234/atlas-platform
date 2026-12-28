@@ -520,8 +520,9 @@ async def _export_and_save_new_files(
     state: str = "done",
     dry: bool = False,
 ) -> tuple[dict[str, Any], dict[str, bytes]]:
-    """dry: only read what the turn changed (report["modified"] and the
-    exported bytes); nothing is published."""
+    """dry: only read what the turn changed (report["modified"]), what its
+    end would save (report["would_save"]) and the exported bytes; nothing is
+    published."""
     from services.orchestrator import use_evidence
     from services.orchestrator.terminal_client import ProjectPublisher, VerifiedDocument
     from services.retrieval.project_identity import ProjectError
@@ -620,8 +621,6 @@ async def _export_and_save_new_files(
             # already a project file: saving it is an overwrite, with approval.
             report["modified"].append(path)
             continue
-        if dry:
-            continue
         content = contents.get(path)
         if content is None:
             report["skipped"].append({"path": path, "reason": "missing"})
@@ -633,8 +632,12 @@ async def _export_and_save_new_files(
         if reason is not None:
             report["skipped"].append({"path": path, "reason": reason})
             continue
-        if len(report["saved"]) >= MAX_SAVED_FILES:
+        kept = len(report["saved"]) + len(report.get("would_save", []))
+        if kept >= MAX_SAVED_FILES:
             report["not_saved"].append(path)
+            continue
+        if dry:
+            report.setdefault("would_save", []).append({"path": path, "name": relative})
             continue
         document = VerifiedDocument(
             content=content,
@@ -788,21 +791,22 @@ def note_change(
     examiner_turn.changed(name, content, state, code, identifier)
 
 
-async def changed_files(
+async def workspace_files(
     execution: Any, workspace: Any, tools: Any, base: Any
-) -> list[tuple[str, str, bytes]]:
-    """The project files the turn has changed in its workspace so far, each as
-    (workspace path, project path, the bytes the turn wants to write). Reads
-    only: nothing is saved and no approval is asked. A file whose bytes the
-    project already holds is not a change."""
+) -> tuple[list[tuple[str, str, bytes]], list[tuple[str, str, bytes]]]:
+    """What the turn's workspace holds for the person so far, read only
+    (nothing is saved and no approval is asked): the project files it
+    changed, and the new files its end would save, each as (workspace path,
+    project path, bytes). A file whose bytes the project already holds is
+    not a change; the new files are the ones the save itself would keep."""
     if not enabled():
-        return []
+        return [], []
     report, contents = await _export_and_save_new_files(
         execution, workspace, tools, base, dry=True
     )
-    if not report.get("modified") or not contents:
-        return []
-    return [
+    if not contents:
+        return [], []
+    changed = [
         (path, str(entry.get("relative_path") or ""), content)
         for path, entry, content in await modified_targets(execution, report, contents)
         if entry is not None
@@ -810,6 +814,20 @@ async def changed_files(
         and entry.get("relative_path")
         and entry.get("sha256") != hashlib.sha256(content).hexdigest()
     ]
+    new = [
+        (str(item["path"]), str(item["name"]), contents[str(item["path"])])
+        for item in report.get("would_save", [])
+        if str(item["path"]) in contents
+    ]
+    return changed, new
+
+
+async def changed_files(
+    execution: Any, workspace: Any, tools: Any, base: Any
+) -> list[tuple[str, str, bytes]]:
+    """The project files the turn has changed in its workspace so far
+    (workspace_files)."""
+    return (await workspace_files(execution, workspace, tools, base))[0]
 
 
 async def save_modified_files(

@@ -14,7 +14,9 @@
    check is proven) or unclear (not proven).
 5. A check that could not run is not_proven, never proven: a refused or failed
    model call, an instrument that is not available, a privacy level that
-   allows no independent model.
+   allows no independent model. A call that failed is made once more when
+   its caller's time allows (_ask), and the judge may settle checks in any
+   round: what is settled stays when a later round cannot be made.
 
 Overall (overall): failed when a critical check failed or nothing was
 delivered although a deliverable was asked; partial when a non-critical check
@@ -79,6 +81,10 @@ CONFIRM_TOKENS = 3000
 LOOK_TOKENS = 900
 # One model call never waits longer; the whole judgement has its own deadline.
 CALL_SECONDS = 120.0
+# A call that failed is made once more when the caller still has this long.
+RETRY_SECONDS = 20.0
+# Kept of the judgement's time for the second reading of its failures.
+CONFIRM_RESERVE_SECONDS = 30.0
 ACTION_SECONDS = 90.0
 JUDGE_SECONDS = 900.0
 OBSERVE_SECONDS = 120.0
@@ -163,6 +169,8 @@ a real browser, test runs). Read it in full before anything else. Then you work 
    at one rendered page of a delivered document, deck, workbook or PDF ("page" counts from 1), and answers a precise
    question. One aspect per question.
 {"verdicts": [{"id": "C1", "status": "proven|failed|not_proven", "evidence": "..."}], "summary": "..."}  ends.
+A round that makes an action may also carry "verdicts" for the checks you have already settled: they are kept if a
+later round cannot be made.
 
 How to judge:
 - Judge the outcome for the person, by reading the observation with understanding, not by searching for words.
@@ -230,7 +238,9 @@ class ModelCaller(Protocol):
     to a vision model (its user message holds a text part and an image part).
     Every role but "look" must answer one JSON object. Raises on any failure
     (Unavailable when the call may not be made at all): a failure is recorded
-    with its cause and never yields "proven"."""
+    with its cause and never yields "proven". A caller that lets a call still
+    receiving output run longer than seconds says how long in an optional
+    bound(seconds) method."""
 
     async def complete(
         self,
@@ -370,6 +380,8 @@ class Usage:
     calls: int = 0
     failed: list[FailedCall] = field(default_factory=list)
     cost_eur: Decimal = Decimal(0)
+    # Calls made a second time after a failure, with the cause of the first.
+    retried: list[FailedCall] = field(default_factory=list)
 
 
 @dataclass
@@ -453,6 +465,11 @@ class Result:
     could_not_run: list[str] = field(default_factory=list)
     formats: list[str] = field(default_factory=list)
     files: int = 0
+    # Calls made a second time after a failure (Usage.retried), and the
+    # seconds the observation and the judgement took.
+    retried_calls: list[FailedCall] = field(default_factory=list)
+    observe_seconds: float = 0.0
+    judge_seconds: float = 0.0
 
     def record(self) -> dict[str, Any]:
         """The whole result as JSON data (the store's body)."""
@@ -509,6 +526,10 @@ def counts(result: Result) -> dict[str, Any]:
         "failed_call_causes": sorted(
             {f"{failed.call}:{failed.cause}" for failed in result.failed_calls}
         ),
+        "retries": len(result.retried_calls),
+        "retry_causes": sorted(
+            {f"{retried.call}:{retried.cause}" for retried in result.retried_calls}
+        ),
         "cost_eur": str(result.cost_eur),
         "seconds": round(result.seconds, 1),
         "files": result.files,
@@ -556,26 +577,43 @@ async def _ask(
     messages: list[dict[str, Any]],
     max_tokens: int,
     seconds: float,
+    again: float = 0.0,
 ) -> str | None:
-    """One call; None when it failed (recorded with its cause)."""
-    usage.calls += 1
-    if seconds <= 1:
-        usage.failed.append(FailedCall(role, "deadline"))
-        return None
-    try:
-        async with asyncio.timeout(seconds + 5):
-            reply = await model.complete(
-                role, messages, max_tokens=max_tokens, seconds=seconds
-            )
-    except Exception as error:  # noqa: BLE001 - recorded, never raised to the turn
-        usage.failed.append(FailedCall(role, cause_of(error)))
-        return None
-    if reply.cost_eur.is_finite() and reply.cost_eur > 0:
-        usage.cost_eur += reply.cost_eur
-    if not reply.text.strip():
-        usage.failed.append(FailedCall(role, "empty_answer"))
-        return None
-    return reply.text
+    """One call; None when it failed (recorded with its cause). A call that
+    timed out, failed or answered nothing is made once more when again, the
+    time its caller still has, allows it: the examiner's own retry, on the
+    same model (never when the call may not be made at all)."""
+    started = time.monotonic()
+    for attempt in range(2):
+        usage.calls += 1
+        if seconds <= 1:
+            usage.failed.append(FailedCall(role, "deadline"))
+            return None
+        longest = getattr(model, "bound", None)
+        wait = float(longest(seconds)) if callable(longest) else seconds
+        try:
+            async with asyncio.timeout(max(seconds, wait) + 5):
+                reply = await model.complete(
+                    role, messages, max_tokens=max_tokens, seconds=seconds
+                )
+        except Unavailable as error:
+            usage.failed.append(FailedCall(role, cause_of(error)))
+            return None
+        except Exception as error:  # noqa: BLE001 - recorded, never raised to the turn
+            cause = cause_of(error)
+        else:
+            if reply.cost_eur.is_finite() and reply.cost_eur > 0:
+                usage.cost_eur += reply.cost_eur
+            if reply.text.strip():
+                return reply.text
+            cause = "empty_answer"
+        left = again - (time.monotonic() - started)
+        if attempt or left < RETRY_SECONDS:
+            usage.failed.append(FailedCall(role, cause))
+            return None
+        usage.retried.append(FailedCall(role, cause))
+        seconds = min(seconds, left)
+    return None
 
 
 def _system(prompt: str, content: Any) -> list[dict[str, Any]]:
@@ -658,6 +696,7 @@ async def write_exam(
         _system(EXAM_SYS, user),
         EXAM_TOKENS,
         min(CALL_SECONDS, seconds),
+        again=seconds,
     )
     draft = checks_of(json_object(reply) if reply else None, len(said))
     if not draft:
@@ -675,6 +714,7 @@ async def write_exam(
         _system(AUDIT_SYS, json.dumps(payload, ensure_ascii=False)),
         EXAM_TOKENS,
         min(CALL_SECONDS, seconds - (time.monotonic() - started)),
+        again=seconds - (time.monotonic() - started),
     )
     final = checks_of(json_object(audit) if audit else None, len(said))
     if not final:
@@ -1033,6 +1073,7 @@ async def _look(
         _system(LOOK_SYS, content),
         LOOK_TOKENS,
         min(CALL_SECONDS, seconds),
+        again=seconds,
     )
     if answer is None:
         cause = usage.failed[-1].cause if len(usage.failed) > before else "failed"
@@ -1085,6 +1126,7 @@ async def _confirm(
         _system(CONFIRM_SYS, json.dumps(payload, ensure_ascii=False)),
         CONFIRM_TOKENS,
         min(CALL_SECONDS, seconds),
+        again=seconds,
     )
     if reply is None:
         cause = usage.failed[-1].cause if len(usage.failed) > before else "failed"
@@ -1136,13 +1178,24 @@ async def judge(
     )
     done: list[Round] = []
     could_not_run: list[str] = []
-    given: dict[str, dict[str, Any]] | None = None
+    # The verdicts given so far: a round may settle checks before the last
+    # one, and what is settled stays when a later round cannot be made.
+    given: dict[str, dict[str, Any]] = {}
+    concluded = False
     summary = ""
     stopped = ""
     for index in range(rounds):
         before = len(usage.failed)
+        # The second reading of the failures keeps its own time.
+        room = left() - min(CONFIRM_RESERVE_SECONDS, seconds / 4)
         reply = await _ask(
-            model, usage, "judge", conversation, JUDGE_TOKENS, min(CALL_SECONDS, left())
+            model,
+            usage,
+            "judge",
+            conversation,
+            JUDGE_TOKENS,
+            min(CALL_SECONDS, room),
+            again=room,
         )
         if reply is None:
             cause = usage.failed[-1].cause if len(usage.failed) > before else "failed"
@@ -1150,14 +1203,21 @@ async def judge(
             break
         step = json_object(reply) or {}
         conversation.append({"role": "assistant", "content": reply})
+        acts = any(
+            isinstance(step.get(key), dict) for key in ("what_if", "app", "look")
+        )
         if isinstance(step.get("verdicts"), list):
-            given = {
-                str(item.get("id")): item
-                for item in step["verdicts"]
-                if isinstance(item, dict)
-            }
+            given.update(
+                {
+                    str(item.get("id")): item
+                    for item in step["verdicts"]
+                    if isinstance(item, dict)
+                }
+            )
             summary = _text(step.get("summary") or "", SUMMARY_CHARACTERS)
-            break
+            if not acts:
+                concluded = True
+                break
         time_left = min(ACTION_SECONDS, left())
         if isinstance(step.get("what_if"), dict):
             output = await _what_if(
@@ -1188,12 +1248,12 @@ async def judge(
             "; send your verdicts now]" if remaining <= 1 else "]"
         )
         conversation.append({"role": "user", "content": _bounded(output) + note})
-    if given is None and not stopped:
+    if not concluded and not stopped:
         stopped = "the judge did not conclude"
     outputs = "\n".join(item.output for item in done)
     verdicts: list[Verdict] = []
     for check in checks:
-        raw = (given or {}).get(check.id)
+        raw = given.get(check.id)
         if raw is None:
             verdicts.append(
                 Verdict(check.id, "not_proven", stopped or "no verdict given")
@@ -1253,6 +1313,7 @@ def conclude(
             cost_eur=usage.cost_eur,
             seconds=time.monotonic() - started if started is not None else 0.0,
             files=len(files),
+            retried_calls=list(usage.retried),
         )
 
     asked = (
@@ -1317,8 +1378,11 @@ async def examine(
     if early is not None:
         return early
     assert exam is not None
+    observed_in = 0.0
     if observation is None:
         observation = await observe(files, instruments, observe_seconds)
+        observed_in = time.monotonic() - started
+    judging = time.monotonic()
     verdicts, summary, rounds, could_not_run = await judge(
         exam,
         messages,
@@ -1345,6 +1409,9 @@ async def examine(
         could_not_run=[*observation.could_not_run, *could_not_run],
         formats=[format_of(file.name) for file in files],
         files=len(files),
+        retried_calls=list(usage.retried),
+        observe_seconds=observed_in,
+        judge_seconds=time.monotonic() - judging,
     )
 
 

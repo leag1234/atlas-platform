@@ -63,6 +63,8 @@ BOOK = "subsidies.xlsx"
 EDIT = Call("e", "edit_file", json.dumps({"path": FOLDER + "/" + SETTINGS}))
 REVISE = Call("r", "publish_document", json.dumps({"path": BOOK}))
 NEW_NOTE = Call("n", "publish_document", json.dumps({"path": "note.md"}))
+WRITE = Call("w", "write_file", json.dumps({"path": "summary.md"}))
+SUMMARY = b"# Subsidy\n\nJanuary to June: 600. From July: 650.\n"
 
 
 @functools.cache
@@ -389,6 +391,10 @@ async def run_turn(
         if call.name == "edit_file":
             world.workspace[str(path)] = pending_edits.pop(0)
             return {"trust": "untrusted", "edited": str(path)}
+        if call.name == "write_file":
+            # A new file left in the workspace: the end of the turn saves it.
+            world.workspace[FOLDER + "/" + str(path)] = pending_edits.pop(0)
+            return {"trust": "untrusted", "written": str(path)}
         if str(path) != BOOK:
             content = b"# Note\n\nThe subsidy is 650 from July, 600 before.\n"
             examiner_turn.delivered(str(path), content, content)
@@ -849,6 +855,52 @@ class InPlaceTests(unittest.IsolatedAsyncioTestCase):
             outcome.stored[0]["delivered"],
             [{"name": SETTINGS, "state": "not_applied", "reason": "turn_stopped"}],
         )
+
+
+class NewFileTests(unittest.IsolatedAsyncioTestCase):
+    """A file the turn wrote in its workspace and never published: the end
+    of the turn delivers it, so it is what the examiner reads."""
+
+    async def test_what_the_save_will_deliver_is_examined_before_the_answer(
+        self,
+    ) -> None:
+        outcome = await run_turn(
+            "govern",
+            [Turn("", (WRITE,)), said("Here is the summary.")],
+            project={SETTINGS: OLD},
+            edits=[SUMMARY],
+        )
+        # Nothing was published, and nothing is missing: the file in the
+        # workspace is examined, and nobody is told that no file exists.
+        (observation,) = outcome.observed()
+        self.assertIn("summary.md", observation)
+        self.assertIn("From July: 650", observation)
+        self.assertNotIn("definition of done expects one", json.dumps(outcome.rounds))
+        self.assertEqual(len(outcome.rounds), 2)
+        # The save then delivers those bytes: one examination served both.
+        self.assertEqual(outcome.world.published, [("summary.md", SUMMARY, False)])
+        self.assertEqual(len(outcome.calls(examiner.GRADE_SYS)), 1)
+        self.assertEqual(
+            (outcome.item.state, outcome.world.terminal), ("done", "completed")
+        )
+        self.assertIn("2 of 2 proven", outcome.item.reponse)
+        self.assertEqual(outcome.stored[0]["delivered"][0]["name"], "summary.md")
+
+    async def test_a_new_file_that_fails_goes_back_before_it_is_saved(self) -> None:
+        wrong = SUMMARY.replace(b"650", b"605")
+        outcome = await run_turn(
+            "govern",
+            [Turn("", (WRITE,)), said(), Turn("", (WRITE,)), said("Corrected.")],
+            project={SETTINGS: OLD},
+            edits=[wrong, SUMMARY],
+        )
+        handed = outcome.rounds[2][-1]["content"]
+        self.assertIn(RAISED, handed)
+        self.assertIn(f"file written in the workspace at {FOLDER}/summary.md", handed)
+        # Only the repaired file reaches the project.
+        self.assertEqual(outcome.world.published, [("summary.md", SUMMARY, False)])
+        self.assertEqual(outcome.stored[0]["state"], "proven")
+        self.assertEqual(len(outcome.calls(examiner.GRADE_SYS)), 2)
 
 
 class PartsTests(unittest.IsolatedAsyncioTestCase):

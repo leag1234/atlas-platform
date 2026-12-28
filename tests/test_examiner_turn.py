@@ -431,10 +431,11 @@ class InstrumentTests(unittest.IsolatedAsyncioTestCase):
                 await instruments.recalculate("t.xlsx", tally_workbook(), 30)
             self.assertEqual(str(raised.exception), cause)
 
-    async def test_a_what_if_runs_in_the_examiners_own_workspace(self) -> None:
-        turn = FakeWorkspace()
+    async def test_after_the_turn_a_what_if_runs_in_the_examiners_own_workspace(
+        self,
+    ) -> None:
         own = FakeWorkspace(use_file={"changed": [], "changed_count": 0})
-        instruments = examiner_turn.ProductInstruments(turn, scratch=lambda: own)
+        instruments = examiner_turn.ProductInstruments(scratch=lambda: own)
         edits = [{"sheet": "Votes", "cell": "B2", "value": 112}]
         content = tally_workbook()
         for _ in range(2):
@@ -442,8 +443,7 @@ class InstrumentTests(unittest.IsolatedAsyncioTestCase):
                 "tally.xlsx", content, edits, ["Votes!B4"], 60
             )
         self.assertEqual(outcome["changed_count"], 0)
-        # The turn's workspace is never written; the file is placed once.
-        self.assertEqual((turn.asked, turn.written), ([], []))
+        # The file is placed once, in a workspace made for it and erased after.
         self.assertEqual((own.prepared, len(own.written)), (1, 1))
         action, arguments = own.asked[0]
         self.assertEqual(action, "use_file")
@@ -452,6 +452,81 @@ class InstrumentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(arguments["read"], ["Votes!B4"])
         await instruments.close()
         self.assertEqual(own.cleaned, 1)
+
+    async def test_during_a_turn_a_what_if_starts_no_second_workspace(self) -> None:
+        from services.orchestrator import use_evidence
+
+        turn = FakeWorkspace(use_file={"changed": [], "changed_count": 0})
+
+        def forbidden() -> Any:
+            raise AssertionError("a second workspace beside a running turn")
+
+        instruments = examiner_turn.ProductInstruments(turn, scratch=forbidden)
+        edits = [{"sheet": "Votes", "cell": "B2", "value": 112}]
+        content = tally_workbook()
+        for _ in range(2):
+            outcome = await instruments.what_if(
+                "tally.xlsx", content, edits, ["Votes!B4"], 60
+            )
+        self.assertEqual(outcome["changed_count"], 0)
+        # A private copy, placed once in the area of the workspace the harness
+        # owns: never one of the turn's files, and never saved with them.
+        (placed,) = turn.written
+        self.assertTrue(placed.startswith(use_evidence.HARNESS_AREA + "examiner/"))
+        self.assertTrue(use_evidence.harness_file(placed))
+        self.assertEqual(
+            [arguments["path"] for action, arguments in turn.asked], [placed, placed]
+        )
+        self.assertEqual(turn.prepared, 0)
+        # The copies are removed when the examination closes.
+        await instruments.close()
+        action, arguments = turn.asked[-1]
+        self.assertEqual(action, "run_command")
+        self.assertIn(use_evidence.HARNESS_AREA + "examiner", arguments["command"])
+        self.assertEqual(turn.cleaned, 0)
+
+    async def test_a_call_still_receiving_output_runs_to_the_examinations_end(
+        self,
+    ) -> None:
+        import time as clock
+
+        from agent_provider import AgentRequest
+
+        sent: list[tuple[dict[str, Any], float]] = []
+
+        async def complete(payload: dict[str, Any], seconds: float) -> dict[str, Any]:
+            sent.append((payload, seconds))
+            return {"text": json.dumps({"verdicts": []})}
+
+        environment = {
+            "ATLAS_HIDDEN_PROFILES": "",
+            "ATLAS_PROVIDER": "",
+            "ATLAS_EXAMINER_PROFILE": "",
+            "ATLAS_EXAMINER_SECOND_PROFILE": "",
+        }
+        with patch.dict(os.environ, environment):
+            caller = examiner_turn.GatewayCaller("atlas-glm", complete)
+            messages = [{"role": "user", "content": "x"}]
+            # Outside an examination a call keeps to its own bound.
+            self.assertEqual(caller.bound(120), 120)
+            await caller.complete("judge", messages, max_tokens=100, seconds=120)
+            # Within one, the gateway keeps a call that still receives output
+            # until the examination ends, and cuts one that went silent.
+            caller.until = clock.monotonic() + 200
+            self.assertAlmostEqual(caller.bound(120), 200, delta=1)
+            await caller.complete("judge", messages, max_tokens=100, seconds=120)
+            caller.until = clock.monotonic() + 30
+            self.assertEqual(caller.bound(120), 120)
+        (plain, waited), (extended, longer) = sent
+        self.assertNotIn("progress_timeout", plain)
+        self.assertEqual((plain["timeout"], waited), (120.0, 125))
+        self.assertEqual(extended["timeout"], 120.0)
+        self.assertAlmostEqual(extended["progress_timeout"], 200, delta=1)
+        self.assertAlmostEqual(longer, 205, delta=1)
+        for payload in (plain, extended):
+            request = AgentRequest.model_validate(payload)
+            # No other model answers in the examiner's place.
+            self.assertTrue(request.single_attempt)
 
     async def test_a_malformed_what_if_is_answered_without_any_workspace(self) -> None:
         instruments = examiner_turn.ProductInstruments()
