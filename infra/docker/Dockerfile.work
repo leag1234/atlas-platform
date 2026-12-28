@@ -13,4 +13,8 @@ RUN sh /usr/local/share/atlas/install-go.sh
 # SVG (skills/graphic-exploration/board.py) render inside Work commands.
 COPY infra/docker/install-python-svg.sh /usr/local/share/atlas/install-python-svg.sh
 RUN sh /usr/local/share/atlas/install-python-svg.sh
+# pytest (pinned), so a project's tests written for pytest run inside Work
+# commands: the work's own test runs and the examiner's.
+COPY infra/docker/install-python-test.sh /usr/local/share/atlas/install-python-test.sh
+RUN sh /usr/local/share/atlas/install-python-test.sh
 USER user

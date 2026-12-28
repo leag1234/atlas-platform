@@ -31,6 +31,17 @@ and the delivery; in a file turn the editing steps typed "code" are among them
 (staging 2026-11-20: "change the title to the new one" stayed open while the
 one publication of the turn had changed it).
 
+A file handed to the person counts for what it is, whatever handed it over.
+Every tool that publishes a file (work_progress.PUBLISHING: publish_document
+in each of its forms, images included; build_office_file, which builds an
+office file from a script and publishes it; publish_scheduled_file) is a
+publication for the plan. When the turn ends, the receipts of the files it
+delivered (ChatPlan.delivered: its publications and the new workspace files
+saved at the end of the turn, work_save.py) are evidence that each file was
+made. The plan knew one publishing tool by name: a workbook built and
+published by build_office_file ended its plan "2 of 5 done", and the report
+of the three steps that one call had done was refused (staging 2026-12-28).
+
 When an independent examiner decided the turn (ATLAS_EXAMINER=govern,
 examiner_govern.py), the plan closes on what the person received, as the
 examiner reported it (ChatPlan.examined), never on the count of tool calls.
@@ -66,13 +77,16 @@ from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from decimal import Decimal
+from pathlib import PurePosixPath
 from typing import Any
 
 from packages.addressing import addressed
+from packages.text_deliverables import CODE_BASENAMES, CODE_MIMES, TEXT_MIMES
 from services.orchestrator import work_estimates
 from services.orchestrator.work_estimates import STEP_TYPES, Estimate
 from services.orchestrator.work_progress import (
     PLAN_LABELS,
+    PUBLISHING,
     duration_range,
     elapsed,
     plan_label,
@@ -127,7 +141,7 @@ TOOL_TYPES: dict[str, frozenset[str]] = {
     **{name: frozenset({"test", "install"}) for name in ("run_command", "bash")},
     **{
         name: frozenset({"document", "deliver"})
-        for name in ("publish_document", "convert_document", "publish_scheduled_file")
+        for name in (*sorted(PUBLISHING), "convert_document")
     },
     **{
         name: frozenset({"research"})
@@ -135,7 +149,9 @@ TOOL_TYPES: dict[str, frozenset[str]] = {
     },
 }
 # Tools that publish a file: the file holds the work of the steps that wrote it.
-PUBLICATIONS = frozenset({"publish_document", "publish_scheduled_file"})
+# One list for the status line and the plan: a publishing tool the plan did
+# not know left the steps of a delivered file not done.
+PUBLICATIONS = PUBLISHING
 # Jargon a step shown to the person must not carry: code, paths, commands.
 _JARGON = re.compile(
     r"[`$<>{}\[\]\\|]|/\w|\w_\w|\b\w+\.(?:py|js|ts|sh|html|css|json|md|txt|go)\b|--\w"
@@ -241,6 +257,8 @@ class ChatPlan:
     # (examiner_govern.Closing.reported); "" when no examiner decided: the
     # plan then closes on what the tool calls showed, as before.
     examined: str = ""
+    # The files the turn handed to the person, from its receipts (delivered).
+    files: int = 0
 
     # ---- proposal -----------------------------------------------------------
 
@@ -316,7 +334,7 @@ class ChatPlan:
         """A finished Work tool call: evidence for the step in progress.
 
         verification is the status of the check the call ran, when it ran one
-        (the file check of publish_document): "passed" makes the call evidence
+        (the file check of a publication): "passed" makes the call evidence
         of a check step, "failed" or "not_run" never.
         """
         if not self.steps or self.finished:
@@ -415,6 +433,33 @@ class ChatPlan:
         if step.type == "test":
             return "test" in self.evidence
         return step.calls > 0 or step.type in self.evidence
+
+    def delivered(self, names: Sequence[str]) -> None:
+        """The files the turn handed to the person, each by the name it was
+        saved under ("" when its receipt names none): the receipts the turn
+        holds when it ends, whatever delivered them (a publishing tool, the
+        save of the new workspace files at the end of the turn).
+
+        A delivered file is evidence that it was made, as a publication is:
+        a source or configuration file of a code step, any other file of a
+        document step and, in a file turn, of the steps that edit it. Never
+        of a check: only a check that ran and passed is. The steps close in
+        finish(), on a turn that succeeded."""
+        if self.finished or not self.steps:
+            return
+        for name in names:
+            path = PurePosixPath(name)
+            suffix = path.suffix.lower()
+            source = path.name.lower() in CODE_BASENAMES or (
+                suffix in CODE_MIMES and suffix not in TEXT_MIMES
+            )
+            if source:
+                self.evidence |= {"code", "deliver"}
+            else:
+                self.evidence |= {"document", "deliver"}
+                if self.route == "work-file":
+                    self.evidence.add("code")
+        self.files = len(names)
 
     def update(self, items: Sequence[Mapping[str, object]]) -> dict[str, Any]:
         """The model's own report (update_plan, todowrite): its statuses, checked.
@@ -532,8 +577,9 @@ class ChatPlan:
                     + ", ".join(map(str, unchecked))
                     + " were not marked completed: they check the result, and no "
                     "check has passed yet. A check passes when a command that runs "
-                    "or tests the result succeeds, or when publish_document reports "
-                    "verification passed; the step is then marked completed by itself."
+                    "or tests the result succeeds, or when the tool that publishes "
+                    "the file reports verification passed; the step is then marked "
+                    "completed by itself."
                 )
             return {"refused": sorted(refused + unchecked), "next_step": " ".join(told)}
         return {}
@@ -668,7 +714,7 @@ class ChatPlan:
         total = now - self.started
         log.warning(
             "work_plan_finished route=%s success=%s seconds=%.0f within=%s "
-            "done=%d/%d refusals=%d size_code=%s",
+            "done=%d/%d refusals=%d size_code=%s files=%d",
             self.route,
             str(success).lower(),
             total,
@@ -677,6 +723,7 @@ class ChatPlan:
             len(self.steps),
             self.refusals,
             self.size_code or "none",
+            self.files,
         )
         self._record(total, cost_eur, success)
 

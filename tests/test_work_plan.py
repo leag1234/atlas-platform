@@ -967,7 +967,9 @@ class ChatStreamCheckTests(StreamTurns):
     """The plan of a file turn through the chat stream: a search in the middle,
     the check result read from the publish_document event."""
 
-    async def turn(self, verification: str) -> list[dict[str, Any]]:
+    async def turn(
+        self, verification: str, tool: str = "publish_document"
+    ) -> list[dict[str, Any]]:
         async def work(request: ChatRequest, item: Interaction) -> None:
             plan = work_plan.current.get()
             assert plan is not None
@@ -979,10 +981,10 @@ class ChatStreamCheckTests(StreamTurns):
             events: list[dict[str, Any]] = [
                 {"type": "workspace", "tool": None, "status": "completed"},
                 {"type": "tool", "tool": "web_search", "status": "completed"},
-                {"type": "tool", "tool": "publish_document", "status": "running"},
+                {"type": "tool", "tool": tool, "status": "running"},
                 {
                     "type": "tool",
-                    "tool": "publish_document",
+                    "tool": tool,
                     "status": "completed",
                     "output": {
                         "verification": {
@@ -1022,6 +1024,19 @@ class ChatStreamCheckTests(StreamTurns):
         states = [[s["status"] for s in p["steps"]] for p in self.plans(rows)]
         self.assertIn(["completed", "completed", "completed", "in_progress"], states)
         self.assertIn("- ✓ Check the file", self.answer(rows))
+
+    async def test_a_file_built_by_the_office_tool_is_shown_done(self) -> None:
+        rows = await self.turn("passed", "build_office_file")
+        states = [[s["status"] for s in p["steps"]] for p in self.plans(rows)]
+        self.assertIn(["completed", "completed", "completed", "in_progress"], states)
+        answer = self.answer(rows)
+        for line in (
+            "- ✓ Build the file",
+            "- ✓ Check the file",
+            "- ✓ Hand you the file",
+        ):
+            self.assertIn(line, answer)
+        self.assertNotIn("⊘", answer)
 
     async def test_a_check_that_did_not_run_is_never_shown_done(self) -> None:
         rows = await self.turn("not_run")
@@ -1068,3 +1083,219 @@ class GuessedPlanTests(Isolated):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OfficeBuildStepTests(Isolated):
+    """Staging 2026-12-28: a workbook built and published by build_office_file
+    was delivered while its plan ended "2 of 5 done", and the report of the
+    three steps that one call had done was refused. Every tool that publishes
+    a file is a publication for the plan."""
+
+    STEPS = [
+        {"text": "List the stock items and their columns", "type": "document"},
+        {"text": "Write the reorder formulas", "type": "code"},
+        {"text": "Add the summary sheet", "type": "document"},
+        {"text": "Check the totals", "type": "test"},
+        {"text": "Hand you the workbook", "type": "deliver"},
+    ]
+
+    def plan(self, route: str = "work-file") -> ChatPlan:
+        plan = ChatPlan("en", "atlas-test", route=route)
+        plan.propose(validate(self.STEPS, "en"), source="model")
+        return plan
+
+    def report(self, plan: ChatPlan, statuses: list[str]) -> dict[str, Any]:
+        return plan.update(
+            [
+                {"text": step.text, "status": status}
+                for step, status in zip(plan.steps, statuses)
+            ]
+        )
+
+    def states(self, plan: ChatPlan) -> list[str]:
+        return [step.status for step in plan.steps]
+
+    def test_a_file_built_and_published_closes_its_making_and_delivery(self) -> None:
+        plan = self.plan()
+        self.report(plan, ["in_progress", "pending", "pending", "pending", "pending"])
+        plan.tool("switch_tool_group", "completed")
+        plan.tool("build_office_file", "completed", "passed")
+        self.assertEqual(
+            self.states(plan),
+            ["completed", "completed", "completed", "completed", "in_progress"],
+        )
+        # The writer's report of the steps the one call did is accepted.
+        told = self.report(plan, ["completed"] * 5)
+        self.assertEqual(told, {})
+        self.assertEqual(plan.refusals, 0)
+        plan.finish(True, 0.02)
+        self.assertEqual(self.states(plan), ["completed"] * 5)
+        text = plan.markdown()
+        self.assertNotIn("○", text)
+        self.assertNotIn("⊘", text)
+
+    def test_an_unchecked_built_file_leaves_only_the_check_not_done(self) -> None:
+        for verification in ("not_run", "failed"):
+            plan = self.plan()
+            plan.tool("build_office_file", "completed", verification)
+            plan.finish(True, 0.02)
+            self.assertEqual(
+                self.states(plan),
+                ["completed", "completed", "completed", "skipped", "completed"],
+                verification,
+            )
+
+    def test_a_script_that_failed_built_nothing(self) -> None:
+        plan = self.plan()
+        plan.tool("build_office_file", "failed")
+        plan.finish(False)
+        self.assertNotIn("completed", self.states(plan))
+
+    def test_outside_a_file_turn_code_needs_its_own_evidence(self) -> None:
+        # As for any publication: the built file does not show that the
+        # program the person asked for was written.
+        plan = self.plan("work-run")
+        plan.tool("build_office_file", "completed", "passed")
+        plan.finish(True, 0.02)
+        # The formulas step typed code was not seen, so the hand-over is not
+        # done either; the sheets and the check of the file were.
+        self.assertEqual(
+            self.states(plan),
+            ["completed", "skipped", "completed", "completed", "skipped"],
+        )
+
+    def test_every_delivery_tool_of_the_catalog_is_a_publication(self) -> None:
+        from services.orchestrator import work_progress
+        from services.orchestrator.work_tool_selection import (
+            DELIVERY,
+            SCHEDULED_DELIVERY,
+        )
+
+        for name in (*DELIVERY, SCHEDULED_DELIVERY):
+            self.assertIn(name, work_plan.PUBLICATIONS, name)
+            self.assertLessEqual(
+                {"document", "deliver"}, work_plan.TOOL_TYPES[name], name
+            )
+            self.assertEqual(work_progress.step_kind(name), "publishing", name)
+            progress = work_progress.WorkProgress("en", lambda: True)
+            progress.step({"type": "tool", "tool": name, "status": "completed"})
+            self.assertTrue(progress.published, name)
+
+
+class DeliveredFilesTests(Isolated):
+    """The receipts of the files a turn delivered are evidence that each file
+    was made, whatever delivered it: a file written by a command and saved
+    with the new workspace files at the end of the turn left its step, and
+    the delivery, not done."""
+
+    STEPS = [
+        {"text": "Write the unit conversion script", "type": "code"},
+        {"text": "Run it on the sample readings", "type": "test"},
+        {"text": "Write the table of converted readings", "type": "document"},
+        {"text": "Hand you the script and the table", "type": "deliver"},
+    ]
+
+    def turn(
+        self, names: list[str] | None, success: bool = True, route: str = "work-run"
+    ) -> list[str]:
+        plan = ChatPlan("en", "atlas-test", route=route)
+        plan.propose(validate(self.STEPS, "en"), source="model")
+        plan.tool("write_file", "completed")
+        plan.tool("run_command", "completed")
+        if names is not None:
+            plan.delivered(names)
+        plan.finish(success, 0.02)
+        return [step.status for step in plan.steps]
+
+    def test_nothing_changes_for_a_turn_that_delivers_nothing(self) -> None:
+        before = ["completed", "completed", "skipped", "skipped"]
+        self.assertEqual(self.turn(None), before)
+        self.assertEqual(self.turn([]), before)
+
+    def test_a_saved_file_closes_the_step_that_made_it(self) -> None:
+        done = ["completed"] * 4
+        self.assertEqual(self.turn(["convert.py", "readings.csv"]), done)
+        self.assertEqual(self.turn(["out/readings.xlsx"]), done)
+        # A receipt that names no file is a publication: a document.
+        self.assertEqual(self.turn([""]), done)
+
+    def test_a_source_file_is_not_a_document(self) -> None:
+        for names in (["convert.py"], ["convert.py", "settings.toml", "Makefile"]):
+            self.assertEqual(
+                self.turn(names),
+                ["completed", "completed", "skipped", "skipped"],
+                names,
+            )
+
+    def test_a_turn_that_stopped_closes_nothing_more(self) -> None:
+        self.assertEqual(
+            self.turn(["readings.csv"], success=False),
+            ["completed", "failed", "skipped", "skipped"],
+        )
+
+    def test_a_delivered_file_is_never_a_check(self) -> None:
+        plan = ChatPlan("en", "atlas-test", route="work-file")
+        plan.propose(work_plan.path_steps("en", "work-file"), source="code")
+        plan.tool("write_file", "completed")
+        plan.delivered(["minutes.docx"])
+        plan.finish(True, 0.02)
+        self.assertEqual(
+            [step.status for step in plan.steps],
+            ["completed", "completed", "skipped", "completed"],
+        )
+
+    def test_a_file_turn_holds_its_editing_steps_in_the_file(self) -> None:
+        plan = ChatPlan("en", "atlas-test", route="work-file")
+        plan.propose(validate(PublicationStepTests.STEPS, "en"), source="model")
+        plan.tool("read_document", "completed")
+        plan.delivered(["quarterly-notes.docx"])
+        plan.finish(True, 0.02)
+        self.assertEqual(
+            [step.status for step in plan.steps],
+            ["completed", "completed", "completed", "skipped", "completed"],
+        )
+
+
+class ClosePlanTests(Isolated, unittest.IsolatedAsyncioTestCase):
+    """The chat closes the plan of a Work turn with the turn's own receipts."""
+
+    async def close(self, receipts: list[dict[str, Any]]) -> list[str]:
+        from services.orchestrator import chat_work
+
+        request = ChatRequest.model_validate(
+            {
+                "model": "atlas-qwen",
+                "atlas_ui": True,
+                "messages": [{"role": "user", "content": "convert my readings"}],
+            }
+        )
+        scoped = request.model_copy()
+        scoped.__dict__[chat_work.DELIVERABLES_KEY] = receipts
+        request.__dict__[chat_work._PLAN_WORK_KEY] = scoped
+        request.__dict__[chat_work._PLAN_OUTCOME_KEY] = True
+        plan = ChatPlan("en", "atlas-test", route="work-run")
+        plan.propose(validate(DeliveredFilesTests.STEPS, "en"), source="model")
+        plan.tool("write_file", "completed")
+        plan.tool("run_command", "completed")
+        token = work_plan.current.set(plan)
+        try:
+            await chat_work._close_plan(request, Interaction())
+        finally:
+            work_plan.current.reset(token)
+        self.assertNotIn(chat_work._PLAN_WORK_KEY, request.__dict__)
+        self.assertTrue(plan.finished)
+        return [step.status for step in plan.steps]
+
+    async def test_the_saved_files_of_the_turn_close_their_steps(self) -> None:
+        states = await self.close(
+            [
+                {"id": "a", "file_version_id": "b", "relative_path": "convert.py"},
+                {"id": "c", "file_version_id": "d", "relative_path": "readings.csv"},
+            ]
+        )
+        self.assertEqual(states, ["completed"] * 4)
+
+    async def test_a_turn_without_a_file_closes_as_before(self) -> None:
+        self.assertEqual(
+            await self.close([]), ["completed", "completed", "skipped", "skipped"]
+        )

@@ -17,6 +17,10 @@ RUN sh /usr/local/share/atlas/install-go.sh
 COPY infra/docker/install-python-svg.sh /usr/local/share/atlas/install-python-svg.sh
 RUN sh /usr/local/share/atlas/install-python-svg.sh
 
+# Same Python test runner as the Work image (pytest, pinned).
+COPY infra/docker/install-python-test.sh /usr/local/share/atlas/install-python-test.sh
+RUN sh /usr/local/share/atlas/install-python-test.sh
+
 RUN if ! command -v node >/dev/null 2>&1; then \
         apt-get update \
         && apt-get install -y --no-install-recommends nodejs npm \

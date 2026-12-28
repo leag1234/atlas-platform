@@ -88,6 +88,20 @@ class WorkImageBuildTests(unittest.TestCase):
                 "RUN sh /usr/local/share/atlas/install-python-svg.sh", text, name
             )
 
+    def test_work_images_bake_the_pinned_python_test_runner(self) -> None:
+        # The examiner and the work run a project's tests in this image,
+        # offline: the runner and what it needs are pinned wheels.
+        script = (DOCKER / "install-python-test.sh").read_text()
+        pins = dict(re.findall(r"^\s+([A-Za-z][\w-]*)==(\d[\w.]*)", script, re.M))
+        self.assertEqual(set(pins), {"pytest", "pluggy", "iniconfig"})
+        self.assertIn("--only-binary :all:", script)
+        self.assertIn("--no-deps", script)
+        for name in ("Dockerfile.work", "Dockerfile.opencode-engine"):
+            text = (DOCKER / name).read_text()
+            self.assertIn(
+                "RUN sh /usr/local/share/atlas/install-python-test.sh", text, name
+            )
+
     def test_go_archive_is_pinned_and_verified(self) -> None:
         script = (DOCKER / "install-go.sh").read_text()
         self.assertRegex(script, r"(?m)^GO_VERSION=1\.\d+\.\d+$")
