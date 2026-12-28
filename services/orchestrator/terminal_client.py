@@ -579,6 +579,6 @@ class ProjectPublisher:
             raise ProjectError(503, "dependency_unavailable")
         from services.orchestrator import examiner_turn
 
-        # Kept for the shadow examiner when one runs on this turn (else nothing).
-        examiner_turn.delivered(name, document.content)
+        # Kept for the examiner when one runs on this turn (else nothing).
+        examiner_turn.delivered(name, document.content, document.preview)
         return dict(result)

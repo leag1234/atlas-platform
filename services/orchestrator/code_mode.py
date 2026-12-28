@@ -231,6 +231,7 @@ WORK_FAILURE = {
         "limit": "a usage limit of the AI model service was reached{detail}; this is a limit, not an outage, and the work can be tried again later",
         "project_gone": "the project or conversation this work was in was removed during the turn; nothing was delivered, and sending the request again starts it over",
         "changed_elsewhere": "a file this work started from was changed elsewhere in the meantime; the files linked above are saved",
+        "result_failed": "the result does not pass the check against the request",
     },
     "fr": {
         "template": "Le travail n'a pas abouti : {reason}.",
@@ -248,6 +249,7 @@ WORK_FAILURE = {
         "limit": "une limite d'utilisation du service de modèles d'IA a été atteinte{detail} ; c'est une limite, pas une panne, et le travail pourra être relancé plus tard",
         "project_gone": "le projet ou la conversation dans lequel ce travail se trouvait a été supprimé pendant le tour ; rien n'a été livré, et renvoyer la demande la relance",
         "changed_elsewhere": "un fichier dont ce travail partait a été modifié ailleurs entre-temps ; les fichiers en lien ci-dessus sont enregistrés",
+        "result_failed": "le résultat ne passe pas le contrôle par rapport à la demande",
     },
     "de": {
         "template": "Die Arbeit wurde nicht abgeschlossen: {reason}.",
@@ -265,6 +267,7 @@ WORK_FAILURE = {
         "limit": "ein Nutzungslimit des KI-Modelldienstes wurde erreicht{detail}; das ist ein Limit, keine Störung, und die Arbeit kann später erneut versucht werden",
         "project_gone": "das Projekt oder die Unterhaltung, in dem diese Arbeit lief, wurde während des Durchgangs entfernt; nichts wurde geliefert, und erneutes Senden startet sie neu",
         "changed_elsewhere": "eine Datei, von der diese Arbeit ausging, wurde inzwischen an anderer Stelle geändert; die oben verlinkten Dateien sind gespeichert",
+        "result_failed": "das Ergebnis besteht die Prüfung gegen die Anfrage nicht",
     },
     "es": {
         "template": "El trabajo no se completó: {reason}.",
@@ -282,6 +285,7 @@ WORK_FAILURE = {
         "limit": "se alcanzó un límite de uso del servicio de modelos de IA{detail}; es un límite, no una avería, y el trabajo se puede intentar de nuevo más tarde",
         "project_gone": "el proyecto o la conversación en la que estaba este trabajo se eliminó durante el turno; no se entregó nada, y reenviar la solicitud la inicia de nuevo",
         "changed_elsewhere": "un archivo del que partía este trabajo se modificó en otro lugar mientras tanto; los archivos enlazados arriba están guardados",
+        "result_failed": "el resultado no supera la comprobación con la solicitud",
     },
     "it": {
         "template": "Il lavoro non è stato completato: {reason}.",
@@ -299,6 +303,7 @@ WORK_FAILURE = {
         "limit": "è stato raggiunto un limite di utilizzo del servizio dei modelli di IA{detail}; è un limite, non un guasto, e il lavoro potrà essere ritentato più tardi",
         "project_gone": "il progetto o la conversazione in cui si trovava questo lavoro è stato rimosso durante il turno; non è stato consegnato nulla e inviare di nuovo la richiesta la riavvia",
         "changed_elsewhere": "un file da cui partiva questo lavoro è stato modificato altrove nel frattempo; i file collegati sopra sono salvati",
+        "result_failed": "il risultato non supera il controllo rispetto alla richiesta",
     },
 }
 
@@ -464,6 +469,18 @@ def stopped_work_reply(item: Interaction, lang: str) -> str:
     )
 
 
+# The category of a turn whose delivered result failed its examination
+# (examiner_govern.py): the turn is reported failed, its files delivered.
+FAILED_RESULT = "result_failed"
+
+
+def stop_words(category: str, lang: str) -> str:
+    """Why a Work turn stopped, in the person's language (a category of
+    WORK_FAILURE), for the status the examiner adds to the reply."""
+    words = addressing.addressed_table(WORK_FAILURE.get(lang, WORK_FAILURE["en"]), lang)
+    return str(words.get(category, words["other"])).format(detail="")
+
+
 def work_failure_reply(item: Interaction, lang: str) -> str | None:
     """The public final answer of a Work turn that failed for a known reason."""
     failure = item.work_failure
@@ -585,6 +602,14 @@ async def _turn(
         and bool(tools.skills.instructions)
     )
     skill_reminded = False
+    from services.orchestrator import examiner_turn
+
+    # The examination that governs this turn, if one does (examiner_govern.py):
+    # it gives the writer its exam, and examines the result before the answer.
+    governed = examiner_turn.governing.get() if isinstance(tools, WorkTools) else None
+    if governed is not None:
+        # A requested file still missing is carried by the turn's own guard.
+        governed.guarded = lambda: delivery is not None or declared_delivery is not None
 
     def before_final(executed: list[str]) -> str | None:
         nonlocal skill_reminded
@@ -674,8 +699,15 @@ async def _turn(
         )
         if isinstance(tools, WorkTools)
         else None,
+        context_messages=governed.context if governed is not None else None,
+        examine=partial(governed.at_final, tools, model)
+        if governed is not None and governed.available
+        else None,
     )
     assert isinstance(result, CodeResult)
+    # While the examiner's evidence decides, the reply is written from it
+    # (process_work): the notices and notes code adds below stand aside.
+    ruled = examiner_turn.governs()
     if isinstance(tools, WorkTools) and guard is not None and result.state == "done":
         guard.record(
             str(event["tool"])
@@ -690,7 +722,7 @@ async def _turn(
                 status="completed",
                 output={"text": result.text},
             )
-    if delivery is not None and result.state == "done":
+    if delivery is not None and result.state == "done" and not ruled:
         # Still no file: the answer says so first, never that it was created.
         result.text, missing = delivery.answer(
             result.text, request.lang, request.user_text
@@ -703,7 +735,7 @@ async def _turn(
                 status="completed",
                 output={"text": result.text},
             )
-    if declared_delivery is not None and result.state == "done":
+    if declared_delivery is not None and result.state == "done" and not ruled:
         result.text, missing = declared_delivery.answer(
             result.text, request.lang, request.user_text
         )
@@ -726,9 +758,12 @@ async def _turn(
             ],
             bool(workspace_context and workspace_context.get("repository")),
         )
-        result.text, replaced = annotate(
-            redact(result.text), result.verification, applies
-        )
+        if ruled:
+            result.text, replaced = redact(result.text), False
+        else:
+            result.text, replaced = annotate(
+                redact(result.text), result.verification, applies
+            )
     else:
         result.text, replaced = honest(
             redact(result.text), tools.test_evidence, request.lang
@@ -1297,6 +1332,10 @@ async def process_work(
     # ATLAS_EXAMINER=shadow): its exam is written from the person's own
     # messages while the workspace is prepared, without seeing the work.
     examination = examiner_turn.start(request, broker, session_id, saved_reply)
+    # In govern mode its evidence decides the turn (examiner_govern.py).
+    governed: Any = (
+        examination if examination is not None and examination.governed else None
+    )
     started = time.monotonic()
 
     def left(reserve: float = 0.0) -> Limits:
@@ -1475,6 +1514,10 @@ async def process_work(
 
             # The project's level holds for every call of this Work turn.
             elevate(project.get("privacy"))
+            if governed is not None:
+                # What the session's latest turn left, and whether an
+                # independent examiner may be asked at this level.
+                await governed.prepare()
             from packages.privacy import allows
 
             if not allows("web_search"):
@@ -1530,6 +1573,7 @@ async def process_work(
                     output_tokens=engine_result.output_tokens,
                     tokens_estimated=False,
                 )
+                engine_failed = terminal == "failed"
                 if terminal == "failed":
                     item.erreurs.append(engine_result.reason)
                     item.reponse += "\n\nWork failed: " + engine_result.reason
@@ -1547,6 +1591,31 @@ async def process_work(
                     execution.session["base_file_versions"],
                     engine_result.state,
                 )
+                engine_closing: Any = None
+                if governed is not None:
+                    # The engine's result is examined on what it delivered and
+                    # saved; the evidence decides the state and the reply.
+                    engine_closing = await governed.close(
+                        tools,
+                        model,
+                        draft="" if engine_failed else engine_result.text,
+                        stopped="other" if engine_failed else "",
+                        stopped_words=stop_words("other", request.lang)
+                        if engine_failed
+                        else "",
+                        seconds=left(WORK_CLOSING_SECONDS).wall_clock,
+                        cost_left=limits.cost - Decimal(str(item.cout_eur)),
+                        changed=len(saved.get("saved_modified") or []),
+                    )
+                    item.steps.append(governed.step())
+                    if engine_closing.decides:
+                        item.reponse = engine_closing.text or ""
+                        terminal = (
+                            "failed"
+                            if engine_closing.state == "failed"
+                            else "completed"
+                        )
+                        item.state = "done" if terminal == "completed" else "failed"
                 from services.orchestrator.file_results import (
                     append_deliverable_links,
                     deliverable_image,
@@ -1571,11 +1640,26 @@ async def process_work(
                 denied = not_saved_paths(saved, tools)
                 if denied and not tools.approvals_unattended:
                     item.reponse += not_saved_line(request.lang) + ", ".join(denied)
+                if engine_closing is not None:
+                    if engine_closing.block:
+                        item.reponse = (
+                            item.reponse.rstrip() + "\n\n" + engine_closing.block
+                        ).strip()
+                    if engine_closing.decides and terminal == "failed":
+                        item.erreurs.append(FAILED_RESULT)
+                        item.work_failure = dict(
+                            category=FAILED_RESULT, answer=item.reponse
+                        )
+                    # The engine prices its own calls: the examiner's are added.
+                    item.cout_eur = float(
+                        Decimal(str(engine_result.cost_eur)) + governed.accounted
+                    )
+                    nearby_usage["cost_eur"] = item.cout_eur
                 await tools.emit(
                     "recap",
                     label="Work turn complete"
                     if terminal == "completed"
-                    else "Work failed: " + engine_result.reason,
+                    else "Work failed: " + (engine_result.reason or FAILED_RESULT),
                     status=terminal,
                     output=dict(
                         text=item.reponse,
@@ -1586,7 +1670,7 @@ async def process_work(
                         ],
                     ),
                 )
-                if examination is not None:
+                if examination is not None and governed is None:
                     await examination.observe(tools, left().wall_clock)
                 return
             file_requested = bool(model.file_requested)
@@ -1779,7 +1863,12 @@ async def process_work(
                 request,
                 model,
                 tools,
-                left(WORK_CLOSING_SECONDS),
+                # In govern mode the loop leaves a reserve for the last
+                # examination and the reply: a turn its limit stops is
+                # still examined (examiner_govern.Governed.loop_limits).
+                governed.loop_limits(left(WORK_CLOSING_SECONDS))
+                if governed is not None
+                else left(WORK_CLOSING_SECONDS),
                 dict(
                     root="/workspace",
                     repository=repository,
@@ -1817,8 +1906,47 @@ async def process_work(
             if collect_workspace is not None:
                 await collect_workspace(workspace)
             from services.orchestrator.project_transcript import answer_content
+            from services.orchestrator.work_save import save_turn_files
 
-            item.reponse = answer_content(result.text)
+            saved_first: dict[str, Any] | None = None
+            closing: Any = None
+            if governed is not None:
+                # The files the turn made are saved first: the last examination
+                # reads everything that is delivered. Then the evidence decides
+                # the state of the turn and its reply.
+                saved_first = await save_turn_files(
+                    execution,
+                    workspace,
+                    tools,
+                    execution.session["base_file_versions"],
+                    result.state,
+                )
+                stopped = (
+                    work_failure_category(
+                        result.reason or result.state, tool_failure=False
+                    )
+                    or "other"
+                    if result.state != "done"
+                    else ""
+                )
+                closing = await governed.close(
+                    tools,
+                    model,
+                    draft=result.text if result.state == "done" else "",
+                    stopped=stopped,
+                    stopped_words=stop_words(stopped, request.lang) if stopped else "",
+                    seconds=left(WORK_CLOSING_SECONDS).wall_clock,
+                    cost_left=limits.cost - model.spent,
+                    changed=len(saved_first.get("saved_modified") or []),
+                )
+                item.steps.append(governed.step())
+            # A reply written from the evidence is the examiner's: no code
+            # rewrites its prose.
+            item.reponse = (
+                closing.text or ""
+                if closing is not None and closing.decides
+                else answer_content(result.text)
+            )
             if request.lang == "fr" and "\n\nVerification:" in item.reponse:
                 item.reponse = (
                     item.reponse.split("\n\nVerification:", 1)[0]
@@ -1879,8 +2007,26 @@ async def process_work(
             terminal = (
                 "completed" if result.state == "done" and not reason else "failed"
             )
+            examined_failed = False
+            if closing is not None:
+                if closing.decides:
+                    # The state of the turn is the state of its result: proven
+                    # or partly proven is delivered as completed, whatever
+                    # stopped the work; a failed result is a failed turn, with
+                    # its files delivered and saved.
+                    examined_failed = closing.state == "failed"
+                    terminal = "failed" if examined_failed else "completed"
+                    reason = FAILED_RESULT if examined_failed else ""
+                if closing.block:
+                    item.reponse = (
+                        item.reponse.rstrip() + "\n\n" + closing.block
+                    ).strip()
             item.state = "done" if terminal == "completed" else "failed"
-            if terminal == "failed":
+            if examined_failed:
+                item.erreurs.append(reason)
+                item.work_failure = dict(category=FAILED_RESULT, answer=item.reponse)
+                item.reponse += "\n\nWork failed: " + reason
+            elif terminal == "failed":
                 tool_failure = not result.reason and bool(reason)
                 reason = reason or result.state
                 category = work_failure_category(reason, tool_failure=tool_failure)
@@ -1927,15 +2073,18 @@ async def process_work(
                 not_saved_line,
                 not_saved_paths,
                 project_file_lines,
-                save_turn_files,
             )
 
-            saved = await save_turn_files(
-                execution,
-                workspace,
-                tools,
-                execution.session["base_file_versions"],
-                result.state,
+            saved = (
+                saved_first
+                if saved_first is not None
+                else await save_turn_files(
+                    execution,
+                    workspace,
+                    tools,
+                    execution.session["base_file_versions"],
+                    result.state,
+                )
             )
             from services.orchestrator.file_results import deliverable_image
 
@@ -1972,7 +2121,7 @@ async def process_work(
                     file_version_ids=[r["file_version_id"] for r in tools.deliverables],
                 ),
             )
-            if examination is not None:
+            if examination is not None and governed is None:
                 # The delivered files are described while the workspace exists
                 # (bounded, and within the turn's own time); the judgement runs
                 # after the turn.
@@ -2000,7 +2149,16 @@ async def process_work(
             request.lang,
         )
     finally:
-        if examination is not None:
+        interrupted = False
+        if governed is not None:
+            # Whatever ended the turn, what it leaves is stored for the
+            # session: the next turn, or this one run again, starts from it.
+            try:
+                await governed.settle(tools, model, terminal, left().wall_clock)
+            except asyncio.CancelledError:
+                # The turn's own cleanup below still runs.
+                interrupted = True
+        elif examination is not None:
             # No waiting here: the judgement is handed to its own task. A turn
             # that failed or stopped is examined too.
             examination.finish(tools, model, terminal)
@@ -2073,3 +2231,5 @@ async def process_work(
             except asyncio.CancelledError:
                 await cleanup_task
                 raise
+        if interrupted:
+            raise asyncio.CancelledError

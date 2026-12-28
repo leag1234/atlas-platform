@@ -1,0 +1,1255 @@
+"""The examiner governs a Work turn: ATLAS_EXAMINER=govern (lot 2).
+
+A result is presumed NOT done until proven. "Done" is a state the examiner
+grants on evidence, never the writer's own claim; whatever exists is always
+delivered, with its real state; a failed check sends the work back while the
+turn's time and budget allow; the state of the work survives a failed turn.
+
+- The exam is the writer's definition of done. As soon as the audited exam
+  exists (it is written while the workspace is prepared), the loop gives its
+  checks to the writer with the turn's other context (context: at the first
+  round, or at the next one when the exam arrives later).
+- Before the final answer, the delivered files are observed and judged in the
+  turn (at_final, called by the loop when the model answers without a tool
+  call), under a "checking the result" status. A turn that stops for another
+  reason is examined on what exists, after its files are saved (close), on a
+  reserve of time and budget kept from the loop's share (loop_limits).
+- Repair on evidence. Each confirmed failure goes back to the writer with
+  what was expected and what was observed, while the turn can afford a
+  repair, another examination and the reply (affordable). After a repair the
+  result is examined again in full. Repairs stop when a round proves no more
+  critical check than the examination it answers, or when the envelope is
+  spent.
+- The best examined version is kept. When the last examined version proves
+  fewer critical checks than an earlier one, the earlier bytes are published
+  again as the current version of the file (the publisher keeps what it
+  published), and the evidence says so; when that cannot be done, the last
+  version stays and the record says that the better one was not restored.
+- The existing check layers stand aside while the examiner rules
+  (examiner_turn.governs). It does not rule, and they work as before, when no
+  independent model may be asked at the turn's privacy level, from a final
+  answer with no delivered file to judge until the writer works again, and
+  while the examiner could not judge what exists (no exam, calls refused).
+- The turn's state comes from the evidence: proven and partial end the turn
+  completed, failed ends it failed with its files delivered, not_proven and
+  not_applicable leave the turn's own outcome as it was.
+- The reply is written from the evidence: one call of the turn's own model
+  reads the evidence table and the writer's draft, then code adds a status
+  block made of counts and of the statements of the checks that failed or
+  could not be verified (the examined_ entries of work_progress.PLAN_LABELS). The exam's checks
+  about the reply are given to that call as requirements, judged once on its
+  text, and a failure allows one rewrite.
+- What the turn leaves is stored for the session whatever its outcome
+  (settle): the exam, the evidence, the state, the delivered files and why
+  the turn stopped. The next turn of the session, or the same turn run again
+  after a failure, starts with it (context).
+
+Costs: every call made here is counted in the turn's spend and time. An
+examination the envelope cannot afford is not made: the state is not_proven
+and says why.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import asdict, dataclass, field, replace
+from decimal import Decimal
+import hashlib
+import json
+import logging
+import os
+from pathlib import PurePosixPath
+import time
+from typing import Any, TypeVar
+
+from packages import privacy
+from services.orchestrator import examiner, examiner_store
+from services.orchestrator.examiner import (
+    Delivered,
+    Exam,
+    FailedCall,
+    FileObservation,
+    Result,
+    Verdict,
+)
+from services.orchestrator.examiner_turn import (
+    STANDING_FILES,
+    STEP,
+    Complete,
+    Examination,
+    ProductInstruments,
+    budget,
+    current,
+    governing,
+    log_event,
+)
+
+log = logging.getLogger(__name__)
+
+# One examination inside the turn (ATLAS_EXAMINER_GOVERN_SECONDS), and the
+# least time one is started with.
+EXAMINE_SECONDS = 240.0
+MIN_EXAMINE_SECONDS = 30.0
+OBSERVE_SECONDS = 60.0
+# How long an examination waits for an exam that is still being written,
+# and how long a final answer without any file does.
+EXAM_WAIT_SECONDS = 60.0
+MISSING_WAIT_SECONDS = 20.0
+# Kept from the loop's share of the turn for the last examination and the
+# reply: this much time and cost, at most these shares of the turn's own.
+RESERVE_SECONDS = 180.0
+RESERVE_SHARE = 0.25
+RESERVE_EUR = Decimal("0.30")
+RESERVE_COST_SHARE = Decimal("0.2")
+# The least budget an examination is started with.
+MIN_EXAMINE_EUR = Decimal("0.02")
+# Kept of the loop's time after an examination, for the writer's next round.
+ANSWER_SECONDS = 30.0
+# The reply written from the evidence.
+REPLY_SECONDS = 60.0
+REPLY_TOKENS = 3000
+DRAFT_CHARACTERS = 12000
+# What the next turn is told of each check's evidence.
+STATE_EVIDENCE_CHARACTERS = 300
+# The step shown while the result is examined (work_progress.STEPS).
+STATUS_TOOL = "examine_result"
+# The states in which nothing was judged: the evidence decides in the others.
+UNDECIDED = frozenset({"not_proven", "not_applicable"})
+
+DEFINITION = (
+    "Definition of done for this work. An independent examiner wrote these "
+    "checks from the person's messages alone, without seeing your work. When "
+    "you give your final answer, the delivered files are examined against "
+    "them before the answer is accepted: a check that fails comes back to "
+    "you for repair, and the person is told what is proven and what is not. "
+    "Work until every check holds:\n"
+)
+REPAIR = (
+    "The delivered result was examined against the definition of done before "
+    "your answer was accepted, and it does not pass. Each check below failed: "
+    "what must be true, what was expected, and what the examiner observed in "
+    "the delivered files.\n{failures}\nRepair the delivered files so that "
+    "every check holds, deliver them again under the same names, then answer. "
+    "Change only what the failed checks need: what already holds must stay "
+    "as it is. The result will be examined again in full."
+)
+NOTHING = (
+    "No file has been delivered in this turn, and the definition of done "
+    "expects one. These checks cannot hold without it:\n{checks}\nBuild the "
+    "file and deliver it now, then answer."
+)
+STATE = (
+    "State of the work so far in this session, as the examiner recorded it "
+    "when the previous turn ended. Resume from it instead of starting again: "
+    "keep what is proven, repair what failed, and finish what is missing.\n"
+)
+REPLY_SYS = """You write the assistant's final reply to a person, after their request was worked on and the \
+result was examined by an independent examiner. You receive one JSON object: the person's messages, the files \
+delivered, the examination (its overall state and, for each check, what had to be true, its status and the \
+evidence), why the work stopped if it did, the requirements the reply itself must meet, and the draft the worker \
+wrote before the examination.
+
+Write the reply:
+- Say briefly what is delivered. The links to the files are added after your text by the system: write no link, no \
+path and nothing about where the links are.
+- State as done or as correct only what the evidence proves. Never claim more than the examination shows.
+- Name plainly each check that failed or could not be verified, and why, in the person's own terms: no check \
+identifier, no technical vocabulary of the examination.
+- When an earlier version was put back because it passed more checks, say so in one sentence.
+- Keep from the draft what the person asked to receive in the conversation itself (an explanation, a summary, an \
+answer to a question), unless the evidence contradicts it. Leave out its claims about the files that the evidence \
+does not prove.
+- Meet every requirement listed for the reply.
+- No apology, no account of how the examination went, no offer of more work.
+Reply with the text of the reply only."""
+
+T = TypeVar("T")
+
+
+def examine_seconds() -> float:
+    try:
+        value = float(os.environ.get("ATLAS_EXAMINER_GOVERN_SECONDS", ""))
+    except ValueError:
+        return EXAMINE_SECONDS
+    return value if MIN_EXAMINE_SECONDS <= value <= 900 else EXAMINE_SECONDS
+
+
+@dataclass
+class Examined:
+    """One examination of what was delivered at one moment of the turn."""
+
+    result: Result
+    files: list[Delivered]
+    # The delivered names and bytes: two examinations of the same key read
+    # the same version.
+    key: frozenset[str]
+    proven_critical: int
+    seconds: float = 0.0
+    cost: Decimal = Decimal(0)
+
+
+@dataclass
+class Closing:
+    """What the examiner decided for the end of the turn."""
+
+    state: str
+    # True when the evidence decides the turn's state and its reply.
+    decides: bool = False
+    # The reply written from the evidence (None: the turn's own text stays).
+    text: str | None = None
+    # The status block code adds after the reply and its links.
+    block: str = ""
+    restored: list[str] = field(default_factory=list)
+
+
+def key_of(files: Sequence[Delivered]) -> frozenset[str]:
+    return frozenset(
+        hashlib.sha256(file.content).hexdigest() + ":" + file.name for file in files
+    )
+
+
+def verification(state: str) -> dict[str, Any]:
+    """The examination's outcome as a Work tool event carries a check
+    (deliverable_check.verification): the plan closes its check step only on
+    "passed"."""
+    if state == "proven":
+        status, reason = "passed", "every check of the request is proven"
+    elif state in {"partial", "failed"}:
+        status, reason = "failed", "a check of the request failed or is not proven"
+    else:
+        status, reason = "not_run", "the result could not be examined"
+    return {"status": status, "command": None, "exit_code": None, "reason": reason}
+
+
+def repair_request(result: Result) -> str:
+    """What the writer is told with a result that failed checks."""
+    return REPAIR.format(
+        failures=json.dumps(examiner.failures(result), ensure_ascii=False, indent=1)
+    )
+
+
+def state_of_work(previous: dict[str, Any] | None) -> str:
+    """The compact state the next turn starts with, from the stored result
+    of the session's latest turn ("" when it holds nothing to resume)."""
+    if not isinstance(previous, dict):
+        return ""
+    raw_exam = previous.get("exam")
+    checks = raw_exam.get("checks") if isinstance(raw_exam, dict) else None
+    by_id = {
+        str(check.get("id")): check
+        for check in (checks if isinstance(checks, list) else [])
+        if isinstance(check, dict)
+    }
+    proven: list[str] = []
+    failed: list[dict[str, Any]] = []
+    unproven: list[dict[str, Any]] = []
+    verdicts = previous.get("verdicts")
+    for verdict in verdicts if isinstance(verdicts, list) else []:
+        if not isinstance(verdict, dict):
+            continue
+        check = by_id.get(str(verdict.get("id")))
+        if check is None:
+            continue
+        statement = str(check.get("statement") or "")
+        entry = {
+            "must_be_true": statement,
+            "expected": str(check.get("expected") or ""),
+            "observed": str(verdict.get("evidence") or "")[:STATE_EVIDENCE_CHARACTERS],
+        }
+        if verdict.get("status") == "proven":
+            proven.append(statement)
+        elif verdict.get("status") == "failed":
+            failed.append(entry)
+        else:
+            unproven.append(entry)
+    delivered = previous.get("delivered")
+    names = [
+        str(item.get("name"))
+        for item in (delivered if isinstance(delivered, list) else [])
+        if isinstance(item, dict) and item.get("name")
+    ]
+    if not names:
+        standing = previous.get("standing")
+        names = [
+            str(item.get("name"))
+            for item in (standing if isinstance(standing, list) else [])
+            if isinstance(item, dict) and item.get("name")
+        ]
+    stopped = str(previous.get("stop_reason") or "")
+    if not (names or proven or failed or unproven or stopped):
+        return ""
+    state = {
+        "files_delivered_so_far": names,
+        "state_of_the_result": str(previous.get("state") or ""),
+        "checks_proven": proven,
+        "checks_failed": failed,
+        "checks_not_proven": unproven,
+        **({"previous_turn_stopped_because": stopped} if stopped else {}),
+        **(
+            {"earlier_version_put_back": previous["restored"]}
+            if previous.get("restored")
+            else {}
+        ),
+    }
+    return STATE + json.dumps(state, ensure_ascii=False, indent=1)
+
+
+def status_block(
+    language: str,
+    result: Result,
+    *,
+    restored: Sequence[str] = (),
+    not_restored: Sequence[str] = (),
+    stopped: str = "",
+) -> str:
+    """The status code adds to the reply: counts, then the statement of each
+    check that failed or could not be verified, in the person's language
+    (the statements are the exam's own, written in that language)."""
+    from packages.addressing import addressed_table
+    from services.orchestrator.work_progress import PLAN_LABELS
+
+    words = addressed_table(PLAN_LABELS.get(language, PLAN_LABELS["en"]), language)
+    lines: list[str] = []
+    if result.state in UNDECIDED:
+        if result.state == "not_proven":
+            lines.append(words["examined_not_verified"])
+    else:
+        by_id = (
+            {check.id: check for check in result.exam.checks}
+            if result.exam is not None
+            else {}
+        )
+        counted = {
+            status: [v for v in result.verdicts if v.status == status]
+            for status in examiner.STATUSES
+        }
+        lines.append(
+            words["examined_counts"].format(
+                proven=len(counted["proven"]),
+                total=len(result.verdicts),
+                failed=len(counted["failed"]),
+                open=len(counted["not_proven"]),
+            )
+        )
+        for key, status in (
+            ("examined_failed_item", "failed"),
+            ("examined_open_item", "not_proven"),
+        ):
+            for verdict in counted[status]:
+                check = by_id.get(verdict.id)
+                if check is not None:
+                    lines.append(
+                        "- " + words[key].format(statement=check.statement.strip())
+                    )
+    if restored:
+        lines.append(words["examined_restored"].format(files=", ".join(restored)))
+    if not_restored:
+        lines.append(
+            words["examined_not_restored"].format(files=", ".join(not_restored))
+        )
+    if stopped and result.state not in UNDECIDED:
+        lines.append(words["examined_stopped"].format(reason=stopped))
+    return "\n".join(lines)
+
+
+class Governed(Examination):
+    """The examination that governs one Work turn (the module's description)."""
+
+    governed = True
+
+    def __init__(
+        self,
+        messages: Sequence[str],
+        writer: str | None,
+        broker: Any,
+        session: str,
+        *,
+        request: Any = None,
+        complete: Complete | None = None,
+    ) -> None:
+        super().__init__(messages, writer, broker, session, complete=complete)
+        self.collector.previews = {}
+        self.language = str(getattr(request, "lang", "") or "en")
+        self.prose = str(getattr(request, "prose_lang", "") or "") or self.language
+        self.question = str(getattr(request, "user_text", "") or "")
+        # False when no independent examiner may be asked for this turn.
+        self.available = True
+        self.unavailable = ""
+        # True from a final answer with nothing to judge until the writer
+        # works again, and while the examiner could not judge what exists:
+        # the layers then work as before.
+        self.idle = False
+        self.unable = False
+        self.examined: list[Examined] = []
+        # The examination the last repair request came from.
+        self.handed: Examined | None = None
+        self.repairs = 0
+        self.missing_handed = False
+        # Whether the turn's own guard already carries a missing file
+        # (work_delivery.DeliverableGuard), set by the turn.
+        self.guarded: Callable[[], bool] = lambda: False
+        self.previous: dict[str, Any] | None = None
+        self.told_state = self.told_exam = False
+        self.instruments: ProductInstruments | None = None
+        self.accounted = Decimal(0)
+        self.restored: list[str] = []
+        self.not_restored: list[str] = []
+        self.answer_verdicts: list[Verdict] = []
+        self.answer_rewritten = False
+        self.stop_reason = ""
+        # Project files the turn changed and saved: their bytes are not kept.
+        self.changed = 0
+        self.final: Examined | None = None
+        self.closing: Closing | None = None
+        governing.set(self)
+
+    @property
+    def rules(self) -> bool:
+        """Whether the evidence decides for now (examiner_turn.governs)."""
+        if not self.available or self.idle or self.unable:
+            return False
+        # An exam that could not be written leaves nothing to judge against.
+        return not (self.exam.done() and self._exam_now() is None)
+
+    # ---- before and during the loop ---------------------------------------------
+
+    async def prepare(self) -> None:
+        """Before the work starts, once the project's privacy level holds:
+        what the session's latest turn left, and whether an independent
+        examiner may be asked at this level. Never raises."""
+        try:
+            self.previous = await asyncio.to_thread(examiner_store.latest, self.session)
+        except Exception as error:  # noqa: BLE001 - the turn starts without it
+            log.warning("examiner_state_unread error=%s", type(error).__name__)
+        if privacy.owned_only():
+            self.available, self.unavailable = False, "privacy_level"
+        elif self.caller.judge_profile is None:
+            self.available, self.unavailable = False, "no_independent_profile"
+
+    def loop_limits(self, limits: Any) -> Any:
+        """The loop's share of the turn: its limits less the reserve the last
+        examination and the reply are made on, so that a turn the loop's own
+        limit stops is still examined. The turn's limits do not change."""
+        if not self.available:
+            return limits
+        seconds = min(RESERVE_SECONDS, limits.wall_clock * RESERVE_SHARE)
+        cost = min(RESERVE_EUR, limits.cost * RESERVE_COST_SHARE)
+        return replace(
+            limits,
+            wall_clock=max(0.0, limits.wall_clock - seconds),
+            cost=limits.cost - cost,
+        )
+
+    def _exam_now(self) -> Exam | None:
+        if not self.exam.done() or self.exam.cancelled():
+            return None
+        return self.exam.result() if self.exam.exception() is None else None
+
+    def context(self) -> list[dict[str, object]]:
+        """The turn-level messages the writer has not received yet, each given
+        once: the state of the work so far, and the exam as its definition of
+        done as soon as it exists. Called by the loop before every round."""
+        found: list[dict[str, object]] = []
+        # The writer works again: what it delivers next is the examiner's.
+        self.idle = False
+        if not self.told_state:
+            self.told_state = True
+            state = state_of_work(self.previous)
+            if state:
+                found.append({"role": "system", "content": state})
+        if not self.told_exam and self.available and self.exam.done():
+            self.told_exam = True
+            exam = self._exam_now()
+            if exam is not None and exam.checks:
+                found.append(
+                    {
+                        "role": "system",
+                        "content": DEFINITION
+                        + json.dumps(
+                            examiner.definition_of_done(exam),
+                            ensure_ascii=False,
+                            indent=1,
+                        ),
+                    }
+                )
+        return found
+
+    def delivered_now(self, tools: Any) -> list[Delivered]:
+        """The files delivered so far, with the bytes published last."""
+        by_name = {name: content for name, content in self.collector.files.values()}
+        files: list[Delivered] = []
+        missing = 0
+        receipts = getattr(tools, "deliverables", None)
+        for receipt in receipts if isinstance(receipts, list) else []:
+            if not isinstance(receipt, dict):
+                continue
+            kept = self.collector.files.get(str(receipt.get("sha256") or ""))
+            name = str(receipt.get("relative_path") or (kept[0] if kept else ""))
+            content = kept[1] if kept else by_name.get(name)
+            if not name or content is None:
+                missing += 1
+                continue
+            files.append(Delivered(name, content, self.turn))
+        self.not_kept = missing
+        return files
+
+    async def at_final(
+        self, tools: Any, model: Any, answer: str, executed: list[str], seconds: float
+    ) -> tuple[str | None, Decimal]:
+        """The loop is about to end with the writer's answer: examine what is
+        delivered. Returns what the writer must repair (the loop goes on) or
+        None (the answer is accepted), and what the examination cost. Never
+        raises (a cancellation of the turn goes through)."""
+        step: str | None = None
+        try:
+            step = await self._at_final(tools, model, seconds)
+        except Exception as error:  # noqa: BLE001 - the turn ends as it would
+            self.unable = True
+            log.warning("examiner_govern_failed error=%s", type(error).__name__)
+        return step, self._account(model)
+
+    async def _at_final(self, tools: Any, model: Any, seconds: float) -> str | None:
+        if not self.available:
+            return None
+        files = self.delivered_now(tools)
+        if not files:
+            # Nothing to judge yet: the turn's own layers work as before.
+            self.idle = True
+            return await self._missing(tools, seconds)
+        bound = min(examine_seconds(), seconds - ANSWER_SECONDS)
+        if bound < MIN_EXAMINE_SECONDS or not self._cost_allows(tools):
+            # No room in the loop's share: the last examination is made on
+            # the reserve, after the loop.
+            return None
+        examined = await self.examine(tools, model, bound, files)
+        state = examined.result.state
+        self.idle, self.unable = state == "not_applicable", state == "not_proven"
+        if state in UNDECIDED:
+            return None
+        return self._repair(tools, examined)
+
+    def _cost_allows(self, tools: Any) -> bool:
+        left = getattr(tools, "turn_cost_left", None)
+        return not isinstance(left, Decimal) or left >= MIN_EXAMINE_EUR
+
+    def _repair(self, tools: Any, examined: Examined) -> str | None:
+        """The repair request for an examined result, or None: nothing
+        failed, the last repair gained no critical check, or the turn cannot
+        afford a repair and its examination."""
+        if not examiner.failures(examined.result):
+            return None
+        reason = ""
+        if (
+            self.handed is not None
+            and examined.proven_critical <= self.handed.proven_critical
+        ):
+            reason = "no_critical_check_gained"
+        elif not self.affordable(tools, examined):
+            reason = "envelope"
+        if reason:
+            log.warning(
+                json.dumps(
+                    {
+                        "event": "examiner_repair_stopped",
+                        "reason": reason,
+                        "repairs": self.repairs,
+                    }
+                )
+            )
+            return None
+        self.handed = examined
+        self.repairs += 1
+        log.warning(
+            json.dumps(
+                {
+                    "event": "examiner_repair_asked",
+                    "repairs": self.repairs,
+                    "failed": len(examiner.failures(examined.result)),
+                    "proven_critical": examined.proven_critical,
+                }
+            )
+        )
+        return repair_request(examined.result)
+
+    async def _missing(self, tools: Any, seconds: float) -> str | None:
+        """Once, when the exam expects a file, none is delivered and the
+        turn's own guard does not already carry it: the request to deliver."""
+        if self.missing_handed or self.guarded():
+            return None
+        if not self.exam.done():
+            # The exam says whether a file is expected: a short wait for it.
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(self.exam),
+                    min(MISSING_WAIT_SECONDS, max(1.0, seconds / 4)),
+                )
+            except Exception:  # noqa: BLE001 - not written in time, or not at all
+                return None
+        exam = self._exam_now()
+        said = examiner.person_messages(self.messages)
+        if exam is None or not examiner.deliverable_expected(exam, len(said)):
+            return None
+        from services.orchestrator.code_mode import code_deliverable_pending
+        from services.orchestrator.tool_failures import round_affordable
+
+        selection = getattr(tools, "selection", None)
+        published = [
+            *(getattr(tools, "deliverables", None) or []),
+            *(getattr(tools, "not_published", None) or []),
+        ]
+        # A code turn's files are saved when it ends: nothing is missing yet.
+        if not code_deliverable_pending(
+            self.question, str(getattr(selection, "group", "") or ""), published, True
+        ):
+            return None
+        if not round_affordable(tools):
+            return None
+        self.missing_handed = True
+        checks = [
+            {"must_be_true": check.statement, "expected": check.expected}
+            for check in exam.file_checks()
+            if check.critical
+        ] or [
+            {"must_be_true": check.statement, "expected": check.expected}
+            for check in exam.file_checks()
+        ]
+        return NOTHING.format(checks=json.dumps(checks, ensure_ascii=False, indent=1))
+
+    def affordable(self, tools: Any, examined: Examined) -> bool:
+        """Whether the turn can still pay a repair: a writing round and a
+        publication (the turn's own test, work_delivery.DeliverableGuard
+        .affordable), then an examination like the last one, in time and in
+        cost. The reply's own reserve is outside the loop's share."""
+        from services.orchestrator.project_document_tools import (
+            PUBLISH_RESERVE_SECONDS,
+            REPAIR_MARGIN_SECONDS,
+        )
+        from services.orchestrator.tool_failures import round_affordable
+
+        if not round_affordable(tools):
+            return False
+        deadline = getattr(tools, "turn_deadline", None)
+        writing = getattr(tools, "writing_seconds", None)
+        if isinstance(deadline, (int, float)) and isinstance(writing, (int, float)):
+            needed = (
+                float(writing)
+                + PUBLISH_RESERVE_SECONDS
+                + REPAIR_MARGIN_SECONDS
+                + max(MIN_EXAMINE_SECONDS, examined.seconds)
+                + ANSWER_SECONDS
+            )
+            if float(deadline) - time.monotonic() < needed:
+                return False
+        left = getattr(tools, "turn_cost_left", None)
+        round_cost = getattr(tools, "round_cost", None)
+        if isinstance(left, Decimal) and isinstance(round_cost, Decimal):
+            return left >= round_cost * 2 + max(MIN_EXAMINE_EUR, examined.cost)
+        return True
+
+    # ---- one examination --------------------------------------------------------
+
+    async def _apart(self, work: Awaitable[T]) -> T:
+        """Run calls of the examiner in a task whose record of provider calls
+        is its own: what they cost is added to the turn's spend once
+        (_account), never twice."""
+
+        async def run() -> T:
+            from packages.provider_calls import ProviderCalls, use
+
+            use(ProviderCalls())
+            privacy.elevate(self.level)
+            return await work
+
+        return await asyncio.create_task(run(), name="examiner-govern")
+
+    def _account(self, model: Any) -> Decimal:
+        """Add what the examiner cost since the last count to the turn's
+        spend; returns the amount added."""
+        added = self.usage.cost_eur - self.accounted
+        if added <= 0:
+            return Decimal(0)
+        self.accounted = self.usage.cost_eur
+        from packages.provider_calls import add_cost
+
+        add_cost(added)
+        if model is not None and isinstance(getattr(model, "spent", None), Decimal):
+            model.spent += added
+        return added
+
+    async def _status(self, tools: Any, status: str, state: str = "") -> None:
+        """The step the person sees while the result is examined."""
+        emit = getattr(tools, "emit", None)
+        if not callable(emit):
+            return
+        try:
+            await emit(
+                "tool",
+                tool=STATUS_TOOL,
+                label="Checking the result",
+                status=status,
+                output={"verification": verification(state)} if state else {},
+            )
+        except Exception as error:  # noqa: BLE001 - a status never stops a turn
+            log.warning("examiner_status_failed error=%s", type(error).__name__)
+
+    def _earlier(self, files: Sequence[Delivered]) -> list[FileObservation]:
+        names = {file.name for file in files}
+        standing = (self.previous or {}).get("standing")
+        return [
+            FileObservation(
+                str(item.get("name") or ""),
+                str(item.get("kind") or "file"),
+                str(item.get("text") or ""),
+                item.get("after_message")
+                if isinstance(item.get("after_message"), int)
+                else None,
+            )
+            for item in (standing if isinstance(standing, list) else [])
+            if isinstance(item, dict) and item.get("name") not in names
+        ][:STANDING_FILES]
+
+    def _unproven(
+        self, reason: str, files: Sequence[Delivered], exam: Exam | None = None
+    ) -> Result:
+        return Result(
+            "not_proven",
+            exam=exam,
+            reason=reason,
+            calls=self.usage.calls,
+            failed_calls=list(self.usage.failed),
+            cost_eur=self.usage.cost_eur,
+            seconds=time.monotonic() - self.started,
+            files=len(files),
+        )
+
+    async def examine(
+        self,
+        tools: Any,
+        model: Any,
+        seconds: float,
+        files: list[Delivered] | None = None,
+    ) -> Examined:
+        """Observe and judge what is delivered now, within the time given. A
+        version already examined is not examined again. Never raises."""
+        files = self.delivered_now(tools) if files is None else files
+        key = key_of(files)
+        last = self.examined[-1] if self.examined else None
+        if last is not None and last.key == key and last.result.state != "not_proven":
+            return last
+        started, spent = time.monotonic(), self.usage.cost_eur
+        await self._status(tools, "running")
+        result = await self._apart(self._judge_now(files, tools, model, seconds))
+        if self.not_kept or self.collector.dropped:
+            result.could_not_run.append("delivery:bytes_not_kept")
+        if self.changed:
+            result.could_not_run.append("delivery:changed_files_not_examined")
+        examined = Examined(
+            result,
+            files,
+            key,
+            examiner.proven_critical(result),
+            time.monotonic() - started,
+            self.usage.cost_eur - spent,
+        )
+        self.examined.append(examined)
+        await self._status(tools, "completed", result.state)
+        return examined
+
+    async def _judge_now(
+        self, files: list[Delivered], tools: Any, model: Any, seconds: float
+    ) -> Result:
+        started = time.monotonic()
+        asked = True if getattr(model, "file_requested", None) is True else None
+        exam: Exam | None = None
+        cause = "examination_not_completed"
+        try:
+            async with asyncio.timeout(max(1.0, seconds)):
+                try:
+                    exam = await asyncio.wait_for(
+                        asyncio.shield(self.exam), min(EXAM_WAIT_SECONDS, seconds / 3)
+                    )
+                except TimeoutError:
+                    self.usage.failed.append(FailedCall("exam", "not_ready"))
+                except Exception as error:  # noqa: BLE001 - no exam: nothing proven
+                    self.usage.failed.append(
+                        FailedCall("exam", examiner.cause_of(error))
+                    )
+                early = examiner.conclude(
+                    self.messages,
+                    files,
+                    exam,
+                    self.usage,
+                    deliverable_asked=asked,
+                    started=started,
+                )
+                if early is not None:
+                    return early
+                assert exam is not None
+                if self.instruments is None:
+                    self.instruments = ProductInstruments(
+                        getattr(tools, "workspace", None),
+                        verification=getattr(tools, "verification", None),
+                        scratch=self._scratch,
+                    )
+                observing = min(OBSERVE_SECONDS, seconds / 3)
+                result = await examiner.examine(
+                    self.messages,
+                    files,
+                    self.caller,
+                    self.instruments,
+                    exam=exam,
+                    deliverable_asked=asked,
+                    earlier=self._earlier(files),
+                    usage=self.usage,
+                    observe_seconds=observing,
+                    judge_seconds=max(
+                        1.0, seconds - observing - (time.monotonic() - started) - 5
+                    ),
+                )
+                result.seconds = time.monotonic() - started
+                return result
+        except TimeoutError:
+            cause = "examination_deadline"
+            self.usage.failed.append(FailedCall("judgement", "deadline"))
+        except Exception as error:  # noqa: BLE001 - recorded: nothing is proven
+            self.usage.failed.append(FailedCall("judgement", type(error).__name__))
+        return self._unproven(cause, files, exam)
+
+    # ---- the end of the turn ----------------------------------------------------
+
+    async def close(
+        self,
+        tools: Any,
+        model: Any,
+        *,
+        draft: str,
+        stopped: str,
+        stopped_words: str,
+        seconds: float,
+        cost_left: Decimal,
+        changed: int = 0,
+    ) -> Closing:
+        """After the work and the save of its files: the last examination of
+        everything delivered, the best examined version kept, the reply
+        written from the evidence and its status block. draft is the writer's
+        own answer ("" for a turn that stopped), stopped why the turn stopped
+        (a category, "" when it did not), stopped_words that reason in the
+        person's language, and changed the number of project files the turn
+        changed and saved. Never raises (a cancellation goes through)."""
+        self.stop_reason = stopped
+        self.changed = changed
+        try:
+            closing = await self._close(
+                tools, model, draft, stopped_words, seconds, cost_left
+            )
+        except Exception as error:  # noqa: BLE001 - the turn ends as it would
+            log.warning("examiner_close_failed error=%s", type(error).__name__)
+            files = self.delivered_now(tools)
+            self.final = Examined(
+                self._unproven("closing_" + type(error).__name__, files),
+                files,
+                key_of(files),
+                0,
+            )
+            closing = Closing(
+                "not_proven", block=status_block(self.language, self.final.result)
+            )
+        self._account(model)
+        self.idle, self.unable = False, not closing.decides
+        self.closing = closing
+        return closing
+
+    async def _close(
+        self,
+        tools: Any,
+        model: Any,
+        draft: str,
+        stopped_words: str,
+        seconds: float,
+        cost_left: Decimal,
+    ) -> Closing:
+        started = time.monotonic()
+        # The reply's own time is kept: the examination never takes it.
+        writing = min(REPLY_SECONDS, max(0.0, seconds) / 3)
+        final = await self._last(tools, model, seconds - writing - 10, cost_left)
+        final = await self._keep_best(
+            tools, final, seconds - writing - (time.monotonic() - started)
+        )
+        self.final = final
+        state = final.result.state
+        block = status_block(
+            self.language,
+            final.result,
+            restored=self.restored,
+            not_restored=self.not_restored,
+            stopped=stopped_words,
+        )
+        if state in UNDECIDED:
+            return Closing(state, block=block, restored=list(self.restored))
+        left = seconds - (time.monotonic() - started) - 5
+        text = await self._apart(self._reply(final, draft, stopped_words, left))
+        return Closing(
+            state,
+            decides=True,
+            text=text or "",
+            block=block,
+            restored=list(self.restored),
+        )
+
+    async def _last(
+        self, tools: Any, model: Any, seconds: float, cost_left: Decimal
+    ) -> Examined:
+        """The examination the turn ends on: the last one when it read what
+        is delivered now, else a new one when the envelope affords it."""
+        files = self.delivered_now(tools)
+        key = key_of(files)
+        if not self.available:
+            return Examined(self._unproven(self.unavailable, files), files, key, 0)
+        if not files and self.changed:
+            # The turn changed files of the project, saved outside the
+            # publications the examiner keeps: nothing can be judged, and
+            # nothing says that the request was not met.
+            return Examined(
+                self._unproven("changed_files_not_examined", files, self._exam_now()),
+                files,
+                key,
+                0,
+            )
+        last = self.examined[-1] if self.examined else None
+        if last is not None and last.key == key and last.result.state != "not_proven":
+            return last
+        cause = ""
+        if seconds < MIN_EXAMINE_SECONDS:
+            cause = "envelope_time"
+        elif cost_left < MIN_EXAMINE_EUR:
+            cause = "envelope_cost"
+        if cause:
+            self.usage.failed.append(FailedCall("judgement", cause))
+            if last is not None and last.key == key:
+                return last
+            examined = Examined(
+                self._unproven(cause, files, self._exam_now()), files, key, 0
+            )
+            self.examined.append(examined)
+            return examined
+        return await self.examine(tools, model, min(examine_seconds(), seconds), files)
+
+    async def _keep_best(self, tools: Any, last: Examined, seconds: float) -> Examined:
+        """The examined version to deliver: the last one, or an earlier one
+        that proved more critical checks, published again as the current
+        version of its files. When that cannot be done the last version
+        stays, and the record says the better one was not restored."""
+        best = last
+        if last.result.state in UNDECIDED:
+            # Not judged: nothing says it is worse than an earlier version.
+            return last
+        for candidate in self.examined:
+            if candidate.proven_critical > best.proven_critical:
+                best = candidate
+        if best is last:
+            return last
+        now = {file.name: file.content for file in last.files}
+        changed = [
+            file
+            for file in best.files
+            if file.name in now and now[file.name] != file.content
+        ]
+        if not changed:
+            self.not_restored = sorted(file.name for file in best.files)
+            return last
+        deadline = time.monotonic() + seconds
+        try:
+            for file in changed:
+                await self._publish_again(tools, file, deadline - time.monotonic())
+                self.restored.append(file.name)
+        except Exception as error:  # noqa: BLE001 - the last version stays
+            log.warning("examiner_restore_failed error=%s", type(error).__name__)
+            self.not_restored = [
+                file.name for file in changed if file.name not in self.restored
+            ]
+            last.result.could_not_run.append("restore:" + type(error).__name__[:40])
+            return last
+        log.warning(
+            json.dumps(
+                {
+                    "event": "examiner_version_restored",
+                    "files": len(self.restored),
+                    "proven_critical": best.proven_critical,
+                    "replaced_proven_critical": last.proven_critical,
+                }
+            )
+        )
+        return best
+
+    async def _publish_again(self, tools: Any, file: Delivered, seconds: float) -> None:
+        """Publish bytes this turn already published as the current version
+        of their file (the same path as every publication: deliver)."""
+        from services.orchestrator import project_document_tools as documents
+        from services.orchestrator.terminal_client import VerifiedDocument
+        from services.orchestrator.work_save import project_file_paths
+
+        if seconds < 5:
+            raise TimeoutError("no_time_to_restore")
+        digest = hashlib.sha256(file.content).hexdigest()
+        preview = (self.collector.previews or {}).get(digest, b"")
+        document = VerifiedDocument(file.content, preview, digest)
+        path = PurePosixPath(file.name)
+        folder = await documents.deliverables_folder_of(tools.execution)
+        existing: dict[str, dict[str, Any]] = {}
+        if not getattr(tools, "numbered_copies", False):
+            existing = await project_file_paths(tools.execution, str(folder["id"]))
+        delivery = await documents.deliver(
+            tools,
+            document,
+            path,
+            folder,
+            existing,
+            "regenerated",
+            [],
+            time.monotonic() + seconds,
+        )
+        if isinstance(delivery, dict):
+            raise ValueError("version_not_approved")
+        receipt, _, revised = delivery
+        documents.record_delivery(tools, receipt, path, revised)
+
+    async def _write(
+        self, system: str, content: dict[str, Any], seconds: float
+    ) -> str | None:
+        """One call of the turn's own model without tools; None when it fails."""
+        from packages.profiles import chat_seconds
+
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": json.dumps(content, ensure_ascii=False)},
+        ]
+        limit = min(REPLY_SECONDS, seconds, chat_seconds(privacy.owned_only()))
+        if limit < 5 or not self.caller.writer:
+            return None
+        payload: dict[str, Any] = {
+            "messages": messages,
+            "tools": [],
+            "profile": self.caller.writer,
+            "max_tokens": REPLY_TOKENS,
+            "timeout": round(limit, 1),
+            "budget_eur": budget(messages, REPLY_TOKENS, False),
+            "local_enabled": False,
+        }
+        if privacy.owned_only():
+            payload["privacy"] = "strict"
+        self.usage.calls += 1
+        try:
+            async with asyncio.timeout(limit + 5):
+                reply = await self.caller.call(payload, limit + 5)
+        except Exception as error:  # noqa: BLE001 - recorded: code writes the status
+            self.usage.failed.append(FailedCall("reply", examiner.cause_of(error)))
+            return None
+        self.usage.cost_eur += examiner.cost_of(reply.get("cost_eur"))
+        text = str(reply.get("text") or "").strip()
+        if not text:
+            self.usage.failed.append(FailedCall("reply", "empty_answer"))
+            return None
+        return text
+
+    async def _reply(
+        self, final: Examined, draft: str, stopped_words: str, seconds: float
+    ) -> str | None:
+        """The reply to the person, written from the evidence by the turn's
+        own model; the exam's checks about the reply are its requirements,
+        judged once on its text, and a failure allows one rewrite."""
+        from packages.addressing import answer_instruction
+
+        started = time.monotonic()
+        result = final.result
+        exam = result.exam
+        required = exam.answer_checks() if exam is not None else []
+        names = sorted(file.name for file in final.files)
+        content: dict[str, Any] = {
+            "person_messages": examiner.person_messages(self.messages),
+            "delivered_files": names,
+            "examination": {
+                "state": result.state,
+                "checks": examiner.evidence(result),
+                **({"note": result.reason} if result.reason else {}),
+            },
+            **({"work_stopped_because": stopped_words} if stopped_words else {}),
+            **(
+                {"earlier_version_put_back_for": self.restored} if self.restored else {}
+            ),
+            **(
+                {"better_earlier_version_not_put_back_for": self.not_restored}
+                if self.not_restored
+                else {}
+            ),
+            "requirements_for_the_reply": [
+                {"must_say": check.statement, "expected": check.expected}
+                for check in required
+            ],
+            "draft": draft[:DRAFT_CHARACTERS],
+        }
+        system = REPLY_SYS + "\n" + answer_instruction(self.prose)
+        text = await self._write(system, content, seconds)
+        if text is None or exam is None or not required:
+            return text
+        left = seconds - (time.monotonic() - started)
+        if left < 20:
+            return text
+        self.answer_verdicts = await examiner.judge_answer(
+            exam, self.messages, text, names, self.caller, self.usage, seconds=left / 2
+        )
+        by_id = {check.id: check for check in required}
+        unmet = [
+            {
+                "must_say": by_id[verdict.id].statement,
+                "expected": by_id[verdict.id].expected,
+                "observed": verdict.evidence,
+            }
+            for verdict in self.answer_verdicts
+            if verdict.status == "failed" and verdict.id in by_id
+        ]
+        if not unmet:
+            return text
+        rewritten = await self._write(
+            system,
+            {
+                **content,
+                "reply_already_written": text,
+                "requirements_the_reply_does_not_meet": unmet,
+            },
+            seconds - (time.monotonic() - started),
+        )
+        if rewritten is None:
+            return text
+        self.answer_rewritten = True
+        return rewritten
+
+    # ---- what the turn leaves ---------------------------------------------------
+
+    def step(self) -> dict[str, object]:
+        """What the turn's interaction record keeps (counts and codes)."""
+        closing = self.closing
+        return {
+            "phase": STEP,
+            "mode": "govern",
+            "state": closing.state if closing is not None else "not_proven",
+            "decides": bool(closing is not None and closing.decides),
+            "examinations": len(self.examined),
+            "repairs": self.repairs,
+            "restored": len(self.restored),
+        }
+
+    def _record(self, tools: Any, terminal: str) -> tuple[Result, dict[str, Any]]:
+        files = self.delivered_now(tools)
+        final = self.final
+        if final is None:
+            cause = "turn_cancelled" if terminal == "cancelled" else "turn_ended"
+            last = self.examined[-1] if self.examined else None
+            final = (
+                last
+                if last is not None and last.key == key_of(files)
+                else Examined(
+                    self._unproven(cause, files, self._exam_now()),
+                    files,
+                    key_of(files),
+                    0,
+                )
+            )
+        result = final.result
+        result.calls = self.usage.calls
+        result.failed_calls = list(self.usage.failed)
+        result.cost_eur = self.usage.cost_eur
+        result.seconds = time.monotonic() - self.started
+        standing = [*self._earlier(files), *result.observed][-STANDING_FILES:]
+        receipts = getattr(tools, "deliverables", None)
+        body = {
+            **result.record(),
+            "mode": "govern",
+            "writer_profile": self.caller.writer or "",
+            "judge_profile": self.caller.judge_profile or "",
+            "second_profile": self.caller.second_profile or "",
+            "terminal": terminal,
+            "privacy": self.level,
+            "standing": [asdict(item) for item in standing],
+            "delivered": [
+                {
+                    "name": str(receipt.get("relative_path") or ""),
+                    "file_id": str(receipt.get("id") or ""),
+                    "file_version_id": str(receipt.get("file_version_id") or ""),
+                }
+                for receipt in (receipts if isinstance(receipts, list) else [])
+                if isinstance(receipt, dict)
+            ],
+            "stop_reason": self.stop_reason,
+            "decides": bool(self.closing is not None and self.closing.decides),
+            "examinations": len(self.examined),
+            "repairs": self.repairs,
+            "restored": list(self.restored),
+            "not_restored": list(self.not_restored),
+            "answer_verdicts": [asdict(verdict) for verdict in self.answer_verdicts],
+            "answer_rewritten": self.answer_rewritten,
+        }
+        return result, body
+
+    async def settle(
+        self, tools: Any, model: Any, terminal: str, seconds: float, stopped: str = ""
+    ) -> None:
+        """The end of the turn, whatever its outcome: a turn an exception
+        ended before its closing is examined on what exists when its time
+        allows, the examiner's cost is counted, and the state of the work is
+        stored for the session. Never raises."""
+        try:
+            if governing.get() is self:
+                governing.set(None)
+            if current.get() is self.collector:
+                current.set(None)
+            if stopped and not self.stop_reason:
+                self.stop_reason = stopped
+            if terminal == "cancelled":
+                self.exam.cancel()
+                self.stop_reason = self.stop_reason or "cancelled"
+                # No waiting in a cancelled turn: the state is written at once.
+                result, body = self._record(tools, terminal)
+                examiner_store.save(self.session, self.turn, body)
+                log_event(self.session, self.turn, result, "govern", terminal=terminal)
+                if self.instruments is not None:
+                    await self.instruments.close()
+                return
+            if self.closing is None:
+                # An exception ended the turn before its closing: what it
+                # delivered is examined when its time allows.
+                if terminal != "completed" and not self.stop_reason:
+                    self.stop_reason = "error"
+                bound = min(examine_seconds(), seconds - 5)
+                if (
+                    self.available
+                    and bound >= MIN_EXAMINE_SECONDS
+                    and self.delivered_now(tools)
+                ):
+                    self.final = await self.examine(tools, model, bound)
+            self._account(model)
+            if self.instruments is not None:
+                await self.instruments.close()
+            if not self.exam.done():
+                self.exam.cancel()
+            result, body = self._record(tools, terminal)
+            await asyncio.to_thread(examiner_store.save, self.session, self.turn, body)
+            log_event(
+                self.session,
+                self.turn,
+                result,
+                "govern",
+                terminal=terminal,
+                privacy=self.level,
+                decides=body["decides"],
+                examinations=len(self.examined),
+                repairs=self.repairs,
+                restored=len(self.restored),
+                not_restored=len(self.not_restored),
+                stop_reason=self.stop_reason,
+                writer_profile=body["writer_profile"],
+                judge_profile=body["judge_profile"],
+                second_profile=body["second_profile"],
+            )
+        except Exception as error:  # noqa: BLE001 - the turn's own end goes on
+            log.warning("examiner_settle_failed error=%s", type(error).__name__)

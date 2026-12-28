@@ -3,6 +3,9 @@
 ATLAS_EXAMINER=shadow runs the examiner (examiner.py) on every Work turn and
 records its result; nothing the person receives changes: no refusal, no note,
 no status, no step shown. Unset or "off" (the default), nothing runs.
+ATLAS_EXAMINER=govern makes its evidence decide the turn (examiner_govern.py,
+lot 2); this module keeps what both modes share and the one predicate the
+existing check layers read to stand aside (governs).
 
 - At the start of the turn, while the workspace is prepared, the exam is
   written from the person's own messages (start: a task of its own, raised to
@@ -111,10 +114,44 @@ Complete = Callable[[dict[str, Any], float], Awaitable[dict[str, Any]]]
 tasks: set[asyncio.Task[None]] = set()
 
 
+MODES = ("shadow", "govern")
+# The step a governed turn leaves in its interaction record (counts and codes).
+STEP = "examiner"
+
+
 def mode() -> str:
-    """ "shadow" or "off" (ATLAS_EXAMINER; anything else is off)."""
-    value = os.environ.get("ATLAS_EXAMINER", "off").strip().lower()
-    return "shadow" if value == "shadow" else "off"
+    """ "shadow", "govern" or "off" (ATLAS_EXAMINER; anything else is off). A
+    measurement account may set it for one request (experiments.py)."""
+    from services.orchestrator import experiments
+
+    value = experiments.switch(
+        "ATLAS_EXAMINER", os.environ.get("ATLAS_EXAMINER", "off")
+    )
+    value = value.strip().lower()
+    return value if value in MODES else "off"
+
+
+# The examination that governs the current Work turn (examiner_govern.py), if any.
+governing: ContextVar[Any] = ContextVar("atlas_examiner_governing", default=None)
+
+
+def governs(answered: Any = None) -> bool:
+    """Whether the examiner's evidence decides: the Work turn running in this
+    context, or the turn that answered an interaction (its record, once the
+    turn is over). The one predicate every existing check layer reads to
+    stand aside in govern mode. False while the examiner cannot judge (no
+    independent model at this privacy level, a turn without a delivered
+    file): the layers then work as before."""
+    steps = getattr(answered, "steps", None)
+    if isinstance(steps, list) and any(
+        isinstance(step, dict)
+        and step.get("phase") == STEP
+        and step.get("decides") is True
+        for step in steps
+    ):
+        return True
+    examination = governing.get()
+    return examination is not None and bool(examination.rules)
 
 
 def observe_seconds() -> float:
@@ -552,8 +589,11 @@ class Collector:
     files: dict[str, tuple[str, bytes]] = field(default_factory=dict)
     size: int = 0
     dropped: int = 0
+    # The preview published with each file, kept only when a version may have
+    # to be published again (govern mode: the best examined version is kept).
+    previews: dict[str, bytes] | None = None
 
-    def add(self, name: str, content: bytes) -> None:
+    def add(self, name: str, content: bytes, preview: Any = b"") -> None:
         digest = hashlib.sha256(content).hexdigest()
         if digest in self.files:
             self.files[digest] = (name, content)
@@ -563,17 +603,19 @@ class Collector:
             return
         self.size += len(content)
         self.files[digest] = (name, content)
+        if self.previews is not None:
+            self.previews[digest] = bytes(preview)
 
 
 current: ContextVar[Collector | None] = ContextVar("atlas_examiner", default=None)
 
 
-def delivered(name: str, content: bytes) -> None:
+def delivered(name: str, content: bytes, preview: Any = b"") -> None:
     """A file the turn published (terminal_client.ProjectPublisher): kept for
     the examination when one runs on this turn, else nothing."""
     collector = current.get()
     if collector is not None:
-        collector.add(name, content)
+        collector.add(name, content, preview)
 
 
 # ---- one turn --------------------------------------------------------------------
@@ -588,14 +630,16 @@ def gate() -> asyncio.Semaphore:
     return _gate
 
 
-def log_event(session: str, turn: int, result: Result, **more: Any) -> None:
+def log_event(
+    session: str, turn: int, result: Result, mode: str = "shadow", **more: Any
+) -> None:
     """The journal's event: counts and codes, never a word of the person's
     messages, of the files or of a model's answer."""
     log.warning(
         json.dumps(
             {
                 "event": "examiner",
-                "mode": "shadow",
+                "mode": mode,
                 "session": session,
                 "turn": turn,
                 **examiner.counts(result),
@@ -607,6 +651,9 @@ def log_event(session: str, turn: int, result: Result, **more: Any) -> None:
 
 class Examination:
     """The examination of one Work turn (see the module's description)."""
+
+    # True of the examination that governs its turn (examiner_govern.Governed).
+    governed = False
 
     def __init__(
         self,
@@ -910,17 +957,19 @@ def start(
 ) -> Examination | None:
     """Begin the examination of a Work turn, or None when the examiner is off
     (or the turn only acknowledges a saved memory). Never raises."""
-    if mode() != "shadow" or saved_reply is not None:
+    chosen = mode()
+    if chosen == "off" or saved_reply is not None:
         return None
     try:
         own = request.__dict__.get("person_messages")
         messages = own if isinstance(own, list) else request.person_texts
-        return Examination(
-            [str(message) for message in messages],
-            str(getattr(request, "model", "") or "") or None,
-            broker,
-            session,
-        )
+        said = [str(message) for message in messages]
+        writer = str(getattr(request, "model", "") or "") or None
+        if chosen == "govern":
+            from services.orchestrator.examiner_govern import Governed
+
+            return Governed(said, writer, broker, session, request=request)
+        return Examination(said, writer, broker, session)
     except Exception as error:  # noqa: BLE001 - shadow: the turn never sees it
         log.warning("examiner_start_failed error=%s", type(error).__name__)
         return None

@@ -379,6 +379,9 @@ async def run(
     before_final: Callable[[list[str]], str | None] | None = None,
     after_tools: Callable[[list[tuple[str, Message]]], str | None] | None = None,
     initial_tool_results: dict[str, Message] | None = None,
+    context_messages: Callable[[], list[Message]] | None = None,
+    examine: Callable[[str, list[str], float], Awaitable[tuple[str | None, Decimal]]]
+    | None = None,
 ) -> Result:
     result = CodeResult() if limits.code_mode else Result()
     deadline = clock() + limits.wall_clock
@@ -667,6 +670,10 @@ async def run(
             if skill_messages is not None:
                 messages.extend(dict(m) for m in skill_messages[skills_inserted:])
                 skills_inserted = len(skill_messages)
+            # Context of the turn that exists only now (the examiner's exam, the
+            # state the previous turn left: examiner_govern.py), each given once.
+            if context_messages is not None:
+                messages.extend(dict(m) for m in context_messages())
             # What the person sent while this answer was being written, before the
             # next step (owner 2026-12-22): taken into account now, the work goes on.
             from services.orchestrator.cancellation import take_notes
@@ -934,6 +941,37 @@ async def run(
                     cleaned = cleanup(
                         without_unretrieved(complete_text, retrieved | tool_urls)
                     )
+                    from services.orchestrator import examiner_turn
+
+                    guards_passed = False
+                    if examine is not None and limits.code_mode:
+                        # The examiner governs this turn (examiner_govern.py):
+                        # after the turn's own guards, what is delivered is
+                        # examined before the answer is accepted, and a check
+                        # that failed goes back to the model for repair.
+                        step = (
+                            before_final(list(counts.elements()))
+                            if before_final is not None
+                            else None
+                        )
+                        if step is None:
+                            step, examination_cost = await examine(
+                                complete_text,
+                                list(counts.elements()),
+                                deadline - clock(),
+                            )
+                            result.cost += examination_cost
+                        if step is not None:
+                            messages.append(
+                                {"role": "assistant", "content": complete_text}
+                            )
+                            messages.append({"role": "user", "content": step})
+                            answer_parts.clear()
+                            continue
+                        guards_passed = True
+                    # While the examiner's evidence decides, the checks below
+                    # stand aside (examiner_turn.governs).
+                    governed = examiner_turn.governs()
                     # An answer that hands the person work the tools could do
                     # goes back once with that task (owner golden rule,
                     # 2026-12-21). Only after the turn has used a tool.
@@ -941,6 +979,7 @@ async def run(
 
                     if (
                         not handoff_checked
+                        and not governed
                         and result.tool_calls
                         and offered
                         and handoff_review.enabled()
@@ -964,7 +1003,11 @@ async def run(
                             )
                             answer_parts.clear()
                             continue
-                    if limits.code_mode and before_final is not None:
+                    if (
+                        limits.code_mode
+                        and before_final is not None
+                        and not guards_passed
+                    ):
                         # A final answer the turn cannot accept yet (a requested
                         # run with nothing executed, a requested file still
                         # pending) goes back to the model with what it still has
@@ -978,7 +1021,7 @@ async def run(
                             messages.append({"role": "user", "content": step})
                             answer_parts.clear()
                             continue
-                    if limits.code_mode and not numbers_checked:
+                    if limits.code_mode and not numbers_checked and not governed:
                         # A Work answer whose numbers contradict the turn's own
                         # values (a calculation, a listed sum, the delivered
                         # file) goes back once with each gap (answer_numbers).
@@ -1050,7 +1093,7 @@ async def run(
                             if urls(complete_text) - retrieved - tool_urls
                             else complete_text
                         )
-                        if closing_given:
+                        if closing_given and not governed:
                             # The answer of a published file never tells the
                             # corrections of the turn (work_closing).
                             from services.orchestrator.work_closing import (

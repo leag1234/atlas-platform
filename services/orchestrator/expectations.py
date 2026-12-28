@@ -2619,8 +2619,11 @@ async def document_check(
     model = getattr(tools, "check_model", None)
     profile = getattr(model, "profile", None)
     request = getattr(tools, "request_text", "")
-    from services.orchestrator import deliverable_check
+    from services.orchestrator import deliverable_check, examiner_turn
 
+    if examiner_turn.governs():
+        # The examiner's exam holds the requirements (examiner_govern.py).
+        return []
     if (
         not enabled()
         or not deliverable_check.enabled()
@@ -2715,6 +2718,10 @@ def document_refusal(
     Staging -149 (2026-11-21): two refusals of a report for the same unmet
     requirement used the Work turn's steps, and it ended with no file.
     """
+    from services.orchestrator import examiner_turn
+
+    if examiner_turn.governs():
+        return
     turn = getattr(tools, "expectations", None)
     unmet = [
         result for result in failed(results) if not undrawn_pictures(tools, result)
