@@ -258,7 +258,8 @@ class ExamTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_failed_audit_leaves_the_draft_and_is_recorded(self) -> None:
         draft = {"checks": [{"id": "C1", "statement": "The total is 95"}]}
-        model = FakeModel(exam=[draft], audit=[TimeoutError()])
+        # The audit fails, is made once more and fails again.
+        model = FakeModel(exam=[draft], audit=[TimeoutError(), TimeoutError()])
         usage = Usage()
         exam = await examiner.write_exam(MESSAGES, model, usage)
         assert exam is not None
@@ -268,12 +269,58 @@ class ExamTests(unittest.IsolatedAsyncioTestCase):
             [(failed.call, failed.cause) for failed in usage.failed],
             [("audit", "timeout")],
         )
+        self.assertEqual(
+            [(again.call, again.cause) for again in usage.retried],
+            [("audit", "timeout")],
+        )
 
     async def test_an_exam_that_cannot_be_written_is_no_exam(self) -> None:
         usage = Usage()
-        model = FakeModel(exam=[RuntimeError("the provider said something")])
+        refused = RuntimeError("the provider said something")
+        model = FakeModel(exam=[refused, refused])
         self.assertIsNone(await examiner.write_exam(MESSAGES, model, usage))
         self.assertEqual(usage.failed[0].cause, "RuntimeError")
+        self.assertEqual(model.roles(), ["exam", "exam"])
+
+    async def test_a_call_that_fails_once_is_made_again(self) -> None:
+        draft = {"checks": [{"id": "C1", "statement": "The total is 95"}]}
+        for first in (TimeoutError(), "", RuntimeError("busy")):
+            with self.subTest(first=type(first).__name__):
+                model = FakeModel(exam=[first, draft], audit=[draft])
+                usage = Usage()
+                exam = await examiner.write_exam(MESSAGES, model, usage)
+                assert exam is not None
+                self.assertTrue(exam.audited)
+                # Nothing failed in the end, and the second attempt is counted.
+                self.assertEqual(usage.failed, [])
+                self.assertEqual(len(usage.retried), 1)
+                self.assertEqual(usage.calls, 3)
+
+    async def test_a_call_that_may_not_be_made_is_not_made_again(self) -> None:
+        usage = Usage()
+        model = FakeModel(exam=[Unavailable("privacy_level")])
+        self.assertIsNone(await examiner.write_exam(MESSAGES, model, usage))
+        self.assertEqual(model.roles(), ["exam"])
+        self.assertEqual((usage.retried, usage.failed[0].cause), ([], "privacy_level"))
+
+    async def test_no_second_attempt_without_the_time_for_it(self) -> None:
+        usage = Usage()
+        model = FakeModel(exam=[TimeoutError()])
+        self.assertIsNone(await examiner.write_exam(MESSAGES, model, usage, seconds=10))
+        self.assertEqual(model.roles(), ["exam"])
+        self.assertEqual(usage.retried, [])
+
+    async def test_a_caller_may_let_a_call_that_still_writes_run_longer(self) -> None:
+        waits: list[float] = []
+
+        class Slow(FakeModel):
+            def bound(self, seconds: float) -> float:
+                waits.append(seconds)
+                return seconds + 200
+
+        model = Slow(exam=[{"checks": [{"id": "C1", "statement": "x"}]}], audit=[{}])
+        await examiner.write_exam(MESSAGES, model, Usage())
+        self.assertEqual(waits[0], examiner.CALL_SECONDS)
 
 
 class JudgementTests(unittest.IsolatedAsyncioTestCase):
@@ -301,7 +348,7 @@ class JudgementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(examiner.counts(result)["proven"], 2)
 
     async def test_a_failed_judge_call_proves_nothing(self) -> None:
-        model = FakeModel(judge=[TimeoutError()])
+        model = FakeModel(judge=[TimeoutError(), TimeoutError()])
         result = await self.examine(model)
         self.assertEqual(
             [verdict.status for verdict in result.verdicts],
@@ -312,6 +359,45 @@ class JudgementTests(unittest.IsolatedAsyncioTestCase):
         numbers = examiner.counts(result)
         self.assertEqual(numbers["failed_call_causes"], ["judge:timeout"])
         self.assertEqual((numbers["proven"], numbers["failed_calls"]), (0, 1))
+        # The call was made a second time before it was given up, and the
+        # observation of the files is kept whatever the judge could do.
+        self.assertEqual(
+            (numbers["retries"], numbers["retry_causes"]), (1, ["judge:timeout"])
+        )
+        self.assertIn("B4: =SUM(B2:B3)   => 95", result.observation)
+        self.assertGreater(numbers["observation_chars"], 0)
+
+    async def test_a_judge_call_that_times_out_once_is_made_again(self) -> None:
+        model = FakeModel(judge=[TimeoutError(), verdicts(C1="proven", C2="proven")])
+        result = await self.examine(model)
+        self.assertEqual(result.state, "proven")
+        numbers = examiner.counts(result)
+        self.assertEqual((numbers["retries"], numbers["failed_calls"]), (1, 0))
+        self.assertEqual(numbers["retry_causes"], ["judge:timeout"])
+
+    async def test_checks_settled_before_a_failed_round_are_kept(self) -> None:
+        settled = dict(
+            verdicts(C1="proven"),
+            what_if={
+                "file": "dues.xlsx",
+                "set": [{"sheet": "Dues", "cell": "B2", "value": 145}],
+                "read": ["Dues!B4"],
+            },
+        )
+        model = FakeModel(judge=[settled, TimeoutError(), TimeoutError()])
+        instruments = FakeInstruments(
+            computed={("Dues", "B4"): 95},
+            what_if={"changed": [], "changed_count": 0, "unchanged_count": 1},
+        )
+        result = await self.examine(model, instruments)
+        by_id = {verdict.id: verdict for verdict in result.verdicts}
+        # The round that failed does not erase what an earlier round settled.
+        self.assertEqual(by_id["C1"].status, "proven")
+        self.assertEqual(by_id["C2"].status, "not_proven")
+        self.assertIn("timeout", by_id["C2"].evidence)
+        self.assertEqual([name for name, _ in instruments.used][-1], "what_if")
+        self.assertEqual(len(result.rounds), 1)
+        self.assertGreater(result.judge_seconds, 0)
 
     async def test_a_check_without_a_verdict_is_not_proven(self) -> None:
         model = FakeModel(judge=[verdicts(C2="proven")])

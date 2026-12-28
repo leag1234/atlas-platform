@@ -102,6 +102,9 @@ class Outcome:
     progress: list[dict[str, Any]] = field(default_factory=list)
     terminal: str = ""
     spent: Decimal = Decimal(0)
+    # Every operation asked of the project's broker, in order.
+    operations: list[str] = field(default_factory=list)
+    workspace_writes: list[str] = field(default_factory=list)
 
     def calls(self, instructions: str) -> list[dict[str, Any]]:
         return [
@@ -135,13 +138,25 @@ def gateway(
     exam_gate: asyncio.Event | None = None,
     reply: str = "Evidence reply.",
     answer: dict[str, str] | None = None,
+    judge_timeouts: int = 0,
+    actions: list[dict[str, Any]] | None = None,
 ) -> Any:
-    """The gateway of a test: answers each call by its instructions."""
+    """The gateway of a test: answers each call by its instructions. The
+    first judge_timeouts calls of the judge time out; the judge then makes
+    each of actions in a round of its own before its verdicts."""
+    timeouts = [judge_timeouts]
+    planned = list(actions or [])
 
     async def complete(payload: dict[str, Any], seconds: float) -> dict[str, Any]:
         outcome.payloads.append(payload)
         if refuse:
             raise RuntimeError("gateway_error")
+        if payload["messages"][0]["content"] == examiner.GRADE_SYS:
+            if timeouts[0] > 0:
+                timeouts[0] -= 1
+                raise TimeoutError
+            if planned:
+                return {"text": json.dumps(planned.pop(0)), "cost_eur": "0.002"}
         instructions = payload["messages"][0]["content"]
         said = payload["messages"][1]["content"]
         text: str
@@ -199,6 +214,10 @@ async def run_turn(
     restore: Any = None,
     header: str = "",
     raises: BaseException | None = None,
+    transcript: list[tuple[str, str]] | None = None,
+    judge_timeouts: int = 0,
+    actions: list[dict[str, Any]] | None = None,
+    kept: bool = True,
 ) -> Outcome:
     """One Work turn through process_work, the examiner set as given.
 
@@ -233,10 +252,27 @@ async def run_turn(
             return 200, session
         if tail == "":
             return 200, {"privacy": level}
+        if tail == f"conversations/{CONVERSATION}/turns" and transcript:
+            # The transcript: the question of every turn of the conversation,
+            # of a failed one too, then the turn that is running.
+            turns = [*transcript, ("running", asked)]
+            return 200, {
+                "items": [
+                    {
+                        "state": state,
+                        "content_refs": [
+                            {"kind": "question", "text": text},
+                            {"kind": "answer", "text": "The work did not complete."},
+                        ],
+                    }
+                    for state, text in turns
+                ]
+            }
         return 200, {"items": []}
 
     async def called(operation: str, data: Any = None, *args: Any) -> Any:
         await asyncio.sleep(0)
+        outcome.operations.append(operation)
         if operation == "events" and isinstance(data, dict):
             outcome.progress.extend(data.get("progress") or [])
         return dict(session=session, events=[])
@@ -248,6 +284,12 @@ async def run_turn(
     workspace.prepare = AsyncMock()
     workspace.cleanup = AsyncMock()
     workspace.invoke = AsyncMock(return_value={"entries": []})
+
+    async def write_bytes(path: str, content: bytes, timeout: float) -> int:
+        outcome.workspace_writes.append(path)
+        return len(content)
+
+    workspace.write_bytes = AsyncMock(side_effect=write_bytes)
     execution = MagicMock(session=session, request_id="r1")
     execution.broker = broker
     execution.fence = MagicMock(return_value={})
@@ -275,7 +317,8 @@ async def run_turn(
     def publish(tools: Any) -> dict[str, Any]:
         content = pending.pop(0)
         # What the publisher does when a file is published.
-        examiner_turn.delivered(NAME, content, b"preview of " + content)
+        if kept:
+            examiner_turn.delivered(NAME, content, b"preview of " + content)
         tools.deliverables[:] = [receipt(content)]
         return {
             "trust": "untrusted",
@@ -355,6 +398,8 @@ async def run_turn(
                 refuse=refuse,
                 exam_gate=exam_gate,
                 answer=answer,
+                judge_timeouts=judge_timeouts,
+                actions=actions,
             ),
         ),
         patch.object(code_mode.CodeModel, "connect", AsyncMock(return_value=model)),
@@ -903,6 +948,231 @@ class GovernedLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((stored["state"], stored["reason"]), ("not_proven", "no_exam"))
         self.assertFalse(stored["decides"])
         self.assertFalse(outcome.item.steps[-1]["decides"])
+
+
+class AfterAFailedTurnTests(unittest.IsolatedAsyncioTestCase):
+    """A project turn that follows a failed or stopped one: its own history
+    holds the completed turns only, and the transcript every question."""
+
+    RESUME = "The previous turn stopped. Resume and deliver the requested result."
+
+    async def test_the_exam_and_the_writer_get_the_request_of_the_failed_turn(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            # The first turn stopped before anything was delivered.
+            first = await run_turn(
+                "govern", stopped="wall_clock", versions=[], folder=folder
+            )
+            self.assertEqual(first.stored[0]["person_messages"], [ASKED])
+            second = await run_turn(
+                "govern",
+                script=[publication(), done()],
+                asked=self.RESUME,
+                transcript=[("failed", ASKED)],
+                folder=folder,
+            )
+        # The exam is written from every message of the person in this work.
+        exam = second.calls(examiner.EXAM_SYS)[0]["messages"][1]["content"]
+        self.assertIn("Message 1:\n" + ASKED, exam)
+        self.assertIn("Message 2:\n" + self.RESUME, exam)
+        # The writer's first round reads the request its history lacks, and
+        # what the stopped turn left.
+        told = "\n".join(
+            str(message["content"])
+            for message in second.rounds[0]
+            if message["role"] == "system"
+        )
+        self.assertIn("whose turns did not complete", told)
+        self.assertIn(ASKED, told)
+        self.assertIn('"previous_turn_ended": "failed"', told)
+        self.assertIn('"previous_turn_stopped_because": "time_limit"', told)
+        self.assertIn("Definition of done", second.said_to_writer())
+        self.assertEqual((second.item.state, second.terminal), ("done", "completed"))
+        self.assertIn("3 of 3 proven", second.item.reponse)
+        # The second turn is the session's second, not a new first one.
+        self.assertEqual([entry["turn"] for entry in second.stored], [2, 1])
+        self.assertEqual(second.stored[0]["person_messages"], [ASKED, self.RESUME])
+        self.assertEqual(second.events[-1]["person_messages"], 2)
+
+    async def test_the_request_is_found_without_any_record_of_the_failed_turn(
+        self,
+    ) -> None:
+        for setting in ("govern", "shadow"):
+            with self.subTest(setting):
+                # Nothing was ever stored for this session: the transcript alone
+                # says what was asked.
+                outcome = await run_turn(
+                    setting,
+                    script=[publication(), done()],
+                    asked=self.RESUME,
+                    transcript=[("cancelled", ASKED)],
+                )
+                exam = outcome.calls(examiner.EXAM_SYS)[0]["messages"][1]["content"]
+                self.assertIn(ASKED, exam)
+                self.assertEqual(outcome.stored[0]["state"], "proven")
+                self.assertEqual(outcome.stored[0]["turn"], 2)
+                told = outcome.said_to_writer()
+                # Shadow changes nothing of what the writer reads.
+                self.assertEqual(ASKED in told, setting == "govern")
+
+    async def test_a_completed_turn_is_read_by_the_exam_and_not_told_again(
+        self,
+    ) -> None:
+        older = "Keep the amounts in euros, without cents."
+        outcome = await run_turn(
+            "govern",
+            script=[publication(), done()],
+            asked=self.RESUME,
+            # The older turn completed: the history or the session's state
+            # holds it. Only the request of the failed turn is lost.
+            transcript=[("completed", older), ("failed", ASKED)],
+        )
+        exam = outcome.calls(examiner.EXAM_SYS)[0]["messages"][1]["content"]
+        self.assertIn("Message 1:\n" + older, exam)
+        self.assertIn("Message 3:\n" + self.RESUME, exam)
+        told = outcome.said_to_writer()
+        self.assertIn(ASKED, told)
+        self.assertNotIn(older, told)
+        self.assertEqual(outcome.stored[0]["turn"], 3)
+
+    def test_the_parts_of_the_project_context_are_not_the_persons_messages(
+        self,
+    ) -> None:
+        from packages import context_usage
+
+        request = ChatRequest.model_validate(
+            dict(
+                messages=[
+                    dict(role="user", content='{"project_instructions":"Be brief"}'),
+                    dict(role="user", content=ASKED),
+                    dict(role="assistant", content="Done."),
+                    dict(role="user", content='{"document_passages":[]}'),
+                    dict(role="user", content=self.RESUME),
+                ],
+                model="atlas-glm",
+            )
+        )
+        token = context_usage.parts.set({})
+        try:
+            context_usage.register('{"project_instructions":"Be brief"}', {})
+            context_usage.register('{"document_passages":[]}', {})
+            self.assertEqual(examiner_turn.person_texts(request), [ASKED, self.RESUME])
+        finally:
+            context_usage.parts.reset(token)
+        self.assertEqual(len(examiner_turn.person_texts(request)), 4)
+
+
+class UnderLoadTests(unittest.IsolatedAsyncioTestCase):
+    """A provider that is slow or silent, and an account with many turns."""
+
+    async def test_a_judge_that_times_out_once_is_asked_again(self) -> None:
+        outcome = await run_turn(
+            "govern", script=[publication(), done()], judge_timeouts=1
+        )
+        self.assertEqual((outcome.item.state, outcome.terminal), ("done", "completed"))
+        self.assertIn("3 of 3 proven", outcome.item.reponse)
+        event = outcome.events[-1]
+        self.assertEqual((event["retries"], event["failed_calls"]), (1, 0))
+        self.assertEqual(event["retry_causes"], ["judge:timeout"])
+        self.assertEqual(len(outcome.calls(examiner.GRADE_SYS)), 2)
+
+    async def test_a_judge_that_cannot_answer_ends_the_examination_once(
+        self,
+    ) -> None:
+        outcome = await run_turn(
+            "govern", script=[publication(), done()], judge_timeouts=5
+        )
+        # Two attempts, in the loop; the end of the turn does not spend the
+        # same time on the same version to learn the same thing.
+        self.assertEqual(len(outcome.calls(examiner.GRADE_SYS)), 2)
+        self.assertEqual((outcome.item.state, outcome.terminal), ("done", "completed"))
+        self.assertIn("**This result was not verified**", outcome.item.reponse)
+        (stored,) = outcome.stored
+        self.assertEqual((stored["state"], stored["examinations"]), ("not_proven", 1))
+        # What code observed of the file is kept, whatever the judge could do.
+        self.assertIn("sum,21", stored["observation"])
+        self.assertEqual(stored["standing"][0]["name"], NAME)
+        event = outcome.events[-1]
+        self.assertEqual(event["failed_call_causes"], ["judge:timeout"])
+        self.assertEqual(event["retries"], 1)
+
+    async def test_checks_settled_before_the_judge_fails_stand(self) -> None:
+        look = {
+            "verdicts": [
+                {"id": "C1", "status": "proven", "evidence": "sum,21"},
+                {"id": "C3", "status": "failed", "evidence": "no header line"},
+            ],
+            "what_if": {"file": NAME, "read": ["A1"]},
+        }
+
+        def late(observation: str) -> dict[str, str]:
+            raise TimeoutError
+
+        outcome = await run_turn(
+            "govern",
+            script=[publication(), done(), done("As it is.")],
+            actions=[look],
+            judged=late,
+        )
+        (stored,) = outcome.stored
+        statuses = {verdict["id"]: verdict["status"] for verdict in stored["verdicts"]}
+        # The round that settled two checks stands; the one the judge never
+        # reached is not proven, and the failure it had found was read again.
+        self.assertEqual(statuses, {"C1": "proven", "C2": "not_proven", "C3": "failed"})
+        self.assertEqual(stored["state"], "partial")
+        self.assertEqual(len(outcome.calls(examiner.CONFIRM_SYS)), 1)
+        self.assertIn(f"- Failed: {HEADER}", outcome.item.reponse)
+        self.assertIn(f"- Not verified: {ROWS}", outcome.item.reponse)
+
+    async def test_the_examiner_takes_no_slot_and_starts_no_workspace(self) -> None:
+        asks = {"what_if": {"file": NAME, "read": ["A1"]}}
+
+        def forbidden(self: Any) -> Any:
+            raise AssertionError("a second workspace beside a running turn")
+
+        with patch.object(examiner_govern.Governed, "_scratch", forbidden):
+            outcome = await run_turn(
+                "govern", script=[publication(), done()], actions=[asks]
+            )
+        plain = await run_turn("off", script=[publication(), done()])
+        self.assertEqual(outcome.stored[0]["state"], "proven")
+        # The task slot of the organization is taken once, by the turn itself
+        # (the acquisition of its Work session): the examination asks the
+        # broker for nothing that counts as a job.
+        self.assertEqual(outcome.operations.count("acquire"), 1)
+        self.assertEqual(sorted(set(outcome.operations)), sorted(set(plain.operations)))
+        # The what-if the judge asked ran on a private copy in the area of the
+        # turn's own workspace that the harness owns.
+        (placed,) = outcome.workspace_writes
+        self.assertTrue(placed.startswith("out/use/examiner/"))
+        self.assertEqual(len(outcome.stored[0]["rounds"]), 1)
+
+    async def test_delivered_files_whose_bytes_are_not_at_hand_are_not_missing(
+        self,
+    ) -> None:
+        outcome = await run_turn("govern", kept=False)
+        # A file was delivered; the examiner has no bytes to read: nothing is
+        # proven, and nothing says that nothing was delivered.
+        self.assertEqual((outcome.item.state, outcome.terminal), ("done", "completed"))
+        (stored,) = outcome.stored
+        self.assertEqual(
+            (stored["state"], stored["reason"]),
+            ("not_proven", "delivered_bytes_not_kept"),
+        )
+        self.assertIn(NAME, outcome.item.reponse)
+
+    async def test_the_event_says_where_the_time_went(self) -> None:
+        outcome = await run_turn(
+            "govern",
+            script=[publication(), done(), publication(), done("Repaired.")],
+            versions=[WRONG, RIGHT],
+        )
+        phases = outcome.events[-1]["phase_seconds"]
+        for phase in ("exam", "observation", "judgement", "repair", "reply", "save"):
+            self.assertIn(phase, phases)
+            self.assertGreaterEqual(phases[phase], 0)
+        self.assertEqual(outcome.stored[0]["phase_seconds"], phases)
 
 
 class ClosingTests(unittest.IsolatedAsyncioTestCase):

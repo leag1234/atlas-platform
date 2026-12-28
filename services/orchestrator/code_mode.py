@@ -1921,6 +1921,7 @@ async def process_work(
                 # The files the turn made are saved first: the last examination
                 # reads everything that is delivered. Then the evidence decides
                 # the state of the turn and its reply.
+                saving = time.monotonic()
                 saved_first = await save_turn_files(
                     execution,
                     workspace,
@@ -1928,6 +1929,8 @@ async def process_work(
                     execution.session["base_file_versions"],
                     result.state,
                 )
+                # The save, with the approvals it waits for (the event).
+                governed.spent("save", time.monotonic() - saving)
                 stopped = (
                     work_failure_category(
                         result.reason or result.state, tool_failure=False

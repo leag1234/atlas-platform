@@ -92,6 +92,11 @@ TURN_MARGIN_SECONDS = 8.0
 JUDGEMENT_SECONDS = 900.0
 EXAM_WAIT_SECONDS = 240.0
 JUDGEMENTS = 2
+# The longest one call still receiving output may run (GatewayCaller.bound).
+PROGRESS_SECONDS = 300.0
+# The area of a turn's workspace the harness owns (use_evidence.HARNESS_AREA):
+# nothing there is saved as a file of the turn.
+OWN_FOLDER = "examiner"
 # Delivered bytes kept for the examination, per turn.
 KEPT_BYTES = 64 * 1024 * 1024
 PAGE_SECONDS = 60.0
@@ -301,6 +306,22 @@ class GatewayCaller:
         self.writer = writer
         self.judge_profile, self.second_profile = independent_profiles(writer)
         self.call = complete or _complete
+        # The end of the examination in progress (monotonic), when one is: a
+        # call still receiving output may run until then (bound).
+        self.until: float | None = None
+
+    def bound(self, seconds: float) -> float:
+        """The longest a call given seconds may run. A judge that is still
+        writing under a busy provider is not cut at its 120 s: the gateway
+        keeps a call that still receives output up to progress_timeout, and
+        cuts one that went silent (its stall watch). Without an examination
+        in progress, a call runs no longer than seconds."""
+        from packages.profiles import chat_seconds
+
+        limit = min(seconds, chat_seconds(False))
+        if self.until is None:
+            return limit
+        return max(limit, min(self.until - time.monotonic(), PROGRESS_SECONDS))
 
     async def complete(
         self,
@@ -322,6 +343,7 @@ class GatewayCaller:
             raise Unavailable("no_independent_profile")
         reads_files = role != "exam" and role != "audit"
         limit = min(seconds, chat_seconds(False))
+        longest = self.bound(seconds)
         payload: dict[str, Any] = {
             "messages": messages,
             "tools": [],
@@ -337,7 +359,9 @@ class GatewayCaller:
             payload["response_format"] = {"type": "json_object"}
         if reads_files:
             payload["has_attachments"] = True
-        reply = await self.call(payload, limit + 5)
+        if longest > limit + 1:
+            payload["progress_timeout"] = round(longest, 1)
+        reply = await self.call(payload, max(limit, longest) + 5)
         return Reply(
             str(reply.get("text") or ""), examiner.cost_of(reply.get("cost_eur"))
         )
@@ -382,7 +406,26 @@ class ProductInstruments:
         return self.own
 
     async def close(self) -> None:
-        """Erase the examiner's own workspace, if one was made. Never raises."""
+        """Erase the examiner's own workspace, if one was made, and the copies
+        it placed in the turn's. Never raises."""
+        if self.workspace is not None and self.placed:
+            from services.orchestrator.use_evidence import HARNESS_AREA
+
+            self.placed = {}
+            try:
+                await self.workspace.invoke(
+                    "run_command",
+                    {
+                        "command": "rm -rf " + HARNESS_AREA + OWN_FOLDER,
+                        "timeout_seconds": 10,
+                        "memory_mb": 128,
+                    },
+                    15,
+                )
+            except Exception as error:  # noqa: BLE001 - the area is never saved
+                log.warning(
+                    "examiner_copies_not_removed error=%s", type(error).__name__
+                )
         workspace, self.own = self.own, None
         if workspace is None:
             return
@@ -424,9 +467,16 @@ class ProductInstruments:
 
         from services.orchestrator import use_tools
 
+        from services.orchestrator.use_evidence import HARNESS_AREA
+
         digest = hashlib.sha256(content).hexdigest()
+        # During a turn: a private copy in the area of the turn's workspace
+        # the harness owns (never saved, never one of the turn's files; the
+        # engine itself works on a copy of that copy). No second workspace
+        # is started beside a running turn. After the turn: the examiner's own.
+        folder = (HARNESS_AREA if self.workspace is not None else "") + OWN_FOLDER
         path = self.placed.get(digest) or (
-            "examiner/" + digest[:16] + PurePosixPath(name).suffix.lower()
+            f"{folder}/{digest[:16]}{PurePosixPath(name).suffix.lower()}"
         )
         try:
             arguments = use_tools.arguments(
@@ -439,8 +489,7 @@ class ProductInstruments:
                     error.errors(include_input=False, include_url=False), default=str
                 )[:400]
             }
-        # Always a workspace of the examiner's own: the turn's is never written.
-        workspace = await self._own()
+        workspace = self.workspace if self.workspace is not None else await self._own()
         if digest not in self.placed:
             await workspace.write_bytes(path, content, min(seconds, 60))
             self.placed[digest] = path
@@ -735,11 +784,20 @@ class Examination:
         session: str,
         *,
         complete: Complete | None = None,
+        conversation: str = "",
     ) -> None:
         self.messages = list(messages)
+        # What the turn's own history holds of the person's messages, and the
+        # earlier ones it lacks because their turns did not complete (_said).
+        self.heard = list(messages)
+        self.lost: list[str] = []
         self.turn = max(1, len(self.messages))
         self.broker = broker
         self.session = session
+        self.conversation = conversation
+        self.project_privacy: Any = None
+        self.unread = ""
+        self.exam_seconds = 0.0
         self.usage = Usage()
         self.caller = GatewayCaller(writer, complete)
         self.collector = Collector()
@@ -752,9 +810,69 @@ class Examination:
         self.observe_seconds = 0.0
         self.skipped = ""
         self.in_turn = Decimal(0)
+        self.said: asyncio.Task[None] = asyncio.create_task(
+            self._said(), name="examiner-messages"
+        )
         self.exam: asyncio.Task[Exam | None] = asyncio.create_task(
             self._exam(), name="examiner-exam"
         )
+
+    async def _said(self) -> None:
+        """The project's privacy level, and every message of the person in
+        this conversation. The transcript keeps the question of each turn,
+        of a failed or stopped turn too; the history a later turn is given
+        holds the completed turns only, so a turn that follows a failed one
+        would be examined, and worked, without the request. Never raises."""
+        try:
+            status, project = await self.broker.public("GET", "")
+        except Exception as error:  # noqa: BLE001 - no exam, said in the event
+            self.unread = "project_" + type(error).__name__
+            return
+        if status != 200:
+            self.unread = "project_unavailable"
+            return
+        self.project_privacy = project.get("privacy")
+        if not self.conversation:
+            return
+        try:
+            status, listing = await self.broker.public(
+                "GET", f"conversations/{self.conversation}/turns"
+            )
+        except Exception as error:  # noqa: BLE001 - the turn's own history serves
+            log.warning("examiner_turns_unread error=%s", type(error).__name__)
+            return
+        turns = listing.get("items") if status == 200 else None
+        asked = [
+            (str(turn.get("state") or ""), str(reference.get("text")))
+            for turn in (turns if isinstance(turns, list) else [])
+            if isinstance(turn, dict)
+            for reference in turn.get("content_refs") or []
+            if isinstance(reference, dict)
+            and reference.get("kind") == "question"
+            and str(reference.get("text") or "").strip()
+        ]
+        if not asked:
+            return
+        latest = self.messages[-1] if self.messages else ""
+        if latest and asked[-1][1] != latest:
+            asked.append(("running", latest))
+        # A completed turn is in the turn's history, or older than what the
+        # history shows and held by the session's state: only the messages
+        # of the turns that did not complete are lost to the writer.
+        held = list(self.heard)
+        for state, text in asked[:-1]:
+            if text in held:
+                held.remove(text)
+            elif state != "completed":
+                self.lost.append(text)
+        self.messages = [text for _, text in asked]
+        self.turn = max(1, len(self.messages))
+
+    def unheard(self) -> list[str]:
+        """The person's earlier messages that the turn's own history does not
+        hold because their turns failed, stopped or were set aside, oldest
+        first."""
+        return list(self.lost)
 
     async def _exam(self) -> Exam | None:
         from packages.provider_calls import ProviderCalls, use
@@ -762,20 +880,18 @@ class Examination:
         # This task's calls are the examiner's: the request's own record of
         # provider calls never waits for them (provider_calls.py).
         use(ProviderCalls())
-        try:
-            status, project = await self.broker.public("GET", "")
-        except Exception as error:  # noqa: BLE001 - no exam, said in the event
-            self.usage.failed.append(
-                FailedCall("exam", "project_" + type(error).__name__)
-            )
-            return None
-        if status != 200:
-            self.usage.failed.append(FailedCall("exam", "project_unavailable"))
+        started = time.monotonic()
+        await asyncio.shield(self.said)
+        if self.unread:
+            self.usage.failed.append(FailedCall("exam", self.unread))
             return None
         # The project's level holds for the examiner's calls as for the turn's.
-        privacy.elevate(project.get("privacy"))
+        privacy.elevate(self.project_privacy)
         self.level = privacy.current()
-        return await examiner.write_exam(self.messages, self.caller, self.usage)
+        try:
+            return await examiner.write_exam(self.messages, self.caller, self.usage)
+        finally:
+            self.exam_seconds = time.monotonic() - started
 
     def _delivered(self, tools: Any) -> list[Delivered]:
         """The files the turn delivered, with the bytes it published."""
@@ -968,6 +1084,9 @@ class Examination:
                 else:
                     assert exam is not None
                     async with gate():
+                        # A call still receiving output may run on within the
+                        # judgement's own time (GatewayCaller.bound).
+                        self.caller.until = time.monotonic() + JUDGEMENT_SECONDS - 120
                         result = await examiner.examine(
                             self.messages,
                             files,
@@ -1031,6 +1150,16 @@ class Examination:
         )
 
 
+def person_texts(request: Any) -> list[str]:
+    """The person's own messages in a request's history: never the parts of
+    the project's context a project turn carries as messages (instructions,
+    memory, session state, passages: session_context.component)."""
+    from packages import context_usage
+
+    registered = context_usage.parts.get() or {}
+    return [text for text in request.person_texts if text not in registered]
+
+
 def start(
     request: Any, broker: Any, session: str, saved_reply: str | None = None
 ) -> Examination | None:
@@ -1041,14 +1170,28 @@ def start(
         return None
     try:
         own = request.__dict__.get("person_messages")
-        messages = own if isinstance(own, list) else request.person_texts
-        said = [str(message) for message in messages]
+        said = [
+            str(message)
+            for message in (own if isinstance(own, list) else person_texts(request))
+        ]
         writer = str(getattr(request, "model", "") or "") or None
+        # A project turn: the transcript of its conversation holds every
+        # message of the person. Behind the chat, the chat sends them all.
+        conversation = (
+            "" if isinstance(own, list) else str(request.conversation_id or "")
+        )
         if chosen == "govern":
             from services.orchestrator.examiner_govern import Governed
 
-            return Governed(said, writer, broker, session, request=request)
-        return Examination(said, writer, broker, session)
+            return Governed(
+                said,
+                writer,
+                broker,
+                session,
+                request=request,
+                conversation=conversation,
+            )
+        return Examination(said, writer, broker, session, conversation=conversation)
     except Exception as error:  # noqa: BLE001 - shadow: the turn never sees it
         log.warning("examiner_start_failed error=%s", type(error).__name__)
         return None
