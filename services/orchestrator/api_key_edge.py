@@ -15,7 +15,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
 from packages import privacy
-from packages.profiles import accepted_profile, default_profile, PROFILES
+from packages.profiles import default_profile, PROFILES, selectable_profile
 from services.orchestrator.api_key_messages import install as install_messages
 from services.orchestrator.api_keys import (
     ALL_SCOPES,
@@ -552,7 +552,7 @@ async def chat(request: Request) -> Response:
     name = raw.get("model", default)
     if not isinstance(name, str):
         return error(400, "invalid_model")
-    if name == "atlas" or accepted_profile(name):
+    if name == "atlas" or selectable_profile(name):
         # The Atlas assistant itself is not a routed usage: keep its own path.
         missing = require(request, "assistant")
         if missing is not None:

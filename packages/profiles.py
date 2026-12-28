@@ -121,6 +121,24 @@ def load_hidden_profiles() -> tuple[str, ...]:
 HIDDEN_PROFILES = load_hidden_profiles()
 
 
+def load_internal_profiles() -> tuple[str, ...]:
+    """Hidden profiles reserved to the service's own roles (the contract's
+    internal_models): the gateway serves them, nobody can choose them."""
+    contract = Path(__file__).resolve().parents[1] / "contracts/m21-profiles.json"
+    models = json.loads(contract.read_text()).get("internal_models", [])
+    if (
+        not isinstance(models, list)
+        or any(not isinstance(name, str) or not name for name in models)
+        or len(set(models)) != len(models)
+        or set(models) - set(HIDDEN_PROFILES)
+    ):
+        raise ValueError("invalid_internal_profiles")
+    return tuple(models)
+
+
+INTERNAL_PROFILES = load_internal_profiles()
+
+
 def enabled_hidden_profiles() -> tuple[str, ...]:
     raw = os.environ.get("ATLAS_HIDDEN_PROFILES", "").strip()
     names = tuple(name.strip() for name in raw.split(",") if name.strip())
@@ -130,7 +148,14 @@ def enabled_hidden_profiles() -> tuple[str, ...]:
 
 
 def accepted_profile(name: str) -> bool:
+    """A profile the gateway serves here: what the service's own calls may name."""
     return name in PROFILES or name in enabled_hidden_profiles()
+
+
+def selectable_profile(name: str) -> bool:
+    """A profile a person or an API client may choose as its model: served
+    here and not reserved to the service's own roles (INTERNAL_PROFILES)."""
+    return accepted_profile(name) and name not in INTERNAL_PROFILES
 
 
 def default_profile() -> str:
@@ -142,14 +167,19 @@ def default_profile() -> str:
     name = os.environ.get("ATLAS_DEFAULT_PROFILE", "").strip()
     if not name:
         return PROFILES[0]
-    if accepted_profile(name):
+    if selectable_profile(name):
         return name
     raise ValueError(
         "invalid_configuration: ATLAS_DEFAULT_PROFILE="
         + name
         + " is neither a public profile nor a hidden profile enabled by"
         " ATLAS_HIDDEN_PROFILES (accepted here: "
-        + ", ".join((*PROFILES, *enabled_hidden_profiles()))
+        + ", ".join(
+            (
+                *PROFILES,
+                *(p for p in enabled_hidden_profiles() if p not in INTERNAL_PROFILES),
+            )
+        )
         + ")"
     )
 
@@ -308,14 +338,20 @@ PICTURE_ROLES = (
 
 
 def picture_profile(role: str) -> str | None:
-    """The profile a picture step runs on, or None when it is not enabled here."""
+    """The profile a picture step runs on, or None when it is not enabled here.
+
+    A role may declare a public profile to run on where its own is not enabled
+    (`picture_role_fallbacks` in routing.yaml)."""
     import yaml
 
     if role not in PICTURE_ROLES:
         raise ValueError("unknown_picture_role")
     path = Path(__file__).resolve().parents[1] / "services/model-gateway/routing.yaml"
-    roles = yaml.safe_load(path.read_text()).get("picture_roles") or {}
-    profile = roles.get(role)
-    if not isinstance(profile, str) or not accepted_profile(profile):
-        return None
-    return profile
+    routing = yaml.safe_load(path.read_text())
+    for declared in (
+        (routing.get("picture_roles") or {}).get(role),
+        (routing.get("picture_role_fallbacks") or {}).get(role),
+    ):
+        if isinstance(declared, str) and accepted_profile(declared):
+            return declared
+    return None

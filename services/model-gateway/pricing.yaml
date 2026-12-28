@@ -34,6 +34,12 @@ models:
   deepseek-v4-flash-0731:
     input_eur_per_mtok: 0.40
     output_eur_per_mtok: 0.80
+  # Source: the provider's model list (GET /v1/models: pricing, context, reasoning efforts) and
+  # the Scaleway public product catalog (generative_apis, realtime, fr-par), read 2026-12-28.
+  deepseek-v4.1-flash-1214:
+    input_eur_per_mtok: 0.60
+    cached_input_eur_per_mtok: 0.12
+    output_eur_per_mtok: 1.80
   # Source: owner-read Mistral price page, 2026-10-30.
   zai-glm-5-3:
     input_eur_per_mtok: 1.19

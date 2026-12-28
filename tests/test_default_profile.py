@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from infra.openwebui_images import ATLAS_PROFILES
 from packages.profiles import (
     HIDDEN_PROFILES,
+    INTERNAL_PROFILES,
     PROFILES,
     chat_ui_profiles,
     default_profile,
@@ -222,7 +223,16 @@ class DefaultProfileTests(unittest.TestCase):
                 require_env.assert_not_called()
 
     def test_chat_ui_filter_covers_every_profile(self) -> None:
-        self.assertEqual(ATLAS_PROFILES, frozenset((*PROFILES, *HIDDEN_PROFILES)))
+        # Every profile a chat may carry: not those reserved to the service's roles.
+        self.assertEqual(
+            ATLAS_PROFILES,
+            frozenset(
+                (
+                    *PROFILES,
+                    *(p for p in HIDDEN_PROFILES if p not in INTERNAL_PROFILES),
+                )
+            ),
+        )
 
 
 if __name__ == "__main__":
