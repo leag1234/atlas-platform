@@ -66,7 +66,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal, InvalidOperation
 import io
@@ -429,17 +429,38 @@ STANDINGS = {
 }
 
 
+# The state of a file the turn wrote and the project refuses to store: it is
+# not delivered, and the examination says why (Delivered.reason).
+REFUSED = "refused"
+
+
 @dataclass(frozen=True)
 class Delivered:
     """One delivered file; after_message is the number of the person's
     message it was delivered after, when known; state says how a changed
     version of an existing project file stands (STANDINGS; "" for a new
-    file)."""
+    file). A file in the state REFUSED was written and is not delivered:
+    reason says why the project refuses it as it is."""
 
     name: str
     content: bytes
     after_message: int | None = None
     state: str = ""
+    reason: str = ""
+
+
+def received(files: Sequence[Delivered]) -> list[Delivered]:
+    """The files the person receives: those the project does not refuse."""
+    return [file for file in files if file.state != REFUSED]
+
+
+def refusals(files: Sequence[Delivered]) -> dict[str, str]:
+    """Why each file the project refuses is not delivered, by name."""
+    return {file.name: file.reason for file in files if file.state == REFUSED}
+
+
+def refusal_note(name: str, reason: str) -> str:
+    return f"{name} was written but the project refuses to store it: {reason}"
 
 
 @dataclass(frozen=True)
@@ -512,6 +533,8 @@ class Observation:
     # How each changed version of an existing project file stands, by name
     # (Delivered.state); empty when every file is a new one.
     states: dict[str, str] = field(default_factory=dict)
+    # The files the turn wrote and the project refuses to store, with why.
+    refused: dict[str, str] = field(default_factory=dict)
     # The files the person provided to the work, as given data (Material):
     # the text of those shown, and the names of those that are not.
     material: list[FileObservation] = field(default_factory=list)
@@ -520,6 +543,17 @@ class Observation:
     def text(self) -> str:
         names = sorted(self.names or [item.name for item in self.files])
         parts = [f"DELIVERED: {len(names)} file(s): {names}"]
+        if self.refused:
+            parts.append(
+                "WRITTEN BUT NOT DELIVERED (the project refuses to store these "
+                "files as they are: the person does not receive them. A check "
+                "that needs one of them fails for the reason given here: quote "
+                "it in its evidence):\n"
+                + "\n".join(
+                    f"- {name}: {reason}"
+                    for name, reason in sorted(self.refused.items())
+                )
+            )
         if self.states:
             parts.append(
                 "STATE OF EACH FILE (a changed version is described as the "
@@ -1734,6 +1768,8 @@ def conclude(
     state the earlier turns left stands (standing, STANDING_RESULT), and
     without one nothing is proven."""
     said = person_messages(messages)
+    refused = refusals(files)
+    files = received(files)
 
     def result(state: State, reason: str, verdicts: list[Verdict]) -> Result:
         return Result(
@@ -1761,7 +1797,19 @@ def conclude(
         return result(
             "failed",
             "nothing_delivered",
-            [Verdict(check.id, "failed", NOTHING_DELIVERED) for check in checks],
+            [
+                Verdict(
+                    check.id,
+                    "failed",
+                    "; ".join(
+                        [
+                            NOTHING_DELIVERED,
+                            *(refusal_note(*item) for item in refused.items()),
+                        ]
+                    ),
+                )
+                for check in checks
+            ],
         )
     if exam is None:
         # Without an exam nobody knows what was asked: nothing is proven.
@@ -1781,6 +1829,24 @@ def conclude(
             return result(cast(State, standing), STANDING_RESULT, [])
         return result("not_proven", NOTHING_TO_EXAMINE, [])
     return None
+
+
+def with_refusals(
+    exam: Exam, verdicts: Sequence[Verdict], refused: Mapping[str, str]
+) -> None:
+    """Complete the evidence of a failed or disputed check about a file the
+    project refuses with the reason, when the judge did not quote it: what is
+    sent back for a repair then says what to correct. A check is about the
+    file when it, or its evidence, names it."""
+    by_id = {check.id: check for check in exam.checks}
+    for verdict in verdicts:
+        check = by_id.get(verdict.id)
+        if check is None or not (verdict.status == "failed" or verdict.disputed):
+            continue
+        about = "\n".join((check.statement, check.expected, verdict.evidence))
+        for name, reason in refused.items():
+            if PurePosixPath(name).name in about and reason not in verdict.evidence:
+                verdict.evidence += f" [{refusal_note(name, reason)}]"
 
 
 async def examine(
@@ -1836,6 +1902,10 @@ async def examine(
     if observation is None:
         observation = await observe(files, instruments, observe_seconds)
         observed_in = time.monotonic() - started
+    # A refused file is no delivered file: the observation says so, and no
+    # action opens it.
+    refused = refusals(files)
+    files = received(files)
     unread: list[str] = []
     if material is not None:
         with_material(observation, material)
@@ -1852,6 +1922,7 @@ async def examine(
         earlier=earlier,
         seconds=judge_seconds,
     )
+    with_refusals(exam, verdicts, refused)
     return Result(
         overall(exam, verdicts),
         exam=exam,

@@ -12,6 +12,7 @@ import csv
 import html.parser
 import io
 import re
+from typing import Any
 from xml.etree import ElementTree
 
 TEXT_MIMES = {
@@ -68,21 +69,33 @@ TEXT_CHARACTER_LIMIT = 220000
 
 
 class TextDeliverableError(ValueError):
-    """A named validation failure; the code is safe to show to the model."""
+    """A named validation failure; the code is safe to show to the model.
 
-    def __init__(self, code: str) -> None:
+    facts says where it was found (lines counted from 1), for whoever has to
+    correct the file: never a word of its content.
+    """
+
+    def __init__(self, code: str, **facts: Any) -> None:
         super().__init__(code)
         self.code = code
+        self.facts = facts
+
+
+def decoded(content: bytes) -> str:
+    """The UTF-8 text of a file, or the named failure with its first bad line."""
+    try:
+        return content.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise TextDeliverableError(
+            "text_not_utf8", line=content.count(b"\n", 0, error.start) + 1
+        ) from None
 
 
 def validate_text(content: bytes, suffix: str) -> str:
     """Return the decoded text, or raise a named TextDeliverableError."""
     if suffix not in TEXT_MIMES:
         raise TextDeliverableError("unsupported_text_format")
-    try:
-        text = content.decode("utf-8")
-    except UnicodeDecodeError:
-        raise TextDeliverableError("text_not_utf8") from None
+    text = decoded(content)
     if not text.strip():
         raise TextDeliverableError("text_empty")
     if suffix == ".csv":
@@ -142,24 +155,47 @@ def svg_root(text: str) -> ElementTree.Element:
         raise TextDeliverableError("svg_declaration_not_allowed")
     try:
         root = ElementTree.fromstring(text.lstrip("\ufeff").strip())
-    except ElementTree.ParseError:
-        raise TextDeliverableError("svg_not_well_formed") from None
+    except ElementTree.ParseError as error:
+        line, column = error.position
+        raise TextDeliverableError(
+            "svg_not_well_formed", line=line, column=column + 1
+        ) from None
     if root.tag.rsplit("}", 1)[-1] != "svg":
         raise TextDeliverableError("svg_root_missing")
     return root
 
 
+# Uneven rows of a CSV named one by one; the rest is counted.
+UNEVEN_ROWS = 5
+
+
 def csv_rows(text: str) -> list[list[str]]:
+    """The rows of a CSV, blank lines left out, or a TextDeliverableError: the
+    line a row that cannot be read starts at, or the rows whose number of
+    columns is not the first row's (their line and their count)."""
+    reader = csv.reader(io.StringIO(text, newline=""), strict=True)
+    rows: list[list[str]] = []
+    uneven: list[tuple[int, int]] = []
+    # The line the next row starts at: a quoted field may span several.
+    line = 1
     try:
-        rows = [
-            row for row in csv.reader(io.StringIO(text, newline=""), strict=True) if row
-        ]
+        for row in reader:
+            if row:
+                rows.append(row)
+                if len(row) != len(rows[0]):
+                    uneven.append((line, len(row)))
+            line = reader.line_num + 1
     except csv.Error:
-        raise TextDeliverableError("csv_parse_error") from None
+        raise TextDeliverableError("csv_parse_error", line=line) from None
     if not rows:
         raise TextDeliverableError("text_empty")
-    if any(len(row) != len(rows[0]) for row in rows):
-        raise TextDeliverableError("csv_inconsistent_columns")
+    if uneven:
+        raise TextDeliverableError(
+            "csv_inconsistent_columns",
+            expected=len(rows[0]),
+            uneven=uneven[:UNEVEN_ROWS],
+            count=len(uneven),
+        )
     return rows
 
 

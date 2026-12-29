@@ -75,6 +75,8 @@ from services.orchestrator.examiner import (
     Material,
     Observation,
     cause_of,
+    received,
+    refusals,
 )
 
 CELLS = 320
@@ -1077,7 +1079,8 @@ async def observe(
     what could not be done is said in the text and listed in could_not_run."""
     started = time.monotonic()
     missing = _Missing(started + max(0.0, seconds))
-    ordered = sorted(files, key=lambda file: file.name)
+    ordered = sorted(received(files), key=lambda file: file.name)
+    refused = refusals(files)
     described = await asyncio.gather(
         *(_one(file, instruments, missing) for file in ordered[:FILES])
     )
@@ -1085,6 +1088,7 @@ async def observe(
         files=list(described),
         names=[file.name for file in ordered],
         states={file.name: file.state for file in ordered if file.state},
+        refused=refused,
     )
     if len(ordered) > FILES:
         observation.cut = True
@@ -1108,6 +1112,12 @@ async def observe(
                 + (f"; {run.note}" if run.note else "")
                 + ":\n"
                 + run.output[-TEST_OUTPUT:]
+                + (
+                    "\n(run in the workspace, which also holds the files that "
+                    f"are not delivered: {sorted(refused)})"
+                    if refused
+                    else ""
+                )
             )
     except Exception as error:  # noqa: BLE001 - said in the observation
         observation.tests = (

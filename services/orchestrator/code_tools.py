@@ -1139,6 +1139,13 @@ class WorkTools(CodeTools):
 
             call = replace(call, arguments=json.dumps(args))
         result = await super().execute(call, timeout)
+        if call.name in FILE_TOOLS:
+            from services.orchestrator import refused_files
+
+            # Said while the file can still be corrected, not at the save.
+            result = await refused_files.with_note(
+                self, call.name, call.arguments, result
+            )
         if self.selection is not None:
             self.selection.verified = self.verification.status().status == "passed"
         if call.name == "run_command" and self.verification.status().status == "passed":

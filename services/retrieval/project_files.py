@@ -26,6 +26,7 @@ from packages.text_deliverables import (
     CODE_MIMES,
     TEXT_MIMES,
     TextDeliverableError,
+    decoded,
     validate_text,
 )
 from services.retrieval.project_file_inputs import relative_path
@@ -70,6 +71,9 @@ def action_digest(scope: Scope, kind: str, effects: dict[str, Any]) -> str:
 
 
 PREVIEW_LIMIT = 1048576
+# The largest file any policy allows (project_policy.Quotas.upload_bytes): what
+# a file is checked against before the policy of its organization is known.
+UPLOAD_CEILING = 16777216
 PUBLICATION_CHECKS = {"package_readable", "requested_content", "source_coverage"}
 PUBLICATION_MIMES = {
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -113,25 +117,86 @@ sys.stdout.buffer.write(text)
 """
 
 
+class ArtifactRefused(ProjectError):
+    """The store refuses the bytes of a file. The API answers the same body as
+    for any other refusal; reason is the named cause, and facts what was
+    measured, for whoever still can correct the file."""
+
+    def __init__(
+        self,
+        reason: str,
+        message: str,
+        *,
+        status: int = 422,
+        code: str = "invalid_request",
+        facts: dict[str, Any] | None = None,
+        measurements: list[dict[str, object]] | None = None,
+    ) -> None:
+        super().__init__(status, code, message, measurements=measurements)
+        self.reason = reason
+        self.facts = dict(facts or {})
+
+
+def bounded_bytes(what: str, size: int, limit: int) -> None:
+    """Refuse a file, or its preview, above its limit."""
+    if size > limit:
+        raise ArtifactRefused(
+            "size_limit",
+            f"{what} bytes: measured {size}; limit {limit}",
+            status=413,
+            code="size_limit",
+            facts=dict(measured=size, limit=limit),
+            measurements=[dict(measured=size, limit=limit, unit="bytes")],
+        )
+
+
+def verified_artifact(content: bytes, suffix: str) -> bytes:
+    """Open a file as its format and check that its bytes are of that format;
+    return the preview read from it."""
+    preview = reopen_artifact(content, suffix)
+    # Strict UTF-8 validation identifies text formats; libmagic guesses
+    # (text/x-*, application/json) are not a format check for them.
+    if suffix in TEXT_MIMES or suffix in CODE_MIMES:
+        return preview
+    allowed = {PUBLICATION_MIMES[suffix]}
+    if suffix != ".pdf":
+        # libmagic reports ZIP or generic bytes for sorted Office packages.
+        # Successful reopening above identifies the actual OOXML format.
+        allowed.update({"application/zip", "application/octet-stream"})
+    if ProjectFiles.mime(content) not in allowed:
+        raise ArtifactRefused("format_mismatch", "Artifact MIME does not match format")
+    return preview
+
+
+def stored_preview(path: str, content: bytes, limit: int = UPLOAD_CEILING) -> bytes:
+    """What the store keeps as the preview of a new file a turn publishes with
+    the preview read from it, or the ArtifactRefused its publication would
+    meet: the checks of publish_deliverable on the bytes, made of the same
+    parts. A turn calls it on what it wrote, before it publishes anything."""
+    bounded_bytes("Artifact", len(content), limit)
+    preview = verified_artifact(content, Path(path).suffix.lower())
+    bounded_bytes("Preview", len(preview), PREVIEW_LIMIT)
+    return preview
+
+
 def reopen_artifact(content: bytes, suffix: str) -> bytes:
     if suffix not in PUBLICATION_MIMES or not content:
-        raise ProjectError(422, "invalid_request", "Unsupported or empty artifact")
+        raise ArtifactRefused(
+            "text_empty" if suffix in PUBLICATION_MIMES else "unsupported_format",
+            "Unsupported or empty artifact",
+        )
     if suffix in TEXT_MIMES or suffix in CODE_MIMES:
         # Text deliverables are their own preview; no package parser runs.
         try:
             if suffix in TEXT_MIMES:
                 validate_text(content, suffix)
-            else:
-                text = content.decode("utf-8")
-                if not text.strip():
-                    raise TextDeliverableError("text_empty")
-        except UnicodeDecodeError:
-            raise ProjectError(
-                422, "invalid_request", "Artifact verification failed: text_not_utf8"
-            ) from None
+            elif not decoded(content).strip():
+                raise TextDeliverableError("text_empty")
         except TextDeliverableError as error:
-            raise ProjectError(
-                422, "invalid_request", "Artifact verification failed: " + error.code
+            raise ArtifactRefused(
+                error.code,
+                "Artifact verification failed: " + error.code,
+                facts=error.facts,
             ) from None
         return content
     if suffix in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
@@ -141,8 +206,8 @@ def reopen_artifact(content: bytes, suffix: str) -> bytes:
             with Image.open(io.BytesIO(content)) as image:
                 image.verify()
         except (OSError, ValueError):
-            raise ProjectError(
-                422, "invalid_request", "Artifact verification failed: invalid_image"
+            raise ArtifactRefused(
+                "invalid_image", "Artifact verification failed: invalid_image"
             ) from None
         return content
     try:
@@ -155,11 +220,11 @@ def reopen_artifact(content: bytes, suffix: str) -> bytes:
             env={},
         )
     except subprocess.TimeoutExpired:
-        raise ProjectError(
-            422, "invalid_request", "Artifact verification timed out"
+        raise ArtifactRefused(
+            "artifact_timeout", "Artifact verification timed out"
         ) from None
     if result.returncode != 0 or not result.stdout.strip():
-        raise ProjectError(422, "invalid_request", "Artifact verification failed")
+        raise ArtifactRefused("artifact_unreadable", "Artifact verification failed")
     return result.stdout
 
 
@@ -671,13 +736,7 @@ class ProjectFiles:
             raise ProjectError(404, "not_found")
         self.check_sources(metadata["source_version_ids"])
         limit = self.scope.policy["quotas"]["upload_bytes"]
-        if len(content) > limit:
-            raise ProjectError(
-                413,
-                "size_limit",
-                f"Artifact bytes: measured {len(content)}; limit {limit}",
-                measurements=[dict(measured=len(content), limit=limit, unit="bytes")],
-            )
+        bounded_bytes("Artifact", len(content), limit)
         self.scope.check_quota("stored_bytes", len(content) + len(preview or b""))
         validation = metadata["validation"]
         digest = hashlib.sha256(content).hexdigest()
@@ -691,31 +750,9 @@ class ProjectFiles:
                 422, "invalid_request", "Missing or mismatched verification"
             )
         suffix = Path(metadata["path"]).suffix.lower()
-        verified_preview = reopen_artifact(content, suffix)
-        # Strict UTF-8 validation identifies text formats; libmagic guesses
-        # (text/x-*, application/json) are not a format check for them.
-        detected = (
-            None if suffix in TEXT_MIMES or suffix in CODE_MIMES else self.mime(content)
-        )
-        allowed = {PUBLICATION_MIMES[suffix]}
-        if suffix != ".pdf":
-            # libmagic reports ZIP or generic bytes for sorted Office packages.
-            # Successful reopening above identifies the actual OOXML format.
-            allowed.update({"application/zip", "application/octet-stream"})
-        if detected is not None and detected not in allowed:
-            raise ProjectError(
-                422, "invalid_request", "Artifact MIME does not match format"
-            )
+        verified_preview = verified_artifact(content, suffix)
         if preview is not None:
-            if len(preview) > PREVIEW_LIMIT:
-                raise ProjectError(
-                    413,
-                    "size_limit",
-                    f"Preview bytes: measured {len(preview)}; limit {PREVIEW_LIMIT}",
-                    measurements=[
-                        dict(measured=len(preview), limit=PREVIEW_LIMIT, unit="bytes")
-                    ],
-                )
+            bounded_bytes("Preview", len(preview), PREVIEW_LIMIT)
             if preview_mime == "text/plain":
                 if preview != verified_preview:
                     raise ProjectError(

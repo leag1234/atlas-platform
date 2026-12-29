@@ -38,6 +38,8 @@ from services.orchestrator.chat_schema import ChatRequest
 from services.orchestrator.interactions import Interaction
 from services.orchestrator.loop import Call, CodeResult, Reservation, Turn
 from services.orchestrator.terminal_client import ProjectPublisher, VerifiedDocument
+from services.retrieval.project_files import PREVIEW_LIMIT, reopen_artifact
+from services.retrieval.project_identity import ProjectError
 
 ORG = "123e4567-e89b-12d3-a456-426614174000"
 PROJECT = "123e4567-e89b-12d3-a456-426614174002"
@@ -390,7 +392,16 @@ async def run_turn(
     async def publish(
         self: Any, document: Any, name: str, *rest: Any, **named: Any
     ) -> dict[str, Any]:
-        """The publisher: what it stores is what the project now holds."""
+        """The publisher: what it stores is what the project now holds. A
+        text or a picture meets the store's own check, answered as the API
+        does."""
+        if PurePosixPath(name).suffix not in {"", ".xlsx"}:
+            try:
+                reopen_artifact(document.content, PurePosixPath(name).suffix)
+                if len(document.preview) > PREVIEW_LIMIT:
+                    raise ProjectError(413, "size_limit")
+            except ProjectError as refusal:
+                raise ProjectError(refusal.status, str(refusal.body["error"])) from None
         revised = named.get("revision_of") is not None
         world.published.append((name, document.content, revised))
         world.previews[name] = document.preview

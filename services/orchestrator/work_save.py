@@ -20,6 +20,7 @@ with its honest status.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import io
@@ -31,11 +32,11 @@ import tarfile
 import time
 from collections.abc import Iterable
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import uuid4
 
 from packages.text_deliverables import CODE_BASENAMES, CODE_MIMES, TEXT_CHARACTER_LIMIT
-from services.orchestrator import workspace_copies
+from services.orchestrator import refused_files, workspace_copies
 
 IMAGE_MIMES = {
     ".png": "image/png",
@@ -182,13 +183,20 @@ def office_preview(path: str, content: bytes) -> bytes | None:
     return None if preview == content else preview
 
 
-def skip_reason(path: str, content: bytes) -> str | None:
-    """Why a new file is not saved, or None when it is publishable."""
-    parts = PurePosixPath(path).parts
-    if any(part in SKIP_PARTS for part in parts):
+def cache_reason(path: str) -> str | None:
+    """ "cache" for a file a tool keeps for itself, by its place or type."""
+    if any(part in SKIP_PARTS for part in PurePosixPath(path).parts):
         return "cache"
     if PurePosixPath(path).suffix.lower() in SKIP_SUFFIXES:
         return "cache"
+    return None
+
+
+def skip_reason(path: str, content: bytes) -> str | None:
+    """Why a new file is not saved, or None when it is publishable. Whether
+    the store then accepts what it holds is refused_files.verdict."""
+    if cached := cache_reason(path):
+        return cached
     if not allowed_type(path):
         if valid_image(path, content):
             return None
@@ -510,6 +518,53 @@ def chat_target(
     return saved_now[-1] if saved_now else last_delivered(names, answers, project)
 
 
+def existing_target(
+    execution: Any,
+    tools: Any,
+    relative: str,
+    content: bytes | None,
+    folder_id: str,
+    existing: dict[str, dict[str, Any]],
+) -> str | None:
+    """The project file (its key in existing) a new workspace file stands for,
+    or None: the file is new. In the hidden chat project, see chat_target."""
+    if not getattr(tools, "numbered_copies", False):
+        key = folder_id + "/" + relative
+        return key if key in existing else None
+    target = chat_target(
+        relative,
+        content,
+        folder_id,
+        existing,
+        getattr(tools, "earlier_answers", []),
+        execution.broker.project,
+        turn_saved_names(tools),
+    )
+    return None if target is None else folder_id + "/" + target
+
+
+async def stands_for_project_file(
+    execution: Any, tools: Any, path: str, content: bytes
+) -> bool:
+    """Whether a workspace file is a copy of a project file: written again, it
+    is that file's next version, not a new file."""
+    existing = await project_file_paths(execution)
+    if path in existing:
+        return True
+    status, folders = await execution.broker.public("GET", "folders")
+    items = list(folders.get("items", [])) if status == 200 else []
+    default = await deliverables_folder(execution) or root_folder(items)
+    placed = place(path, {str(folder["id"]) for folder in items}, default)
+    if placed is None:
+        return False
+    return (
+        existing_target(
+            execution, tools, placed[1], content, default or placed[0], existing
+        )
+        is not None
+    )
+
+
 async def save_new_files(
     execution: Any, workspace: Any, tools: Any, base: Any
 ) -> dict[str, Any]:
@@ -528,7 +583,8 @@ async def _export_and_save_new_files(
 ) -> tuple[dict[str, Any], dict[str, bytes]]:
     """dry: only read what the turn changed (report["modified"]), what its
     end would save (report["would_save"]) and the exported bytes; nothing is
-    published."""
+    published. A file the store refuses is in report["refused"] with its
+    reason (refused_files), dry or not: the same check decides both."""
     from services.orchestrator import use_evidence
     from services.orchestrator.terminal_client import ProjectPublisher, VerifiedDocument
     from services.retrieval.project_identity import ProjectError
@@ -538,6 +594,7 @@ async def _export_and_save_new_files(
         "skipped": [],
         "not_saved": [],
         "modified": [],
+        "refused": [],
     }
     baseline = str(workspace.metadata().get("baseline", ""))
     if not baseline:
@@ -565,6 +622,15 @@ async def _export_and_save_new_files(
         if workspace_copies.unfollowed(tools, path):
             return "published_version_stands"
         return ""
+
+    def refuse(refused: refused_files.Refused) -> None:
+        report["refused"].append(refused)
+        if not dry:
+            from services.orchestrator import examiner_turn
+
+            # The examiner, when one runs on this turn, reads it as written
+            # and not delivered.
+            examiner_turn.refused(refused.name, refused.content, refused.reason())
 
     # A project file Atlas wrote over for a publication is that publication's,
     # and the area the harness owns holds no project file (use_evidence.py).
@@ -628,50 +694,34 @@ async def _export_and_save_new_files(
             report["skipped"].append({"path": path, "reason": "picture_copy"})
             continue
         numbered = bool(getattr(tools, "numbered_copies", False))
-        if numbered:
-            target = chat_target(
-                relative,
-                contents.get(path),
-                folder_id,
-                existing,
-                getattr(tools, "earlier_answers", []),
-                execution.broker.project,
-                turn_saved_names(tools),
-            )
-            if target is not None:
-                # The same bytes are already there, or this conversation saved
-                # the file: linked as it is, or updated (auto-approved overwrite)
-                # when this turn changed it.
-                reason = not_changed(
-                    path, existing[folder_id + "/" + target].get("sha256")
-                )
-                if reason:
-                    report["skipped"].append({"path": path, "reason": reason})
-                    continue
-                report["modified"].append(path)
-                report.setdefault("targets", {})[path] = folder_id + "/" + target
-                continue
-        elif folder_id + "/" + relative in existing:
+        target = existing_target(
+            execution, tools, relative, contents.get(path), folder_id, existing
+        )
+        if target is not None:
             # Created by an earlier turn of this session (kept workspace), so
             # already a project file: saving it is an overwrite, with approval,
             # when this turn changed it. A copy left as it was found says
             # nothing of the project's file, which may have changed since.
-            reason = not_changed(path, existing[folder_id + "/" + relative]["sha256"])
+            # Behind the chat, the same bytes are already there, or this
+            # conversation saved the file: linked as it is, or updated
+            # (auto-approved overwrite).
+            reason = not_changed(path, existing[target].get("sha256"))
             if reason:
                 report["skipped"].append({"path": path, "reason": reason})
                 continue
             report["modified"].append(path)
+            if numbered:
+                report.setdefault("targets", {})[path] = target
             continue
         content = contents.get(path)
         if content is None:
             report["skipped"].append({"path": path, "reason": "missing"})
             continue
-        unsaved = skip_reason(relative, content)
-        if unsaved == "type" and PurePosixPath(relative).suffix.lower() in IMAGE_MIMES:
-            report["skipped"].append({"path": path, "reason": "invalid_image"})
-            continue
-        if unsaved is not None:
-            report["skipped"].append({"path": path, "reason": unsaved})
+        found = await asyncio.to_thread(refused_files.verdict, path, relative, content)
+        if found.skip is not None:
+            report["skipped"].append({"path": path, "reason": found.skip})
+            if found.refused is not None:
+                refuse(found.refused)
             continue
         kept = len(report["saved"]) + len(report.get("would_save", []))
         if kept >= MAX_SAVED_FILES:
@@ -682,7 +732,7 @@ async def _export_and_save_new_files(
             continue
         document = VerifiedDocument(
             content=content,
-            preview=office_preview(relative, content) or content,
+            preview=found.preview,
             sha256=hashlib.sha256(content).hexdigest(),
         )
         # Each publication moves the folder revision: read it fresh every time.
@@ -737,13 +787,11 @@ async def _export_and_save_new_files(
                 )
         except ProjectError as error:
             # One refused file never fails the turn: it is reported, not saved.
+            refusal = refused_files.at_save(path, relative, content, error)
             report["skipped"].append(
-                {
-                    "path": path,
-                    "reason": "refused: "
-                    + str(error.args[-1] if error.args else error)[:80],
-                }
+                {"path": path, "reason": "refused: " + refusal.code}
             )
+            refuse(refusal)
             continue
         # The receipt carries no path; the answer link names the saved file.
         receipt = dict(receipt, relative_path=relative)
@@ -852,21 +900,30 @@ def note_change(
     examiner_turn.changed(name, content, state, code, identifier)
 
 
-async def workspace_files(
+class TurnFiles(NamedTuple):
+    """What a turn's workspace holds for the person: the project files it
+    changed and the new files its end would save, each as (workspace path,
+    project path, bytes), and the new files the project would refuse."""
+
+    changed: list[tuple[str, str, bytes]]
+    new: list[tuple[str, str, bytes]]
+    refused: list[refused_files.Refused]
+
+
+async def turn_files(
     execution: Any, workspace: Any, tools: Any, base: Any
-) -> tuple[list[tuple[str, str, bytes]], list[tuple[str, str, bytes]]]:
+) -> TurnFiles:
     """What the turn's workspace holds for the person so far, read only
-    (nothing is saved and no approval is asked): the project files it
-    changed, and the new files its end would save, each as (workspace path,
-    project path, bytes). A file whose bytes the project already holds is
-    not a change; the new files are the ones the save itself would keep."""
+    (nothing is saved and no approval is asked). A file whose bytes the
+    project already holds is not a change; the new files are the ones the
+    save itself would keep, and the refused ones those it would not."""
     if not enabled():
-        return [], []
+        return TurnFiles([], [], [])
     report, contents = await _export_and_save_new_files(
         execution, workspace, tools, base, dry=True
     )
     if not contents:
-        return [], []
+        return TurnFiles([], [], [])
     changed = [
         (path, str(entry.get("relative_path") or ""), content)
         for path, entry, content in await modified_targets(execution, report, contents)
@@ -880,7 +937,15 @@ async def workspace_files(
         for item in report.get("would_save", [])
         if str(item["path"]) in contents
     ]
-    return changed, new
+    return TurnFiles(changed, new, list(report["refused"]))
+
+
+async def workspace_files(
+    execution: Any, workspace: Any, tools: Any, base: Any
+) -> tuple[list[tuple[str, str, bytes]], list[tuple[str, str, bytes]]]:
+    """The changed project files and the new files of turn_files."""
+    found = await turn_files(execution, workspace, tools, base)
+    return found.changed, found.new
 
 
 async def changed_files(

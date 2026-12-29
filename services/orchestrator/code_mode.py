@@ -18,7 +18,7 @@ import yaml
 
 from packages import addressing
 from packages.ports import atlas_ports
-from services.orchestrator import workspace_copies
+from services.orchestrator import refused_files, workspace_copies
 from services.orchestrator.chat_schema import ChatRequest
 from services.orchestrator.code_tools import CodeTools, WorkTools, declarations
 from services.orchestrator.code_verification import annotate, explicit_tests
@@ -726,8 +726,13 @@ async def _turn(
         if isinstance(tools, WorkTools)
         else None,
         context_messages=governed.context if governed is not None else None,
+        # The examination of what is delivered before the answer is accepted:
+        # the examiner's when it governs the turn, else only whether the
+        # project would refuse a file the turn wrote.
         examine=partial(governed.at_final, tools, model)
         if governed is not None and governed.available
+        else partial(refused_files.at_final, tools)
+        if isinstance(tools, WorkTools)
         else None,
     )
     assert isinstance(result, CodeResult)
@@ -1692,6 +1697,7 @@ async def process_work(
                 denied = not_saved_paths(saved, tools)
                 if denied and not tools.approvals_unattended:
                     item.reponse += not_saved_line(request.lang) + ", ".join(denied)
+                item.reponse += refused_files.lines(saved, tools, request.lang)
                 if engine_closing is not None:
                     if engine_closing.block:
                         item.reponse = (
@@ -2175,6 +2181,7 @@ async def process_work(
             denied = not_saved_paths(saved, tools)
             if denied and not tools.approvals_unattended:
                 item.reponse += not_saved_line(request.lang) + ", ".join(denied)
+            item.reponse += refused_files.lines(saved, tools, request.lang)
             await tools.emit(
                 "recap",
                 label="Work turn complete"

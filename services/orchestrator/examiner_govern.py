@@ -62,6 +62,12 @@ turn's time and budget allow; the state of the work survives a failed turn.
   will replace. The reply and its status block say, from the approvals as
   they really stand, which changes await approval or were not applied, and
   that the project file is unchanged.
+- A file the turn wrote and the project would refuse to store (refused_files)
+  is said to the writer before anything is examined, once, while the turn can
+  still correct it. It is never examined as a delivered file: the examination
+  reads that it was written, that the person does not receive it, and why, so
+  a check it fails goes back with that reason; and no version of it is put
+  back in place of another, since the project would refuse it again.
 - The turn's state comes from the evidence. A turn that delivered something
   the person can use ends completed whatever the examiner's state: the
   status block and the reply say which checks failed and which could not be
@@ -130,7 +136,9 @@ from typing import Any, TypeVar
 
 from packages import privacy
 from services.orchestrator import examiner, examiner_store
+from services.orchestrator import refused_files as refusing
 from services.orchestrator.examiner import (
+    REFUSED,
     Delivered,
     Exam,
     FailedCall,
@@ -138,6 +146,8 @@ from services.orchestrator.examiner import (
     Material,
     Result,
     Verdict,
+    received,
+    refusals,
 )
 from services.orchestrator.examiner_turn import (
     STANDING_FILES,
@@ -150,6 +160,7 @@ from services.orchestrator.examiner_turn import (
     current,
     governing,
     log_event,
+    refused_files,
 )
 
 log = logging.getLogger(__name__)
@@ -269,6 +280,10 @@ REPAIR_IN_PLACE = (
     "project file changed in the workspace at {path}: edit it again there (the "
     "person is asked to approve the change when the turn ends)"
 )
+REPAIR_REFUSED = (
+    "written in the workspace at {path}, but the project refuses to store it "
+    "as it is, so the person does not receive it: {reason}. Correct it there"
+)
 PROPOSED = (
     "The new version of {path} is ready and held: it is examined first, and "
     "the person is asked to approve the overwrite when the turn ends. The "
@@ -331,6 +346,7 @@ existing files are as they were before it; then, briefly, what the earlier exami
 what was asked now and is not done. Never present the existing files as failed, missing or changed.
 - Name plainly each check that failed or could not be verified, and why, in the person's own terms: no check \
 identifier, no technical vocabulary of the examination.
+- When a file was written but could not be stored, say that the person does not receive it, and why.
 - When an earlier version was put back because it passed more checks, say so in one sentence.
 - When a change of a file the person already has awaits their approval, or was not applied, say so plainly and say \
 that the project file is unchanged. Never say such a file was updated.
@@ -420,8 +436,13 @@ class Standing:
 def key_of(files: Sequence[Delivered]) -> frozenset[str]:
     """What identifies an examined version: the bytes of its files. A file
     read in the workspace and the same bytes saved under their final name are
-    one version."""
-    return frozenset(hashlib.sha256(file.content).hexdigest() for file in files)
+    one version; bytes the project refuses are not the version that delivers
+    them."""
+    return frozenset(
+        hashlib.sha256(file.content).hexdigest()
+        + (REFUSED if file.state == REFUSED else "")
+        for file in files
+    )
 
 
 def verification(state: str) -> dict[str, Any]:
@@ -486,7 +507,7 @@ def usable(final: Examined) -> bool:
     """Whether the person received something they can use: at least one
     delivered file that the observation did not find impossible to open."""
     unreadable = {item.name for item in final.result.observed if item.unreadable}
-    return any(file.name not in unreadable for file in final.files)
+    return any(file.name not in unreadable for file in received(final.files))
 
 
 def files_left(previous: dict[str, Any]) -> list[str]:
@@ -824,6 +845,8 @@ class Governed(Examination):
         self.places: dict[str, str] = {}
         self.in_place: list[Delivered] = []
         self.fresh: set[str] = set()
+        # The files of the workspace the project would refuse, as read then.
+        self.refused: list[refusing.Refused] = []
         # The seconds each phase took, and when the last repair was asked.
         self.phases: dict[str, float] = {
             "exam_wait": 0.0,
@@ -1017,16 +1040,20 @@ class Governed(Examination):
                 )
         named = {file.name for file in files}
         files.extend(changed_versions(self.collector, named, self.turn))
+        named = {file.name for file in files}
+        files.extend(refused_files(self.collector, named, self.turn))
         return files
 
     async def files_now(self, tools: Any) -> list[Delivered]:
         """Everything the person would receive if the turn ended now: what
         delivered_now holds, the project files changed in the workspace (the
         bytes the turn wants to write) and the new files the end of the turn
-        would save. Never raises."""
+        would save; with them, said as such, the files it wrote and the
+        project would refuse. Never raises."""
         files = self.delivered_now(tools)
         named = {file.name for file in files}
         self.places, self.in_place, self.fresh = {}, [], set()
+        self.refused = []
         started = time.monotonic()
         changes: list[tuple[str, str, bytes]] = []
         new: list[tuple[str, str, bytes]] = []
@@ -1035,7 +1062,7 @@ class Governed(Examination):
 
             execution = tools.execution
             async with asyncio.timeout(EXPORT_SECONDS):
-                changes, new = await work_save.workspace_files(
+                changes, new, self.refused = await work_save.turn_files(
                     execution,
                     tools.workspace,
                     tools,
@@ -1053,6 +1080,14 @@ class Governed(Examination):
                 if not state:
                     self.fresh.add(name)
                 self.in_place.append(Delivered(name, content, self.turn, state))
+        for item in self.refused:
+            if item.name in named:
+                continue
+            named.add(item.name)
+            self.places[item.name] = item.path
+            self.in_place.append(
+                Delivered(item.name, item.content, self.turn, REFUSED, item.reason())
+            )
         return [*files, *self.in_place]
 
     def spent(self, phase: str, seconds: float) -> None:
@@ -1117,6 +1152,11 @@ class Governed(Examination):
         if not self.available:
             return None
         files = await self.files_now(tools)
+        # Before anything is judged: the writer corrects what the project
+        # would refuse, and the corrected version is the one examined.
+        told = refusing.hand_back(tools, self.refused, self._spare(tools, seconds) > 0)
+        if told is not None:
+            return told
         if not files:
             # Nothing to judge yet: the turn's own layers work as before.
             self.idle = True
@@ -1250,7 +1290,7 @@ class Governed(Examination):
         examination proved."""
         first = self._first_proven()
         return (
-            int(bool(examined.files) and examiner.judged(examined.result)),
+            int(bool(received(examined.files)) and examiner.judged(examined.result)),
             examined.proven_critical,
             sum(
                 1
@@ -1316,8 +1356,13 @@ class Governed(Examination):
         return ""
 
     def _how_repaired(self, examined: Examined) -> dict[str, str]:
+        refused = refusals(examined.files)
         return {
-            file.name: REPAIR_NEW.format(path=self.places[file.name])
+            file.name: REPAIR_REFUSED.format(
+                path=self.places.get(file.name, file.name), reason=refused[file.name]
+            )
+            if file.name in refused
+            else REPAIR_NEW.format(path=self.places[file.name])
             if file.name in self.fresh
             else REPAIR_IN_PLACE.format(path=self.places[file.name])
             if file.name in self.places
@@ -1750,7 +1795,7 @@ class Governed(Examination):
                 final.result,
                 len(examiner.person_messages(self.messages)),
             )
-            if not final.files
+            if not received(final.files)
             else None
         )
         block = (
@@ -1771,11 +1816,11 @@ class Governed(Examination):
             return Closing(state, block=block, restored=list(self.restored))
         # What the person is told follows what they received: a delivered
         # file with failed checks is a delivery, said with its failures.
-        received = usable(final)
+        usable_result = usable(final)
         left = seconds - (time.monotonic() - started) - 5
         writing_started = time.monotonic()
         text = await self._apart(
-            self._reply(final, draft, stopped_words, left, received, standing)
+            self._reply(final, draft, stopped_words, left, usable_result, standing)
         )
         self.spent("reply", time.monotonic() - writing_started)
         self.reply_source = "evidence" if text else "none"
@@ -1808,12 +1853,12 @@ class Governed(Examination):
             text=text or "",
             block=block,
             restored=list(self.restored),
-            nothing_usable=not received and state != "proven",
+            nothing_usable=not usable_result and state != "proven",
             withheld=withheld,
             reported="proven"
             if state == "proven" and not withheld
             else "delivered_with_open_checks"
-            if received
+            if usable_result
             else "nothing_new"
             if standing is not None
             else "nothing_usable",
@@ -2060,12 +2105,13 @@ class Governed(Examination):
         """The files of a better examined version that the last version does
         not hold as that one read them: changed since (the same name, other
         bytes), or absent from it (neither their name nor their bytes are
-        delivered now: the same bytes under another name are the same file)."""
+        delivered now: the same bytes under another name are the same file).
+        A version the project refuses is not put back: it would be again."""
         now = {file.name: file.content for file in last.files}
         held = key_of(last.files)
         return [
             file
-            for file in best.files
+            for file in received(best.files)
             if (
                 now[file.name] != file.content
                 if file.name in now
@@ -2090,7 +2136,7 @@ class Governed(Examination):
             # why it was preferred still stands.
             self.unkept = unkept if self.restored else []
             return last
-        standing = {file.name: file.state for file in last.files}
+        standing = {file.name: file.state for file in received(last.files)}
         changed = self._to_put_back(best, last)
         # A file the last version no longer has stands as the better version
         # read it: a new file, or a changed version of an existing one.
@@ -2232,7 +2278,7 @@ class Governed(Examination):
         draft: str,
         stopped_words: str,
         seconds: float,
-        received: bool = True,
+        usable_result: bool = True,
         standing: Standing | None = None,
     ) -> str | None:
         """The reply to the person, written from the evidence by the turn's
@@ -2246,12 +2292,14 @@ class Governed(Examination):
         result = final.result
         exam = result.exam
         required = exam.answer_checks() if exam is not None else []
-        names = sorted(file.name for file in final.files)
+        names = sorted(file.name for file in received(final.files))
+        refused = refusals(final.files)
         content: dict[str, Any] = {
             "person_messages": examiner.person_messages(self.messages),
             "delivered_files": names,
+            **({"written_but_could_not_be_stored": refused} if refused else {}),
             "the_person_receives": "files"
-            if received
+            if usable_result
             else "nothing new: this request was not carried out, and the existing "
             "files are as they were before it"
             if standing is not None
@@ -2430,6 +2478,10 @@ class Governed(Examination):
                     )
                 ),
             ],
+            "refused": [
+                {"name": name, "reason": reason}
+                for name, reason in refusals(files).items()
+            ],
             "regressed": list(self.regressed),
             "phase_seconds": self.phase_seconds(),
             # Every message of the person in this work, failed turns included.
@@ -2456,7 +2508,7 @@ class Governed(Examination):
             "reply_source": self.reply_source,
         }
         if (
-            not files
+            not received(files)
             and result.reason in (examiner.STANDING_RESULT, "nothing_delivered")
             and (self.previous or {}).get("verdicts")
         ):
