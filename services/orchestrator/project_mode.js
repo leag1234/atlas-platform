@@ -19,9 +19,9 @@ const atlasId = () =>
   const node = (tag, text, cls) => { const n = document.createElement(tag); if (text != null) n.textContent = text; if (cls) n.className = cls; return n; };
   const uuid = value => /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value || '');
   const owned = location.pathname === '/project-mode';
-  let root, left, center, right, notice, identity = '', scope, lifecycle, stream, polling, generation = 0;
+  let root, left, center, right, notice, identity = '', scope, lifecycle, polling, generation = 0;
   let memberships = [], projects = [], conversations = [], files = [], folders = [], selected = new Set(), turns = [], events = new Map(), session = null, action = 'chat', sending = false;
-  let transcript, activity, composer, input, send, stop, uploads, sessionLabel, projectInfo;
+  let transcript, activity, composer, input, send, stop, uploads, sessionLabel, projectInfo, unsent;
   let projectTab = 'mine', projectSearch = '', projectSort = 'recent';
   let archivedConversations = [], showArchived = false, conversationSearch = '', searchResults = null, searchTimer, searchSequence = 0;
   let booting = false;
@@ -89,15 +89,17 @@ const atlasId = () =>
   function checkScope(current) { if (current !== generation) throw new DOMException('Scope changed', 'AbortError'); }
   function button(key, fn, cls) { const b = node('button', t(key), cls); b.type = 'button'; b.addEventListener('click', guarded(fn)); return b; }
   function field(key, control) { const label = node('label', t(key)); label.append(control); control.setAttribute('aria-label', t(key)); return label; }
-  async function request(path, options = {}) {
+  // `kept` is the stop signal of a message being sent: its requests belong to the message, not to the
+  // view, so leaving the view neither aborts them nor discards their answers.
+  async function request(path, { kept, ...options } = {}) {
     const headers = new Headers(options.headers);
     if (options.method && options.method !== 'GET') headers.set('Idempotency-Key', atlasId());
     if (options.body && !(options.body instanceof FormData)) { headers.set('Content-Type', 'application/json'); options.body = JSON.stringify(options.body); }
-    const current = generation;
-    const response = await fetch(path, { credentials: 'same-origin', signal: lifecycle ? AbortSignal.any([lifecycle.signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000), ...options, headers });
-    if (current !== generation) throw new DOMException('Scope changed', 'AbortError');
+    const current = generation, owner = kept || lifecycle?.signal;
+    const response = await fetch(path, { credentials: 'same-origin', signal: owner ? AbortSignal.any([owner, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000), ...options, headers });
+    if (!kept && current !== generation) throw new DOMException('Scope changed', 'AbortError');
     if (!response.ok) {
-      const error = await response.json().catch(() => ({})); checkScope(current);
+      const error = await response.json().catch(() => ({})); if (!kept) checkScope(current);
       const detail = `${t('failure')} (${response.status}): ${error.message || error.error || response.statusText}`;
       if (response.status === 401) { sessionStorage.removeItem(storageKey()); cleanup(); root?.remove(); }
       const said = error.message || error.error?.message;
@@ -106,10 +108,10 @@ const atlasId = () =>
     return response;
   }
   async function jsonResponse(response, current) { const value = await response.json(); checkScope(current); return value; }
-  const api = async (path, method = 'GET', body) => { const current = generation; return jsonResponse(await request(path, { method, body }), current); };
-  async function list(path) {
+  const api = async (path, method = 'GET', body, kept) => { const current = generation, response = await request(path, { method, body, kept }); return kept ? response.json() : jsonResponse(response, current); };
+  async function list(path, kept) {
     const current = generation, items = []; let cursor = null;
-    do { const result = await api(path + (cursor ? (path.includes('?') ? '&' : '?') + 'cursor=' + encodeURIComponent(cursor) : '')); checkScope(current); items.push(...result.items); cursor = result.next_cursor; } while (cursor);
+    do { const result = await api(path + (cursor ? (path.includes('?') ? '&' : '?') + 'cursor=' + encodeURIComponent(cursor) : ''), 'GET', undefined, kept); if (!kept) checkScope(current); items.push(...result.items); cursor = result.next_cursor; } while (cursor);
     return items;
   }
   function saveRoute() {
@@ -119,10 +121,10 @@ const atlasId = () =>
     if (identity && scope) sessionStorage.setItem(storageKey(), JSON.stringify(scope));
   }
   function cleanup() {
-    generation++; sideResize?.disconnect(); hostResize?.disconnect(); observedHost = null; lifecycle?.abort(); stream?.abort(); clearTimeout(polling); clearTimeout(searchTimer);
+    generation++; sideResize?.disconnect(); hostResize?.disconnect(); observedHost = null; lifecycle?.abort(); clearTimeout(polling); clearTimeout(searchTimer);
     window.atlasSideView?.close(); document.body.classList.remove('atlas-project-open');
     document.querySelector('[data-atlas-project-host-main]')?.removeAttribute('inert');
-    projectSummaries.clear(); openedApps.clear(); events.clear(); liveRequests.clear(); replayAfter = 0; configuring = uploading = false; turns = []; selected.clear(); session = null; sending = false; panelData = undefined;
+    projectSummaries.clear(); openedApps.clear(); events.clear(); liveRequests.clear(); replayAfter = 0; configuring = uploading = false; turns = []; selected.clear(); session = null; sending = false; pendingTurn = null; panelData = undefined;
   }
   function picker(key, values, selectedID, change) {
     const select = node('select'); select.append(new Option('—', ''));
@@ -477,7 +479,8 @@ const atlasId = () =>
     state.append(node('span', null, 'atlas-project-loading-mark'), node('span', t('loading')));
     return state;
   }
-  const eligibleFiles = () => files.filter(f => f.locality !== 'local_only' && f.availability !== 'not_retained' && f.id !== projectInfo.instructions_file_id && folders.some(folder => folder.id === f.folder_id && folder.model_use === 'allow'));
+  const eligible = (items, places, instructions) => items.filter(f => f.locality !== 'local_only' && f.availability !== 'not_retained' && f.id !== instructions && places.some(folder => folder.id === f.folder_id && folder.model_use === 'allow'));
+  const eligibleFiles = () => eligible(files, folders, projectInfo.instructions_file_id);
   async function mountConversation(current, early = null) {
     [files, folders] = await Promise.all(early ? [early.files, early.folders] : [list(base() + '/files'), list(base() + '/folders')]);
     if (current !== generation) return;
@@ -497,8 +500,10 @@ const atlasId = () =>
     arrow.append(shaft); send.append(arrow);
     stop = button('stop', cancel); stop.disabled = true; stop.dataset.stop = '';
     input.placeholder = t('composerPlaceholder');
-    // While the first message creates its conversation, the text stays visible in the rebuilt composer.
-    if (pendingDraft) { input.value = pendingDraft; input.disabled = true; send.disabled = true; }
+    // Said above a text given back because the server never accepted it; the person sends it again or discards it.
+    unsent = node('p', null, 'atlas-project-unsent'); unsent.dataset.unsent = ''; unsent.setAttribute('role', 'status'); unsent.hidden = true;
+    unsent.append(node('span', t('unsentNotice')), button('unsentDiscard', discardUnsent));
+    input.addEventListener('input', () => { if (!unsent.hidden && !input.value.trim()) discardUnsent(); });
     const tools = node('div', null, 'atlas-project-composer-tools');
     uploads.setAttribute('aria-label',t('upload')); uploads.hidden = true;
     const mic = iconButton('dictate', '', () => dictate());
@@ -509,14 +514,17 @@ const atlasId = () =>
     glyph.append(capsule); mic.append(glyph);
     mic.dataset.voice = ''; mic.hidden = true;
     tools.append(iconButton('upload','+', () => uploads.click()), uploads, mic, sessionLabel, stop, send);
-    composer.append(input, tools);
+    composer.append(unsent, input, tools);
     composer.addEventListener('submit', guarded(submit));
     input.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (!send.disabled) composer.requestSubmit(); } });
     const history = node('div', null, 'atlas-project-history'); history.append(transcript, activity); center.append(history, composer);
     // The side panels load with the conversation, not after its events.
     const sidePanels = panels(early?.panels); sidePanels.catch(() => {});
-    if (!scope.conversation) { history.hidden = true; conversationList(); controls(); await sidePanels; return; }
+    if (!scope.conversation) { history.hidden = true; conversationList(); controls(); restoreUnsent(); await sidePanels; return; }
+    // A message of this conversation still being sent or answered is shown again, wherever the person was meanwhile.
+    const active = [...sends].find(outgoing => outgoing.conversation === scope.conversation); if (active) attach(active);
     await refreshTurns(early?.turns);
+    restoreUnsent();
     if (scope.session) {
       session = await api(base() + '/work-sessions/' + scope.session);
       if (session.conversation_id !== scope.conversation) throw new Error(t('selectionError'));
@@ -530,7 +538,7 @@ const atlasId = () =>
   }
   // The turn being produced: re-renders from the server list must not erase it (the transcript
   // stayed empty for tens of seconds while a turn ran).
-  let pendingTurn = null, pendingDraft = '';
+  let pendingTurn = null;
   function keepPendingTurn() {
     if (!pendingTurn || !transcript) return;
     const last = turns[turns.length - 1];
@@ -696,7 +704,7 @@ const atlasId = () =>
   }
   async function refreshTurns(prefetched = null) {
     const current = generation;
-    const result = await (prefetched || list(base() + '/conversations/' + scope.conversation + '/turns')); checkScope(current); turns = result; if (!sending) renderTurns(); renderEvents();
+    const result = await (prefetched || list(base() + '/conversations/' + scope.conversation + '/turns')); checkScope(current); turns = result; settleUnsent(); if (!sending) renderTurns(); renderEvents();
   }
   let recorder = null, micStream = null, micChunks = [];
   async function dictate() {
@@ -770,11 +778,11 @@ const atlasId = () =>
       say(t('saved'));
     } finally { if (current === generation) { uploads.value = ''; uploading = false; controls(); } }
   }
-  async function consume(response, callback) {
+  async function consume(response, callback, kept = false) {
     const current = generation, reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = '';
     try {
       while (true) {
-        const part = await reader.read(); checkScope(current); buffer += decoder.decode(part.value || new Uint8Array(), { stream: !part.done });
+        const part = await reader.read(); if (!kept) checkScope(current); buffer += decoder.decode(part.value || new Uint8Array(), { stream: !part.done });
         buffer = buffer.replace(/\r\n/g, '\n');
         if (buffer.length > 1048576) throw new Error(t('failure'));
         let end;
@@ -891,60 +899,132 @@ const atlasId = () =>
     }, 1500);
   }
   async function cancel() {
-    const current = generation;
-    if (action === 'work' && session) {
-      const active = await api(base() + '/work-sessions/' + session.id);
-      if (active.lease?.request_id) await api(base() + '/work-sessions/' + active.id + '/cancel', 'POST', { request_id: active.lease.request_id });
+    const current = generation, active = [...sends].find(shown);
+    // A message the server has not accepted yet stops at once; a running turn once the server was told.
+    if (active) { active.stopped = true; if (!active.accepted) active.control.abort(); }
+    try {
+      if (action === 'work' && session) {
+        const live = await api(base() + '/work-sessions/' + session.id);
+        if (live.lease?.request_id) await api(base() + '/work-sessions/' + live.id + '/cancel', 'POST', { request_id: live.lease.request_id });
+      }
+    } finally { active?.control.abort(); }
+    checkScope(current); say(t('stopped'));
+  }
+  // A message being sent belongs to its conversation, not to the view. It runs on the values captured
+  // when the person pressed send and its requests are `kept`: opening another conversation or project
+  // only detaches its display (`view` is the generation of the view showing it), and coming back
+  // attaches it again. Only the person's stop ends it.
+  const sends = new Set();
+  const shown = outgoing => outgoing.view === generation;
+  function attach(outgoing) {
+    outgoing.view = generation; sending = true; pendingTurn = outgoing.turn; sessionLabel.textContent = t('running');
+    outgoing.requests.forEach(id => liveRequests.add(id));
+    if (outgoing.session) { scope.session = outgoing.session.id; saveRoute(); }
+    controls();
+  }
+  // From the moment a message is sent until the server has accepted it, its text is also kept in the
+  // browser's storage, under its conversation (under its project while the conversation does not exist
+  // yet). After a reload or a closed page in between, it comes back in the composer, said not sent;
+  // nothing is sent again without the person. Bounded: the ten latest messages, none above the composer's size.
+  const unsentKey = () => `atlas-project-unsent:${identity}`;
+  const unsentId = value => `${value.org}/${value.project}/${value.conversation || ''}`;
+  function unsentItems() { try { const value = JSON.parse(localStorage.getItem(unsentKey())); return Array.isArray(value) ? value : []; } catch { return []; } }
+  function unsentWrite(items) {
+    try { if (items.length) localStorage.setItem(unsentKey(), JSON.stringify(items.slice(-10))); else localStorage.removeItem(unsentKey()); }
+    catch { /* storage refused or full: the message is sent without its copy */ }
+  }
+  function keepUnsent(id, text, after) { const others = unsentItems().filter(item => item.id !== id); unsentWrite(text.length > 32000 ? others : [...others, {id, text, after}]); }
+  // With `text`, only that message's own copy is removed, never a later one kept under the same place.
+  function dropUnsent(id, text) { const items = unsentItems(); if (items.some(item => item.id === id && (text == null || item.text === text))) unsentWrite(items.filter(item => item.id !== id)); }
+  // The server lists the message among the turns that came after those known when it was sent: it has it.
+  const served = kept => turns.slice(kept.after || 0).some(turn => turn.content_refs.some(ref => ref.kind === 'question' && ref.text === kept.text));
+  const sendingFrom = id => [...sends].some(outgoing => unsentId(outgoing) === id);
+  function restoreUnsent() {
+    const id = unsentId(scope), kept = unsentItems().find(item => item.id === id);
+    if (!kept || sendingFrom(id)) return;
+    if (scope.conversation && served(kept)) { dropUnsent(id); return; }
+    if (input.value.trim() && input.value.trim() !== kept.text) return;
+    input.value = kept.text; unsent.hidden = false;
+  }
+  // A copy the server turns out to have (the page was reloaded after the request left) is not a draft.
+  function settleUnsent() {
+    const id = unsentId(scope), kept = unsentItems().find(item => item.id === id);
+    if (!kept || sendingFrom(id) || !served(kept)) return;
+    dropUnsent(id); if (!unsent.hidden) { if (input.value.trim() === kept.text) input.value = ''; unsent.hidden = true; }
+  }
+  function discardUnsent() {
+    const id = unsentId(scope), kept = unsentItems().find(item => item.id === id);
+    dropUnsent(id); if (kept && input.value.trim() === kept.text) input.value = ''; unsent.hidden = true; input.focus();
+  }
+  // The requests of one message, in order: its conversation when it opens one, the file versions and the
+  // work session it stands on, then the message itself. Every value comes from `outgoing`.
+  async function deliver(outgoing) {
+    const kept = outgoing.control.signal;
+    if (!outgoing.conversation) {
+      const place = unsentId(outgoing), conversation = await api(outgoing.path + '/conversations', 'POST', {title:shortTitle(outgoing.text)}, kept);
+      outgoing.conversation = conversation.id; dropUnsent(place, outgoing.text); keepUnsent(unsentId(outgoing), outgoing.text, 0);
+      // The view follows only where the person still is; the message goes on in either case.
+      if (shown(outgoing)) await choose({org:outgoing.org,project:outgoing.project,conversation:outgoing.conversation}).catch(error => { if (error.name !== 'AbortError') failure(error); });
+      else if (root?.isConnected && scope?.project === outgoing.project && !scope.conversation) refreshConversations().catch(() => {});
     }
-    checkScope(current); stream?.abort(); say(t('stopped'));
+    const [listed, places] = await Promise.all([list(outgoing.path + '/files', kept), list(outgoing.path + '/folders', kept)]);
+    const versions = eligible(listed, places, outgoing.instructions).map(file => file.version_id);
+    // The scoped agent can answer directly or call tools; no user mode selection. Its work session is
+    // kept while it stands on the same file versions.
+    let work = outgoing.session;
+    if (work && (['failed','cancelled'].includes(work.state) || work.base_file_versions.length !== versions.length || work.base_file_versions.some(file => !versions.includes(file.version_id)))) work = null;
+    if (!work) {
+      const chosen = listed.filter(file => versions.includes(file.version_id));
+      work = await api(outgoing.path + '/work-sessions', 'POST', { conversation_id: outgoing.conversation, folder_ids: [...new Set(chosen.map(f => f.folder_id))], base_versions: chosen.map(f => ({ file_id: f.id, version_id: f.version_id })) }, kept);
+    }
+    outgoing.session = work;
+    if (shown(outgoing)) { files = listed; folders = places; selected = new Set(versions); if (session?.id !== work.id) session = work; scope.session = work.id; action = 'work'; saveRoute(); controls(); }
+    const body = { atlas_ui: true, model: window.atlasProjectWorkProfile || window.atlasProjectProfile, ui_locale: window.atlasProjectLocale.language(), ui_timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, org_id: outgoing.org, project_id: outgoing.project, conversation_id: outgoing.conversation, project_action: 'work', file_version_ids: versions, messages: [{ role: 'user', content: outgoing.text }], stream: true, work_session_id: work.id };
+    const response = await request('/v1/chat/completions', { method: 'POST', body, kept, signal: kept });
+    // The server has the message and lists its turn from now on: the browser's copy has done its work.
+    outgoing.accepted = true; dropUnsent(unsentId(outgoing), outgoing.text);
+    await consume(response, chunk => {
+      if (chunk.project_id) { outgoing.requests.add(chunk.request_id); if (shown(outgoing)) { liveRequests.add(chunk.request_id); eventRecord(chunk); } }
+      const delta = chunk.choices?.[0]?.delta?.content;
+      if (delta) outgoing.answer.textContent += delta;
+      if (chunk.error) throw new Error(typeof chunk.error === 'string' ? chunk.error : chunk.error.message);
+    }, true);
   }
   async function submit(event) {
     event.preventDefault(); if (sending || configuring || uploading || !input.value.trim()) return;
-    const question = input.value.trim();
-    if (!scope.conversation) {
-      configuring = true; pendingDraft = question; controls();
-      try { const conversation = await api(base() + '/conversations', 'POST', {title:shortTitle(question)}); await choose({org:scope.org,project:scope.project,conversation:conversation.id}); input.value = question; }
-      finally { configuring = false; pendingDraft = ''; controls(); }
-    }
-    input.value = '';
-    const current = generation;
-    sending = true; sessionLabel.textContent = t('running'); controls(); stream = new AbortController();
-    const pending = node('article', null, 'atlas-project-turn atlas-project-turn-running'); const answer = node('pre', '', 'answer');
+    const text = input.value.trim();
+    const outgoing = { org: scope.org, project: scope.project, conversation: scope.conversation || null, path: base(), text, session: scope.conversation ? session : null, instructions: projectInfo.instructions_file_id, after: scope.conversation ? turns.length : 0, control: new AbortController(), view: generation, requests: new Set(), accepted: false, stopped: false };
+    const pending = node('article', null, 'atlas-project-turn atlas-project-turn-running'); outgoing.answer = node('pre', '', 'answer');
     const thinking = node('div', null, 'atlas-project-thinking'); thinking.dataset.running = '';
     const elapsed = node('span', '', 'atlas-project-elapsed'); const started = Date.now();
     thinking.append(node('strong', 'Atlas'), node('span', t('thinking')), elapsed);
     const timer = setInterval(() => { const seconds = Math.floor((Date.now() - started) / 1000); elapsed.textContent = seconds >= 10 ? ` · ${seconds} ${t('seconds')}` : ''; }, 1000);
-    const asked = node('pre', question, 'question');
-    pending.append(asked, thinking, answer); transcript.append(pending);
-    pendingTurn = {article: pending, question: asked, text: question};
-    try {
-      // The scoped agent can answer directly or call tools; no user mode selection.
-      action = 'work';
-      [files, folders] = await Promise.all([list(base() + '/files'), list(base() + '/folders')]);
-      const versions = eligibleFiles().map(file => file.version_id);
-      if (session && (session.base_file_versions.length !== versions.length || session.base_file_versions.some(file => !versions.includes(file.version_id)))) {session = null; delete scope.session;}
-      selected = new Set(versions);
-      if (action === 'work' && (!session || ['failed','cancelled'].includes(session.state))) { session = null; await setAction(); }
-      const profile = action === 'work' ? (window.atlasProjectWorkProfile || window.atlasProjectProfile) : window.atlasProjectProfile;
-      const body = { atlas_ui: true, model: profile, ui_locale: window.atlasProjectLocale.language(), ui_timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, org_id: scope.org, project_id: scope.project, conversation_id: scope.conversation, project_action: action, file_version_ids: [...selected], messages: [{ role: 'user', content: question }], stream: true };
-      if (action === 'work') body.work_session_id = session.id;
-      const response = await request('/v1/chat/completions', { method: 'POST', body, signal: stream.signal });
-      await consume(response, chunk => {
-        if (current !== generation) return;
-        if (chunk.project_id) { liveRequests.add(chunk.request_id); eventRecord(chunk); }
-        const delta = chunk.choices?.[0]?.delta?.content;
-        if (delta) answer.textContent += delta;
-        if (chunk.error) throw new Error(typeof chunk.error === 'string' ? chunk.error : chunk.error.message);
-      });
-      checkScope(current);
-    } catch (error) { if (current === generation) failure(error); }
+    const asked = node('pre', text, 'question');
+    pending.append(asked, thinking, outgoing.answer);
+    outgoing.turn = {article: pending, question: asked, text};
+    sends.add(outgoing); keepUnsent(unsentId(outgoing), text, outgoing.after); unsent.hidden = true;
+    sending = true; sessionLabel.textContent = t('running');
+    // In a conversation the message moves to the transcript at once; the first message of a new
+    // conversation stays in the composer until that conversation opens.
+    if (outgoing.conversation) { input.value = ''; pendingTurn = outgoing.turn; transcript.append(pending); }
+    controls();
+    try { await deliver(outgoing); }
+    catch (error) { if (shown(outgoing)) failure(error); }
     finally {
-      clearInterval(timer); thinking.remove(); pending.classList.remove('atlas-project-turn-running');
-      if (pendingTurn?.article === pending) pendingTurn = null;
-      if (current === generation) {
-        sending = false; configuring = true; controls();
-        try { await refreshTurns(); await replay(); if (session) session = await api(base() + '/work-sessions/' + session.id); [files, folders] = await Promise.all([list(base() + '/files'), list(base() + '/folders')]); await panels(); }
-        finally { if (current === generation) { configuring = false; sessionLabel.textContent = 'Atlas'; controls(); input.focus(); } }
+      clearInterval(timer); thinking.remove(); pending.classList.remove('atlas-project-turn-running'); sends.delete(outgoing);
+      if (outgoing.stopped && !outgoing.accepted) dropUnsent(unsentId(outgoing), text);
+      if (shown(outgoing)) {
+        const current = generation;
+        if (pendingTurn === outgoing.turn) pendingTurn = null;
+        sending = false;
+        // A message the server never accepted is given back: said not sent after a failure, without a word after the person's own stop.
+        if (!outgoing.accepted) { if (!outgoing.stopped) restoreUnsent(); else if (!input.value.trim()) input.value = text; }
+        if (!scope.conversation) { sessionLabel.textContent = 'Atlas'; controls(); }
+        else {
+          configuring = true; controls();
+          try { await refreshTurns(); await replay(); if (session) session = await api(base() + '/work-sessions/' + session.id); [files, folders] = await Promise.all([list(base() + '/files'), list(base() + '/folders')]); await panels(); }
+          finally { if (current === generation) { configuring = false; sessionLabel.textContent = 'Atlas'; controls(); input.focus(); } }
+        }
       }
     }
   }
@@ -1599,6 +1679,8 @@ const atlasId = () =>
       identity = (await host.json()).id; if (!identity) throw new Error(t('signIn'));
       document.getElementById('atlas-project-failure')?.remove();
       for (let i = sessionStorage.length - 1; i >= 0; i--) { const key = sessionStorage.key(i); if (key.startsWith('atlas-project:') && key !== storageKey()) sessionStorage.removeItem(key); }
+      // Unsent messages kept for another account do not stay in this browser.
+      for (let i = localStorage.length - 1; i >= 0; i--) { const key = localStorage.key(i); if (key.startsWith('atlas-project-unsent:') && key !== unsentKey()) localStorage.removeItem(key); }
       installNavigation();
       if (owned || selections().has('project') || selections().has('tasks') || selections().has('atlas_projects')) await mount(); else loadSidebarProjects();
     } catch(error) {showFailure(error);} finally {booting = false;}
