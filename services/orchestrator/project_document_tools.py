@@ -14,7 +14,7 @@ import time
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from packages.doc_render.calculated import COLUMN, MISSING, ROW, Finding, finding
 from packages.doc_render.renderer import RENDERED_SUFFIXES
 from packages.doc_render.schema import Content
@@ -1927,6 +1927,13 @@ def kept_title(tools: Any, path: PurePosixPath, content: Content) -> Content:
     table added to "The Friday Experiment", saved as a numbered copy, came
     titled "Four_Days_Full_Output (4)": a new version titled by its file
     name keeps the title of the version it changes.
+
+    A carried-over title only ever improves the content. A file built by a
+    script often has none (""), and a file from elsewhere may hold one the
+    content contract refuses (a line break, too long): the title of the new
+    content then stays. Refused here, the call failed on a field the model
+    had not written, so it could not correct it and sent the same call again
+    until the turn stopped.
     """
     from packages.doc_render.titles import COPY, in_words
 
@@ -1957,13 +1964,19 @@ def kept_title(tools: Any, path: PurePosixPath, content: Content) -> Content:
         else section
         for section in content.sections
     )
-    return Content.model_validate(
-        {
-            **content.model_dump(),
-            "title": earlier,
-            "sections": [s.model_dump() for s in sections],
-        }
-    )
+    try:
+        return Content.model_validate(
+            {
+                **content.model_dump(),
+                "title": earlier,
+                "sections": [s.model_dump() for s in sections],
+            }
+        )
+    except ValidationError:
+        logging.getLogger(__name__).info(
+            json.dumps({"event": "carried_title_ignored", "characters": len(earlier)})
+        )
+        return content
 
 
 def compacted(raw: bytes) -> int:
