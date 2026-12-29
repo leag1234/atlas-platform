@@ -159,10 +159,10 @@ log = logging.getLogger(__name__)
 EXAMINE_SECONDS = 240.0
 MIN_EXAMINE_SECONDS = 30.0
 OBSERVE_SECONDS = 60.0
-# How long an examination waits for an exam that is still being written,
-# and how long a final answer without any file does.
+# How long an examination waits for an exam that is still being written. A
+# final answer without any file waits for it as long as the turn can then
+# still pay the work it may ask for (Governed._missing).
 EXAM_WAIT_SECONDS = 60.0
-MISSING_WAIT_SECONDS = 20.0
 # Kept from the loop's share of the turn for the last examination and the
 # reply: this much time and cost, at most these shares of the turn's own.
 RESERVE_SECONDS = 180.0
@@ -794,6 +794,10 @@ class Governed(Examination):
         self.repair_from: tuple[float, Decimal] | None = None
         self.repair_stop = ""
         self.missing_handed = False
+        # Why the writer was not asked for a file although none was
+        # delivered and nobody could say that none was expected ("" when it
+        # was asked, or when the exam expects none).
+        self.missing_stop = ""
         # Whether the turn's own guard already carries a missing file
         # (work_delivery.DeliverableGuard), set by the turn.
         self.guarded: Callable[[], bool] = lambda: False
@@ -1325,30 +1329,37 @@ class Governed(Examination):
 
     async def _missing(self, tools: Any, seconds: float) -> str | None:
         """Once, when the exam expects a file, none is delivered and the
-        turn's own guard does not already carry it: the request to deliver."""
+        turn's own guard does not already carry it: the request to deliver.
+        Only the exam says whether a file is expected: one still being
+        written is waited for as long as the turn can then still pay the
+        writing, the publication and the examination of that file."""
         if self.missing_handed or self.guarded():
-            return None
-        if not self.exam.done():
-            # The exam says whether a file is expected: a short wait for it.
-            waiting = time.monotonic()
-            try:
-                await asyncio.wait_for(
-                    asyncio.shield(self.exam),
-                    min(MISSING_WAIT_SECONDS, max(1.0, seconds / 4)),
-                )
-            except Exception:  # noqa: BLE001 - not written in time, or not at all
-                return None
-            finally:
-                self.spent("exam_wait", time.monotonic() - waiting)
-        exam = self._exam_now()
-        said = examiner.person_messages(self.messages)
-        if exam is None or not examiner.deliverable_expected(
-            exam, len(said), self._standing_state()
-        ):
             return None
         from services.orchestrator.code_mode import code_deliverable_pending
         from services.orchestrator.tool_failures import round_affordable
 
+        self.missing_stop = ""
+        if not self.exam.done():
+            if not round_affordable(tools):
+                self._not_asked("envelope")
+                return None
+            wait = min(examiner.EXAM_SECONDS, self._spare(tools, seconds))
+            if wait > 0:
+                waiting = time.monotonic()
+                try:
+                    await asyncio.wait({self.exam}, timeout=wait)
+                finally:
+                    self.spent("exam_wait", time.monotonic() - waiting)
+            if not self.exam.done():
+                self._not_asked("exam_not_ready")
+                return None
+        exam = self._exam_now()
+        if exam is None:
+            self._not_asked("exam_not_written")
+            return None
+        said = examiner.person_messages(self.messages)
+        if not examiner.deliverable_expected(exam, len(said), self._standing_state()):
+            return None
         selection = getattr(tools, "selection", None)
         published = [
             *(getattr(tools, "deliverables", None) or []),
@@ -1360,6 +1371,7 @@ class Governed(Examination):
         ):
             return None
         if not round_affordable(tools):
+            self._not_asked("envelope")
             return None
         self.missing_handed = True
         checks = [
@@ -1372,15 +1384,41 @@ class Governed(Examination):
         ]
         return NOTHING.format(checks=json.dumps(checks, ensure_ascii=False, indent=1))
 
+    def _not_asked(self, reason: str) -> None:
+        """Record why no file is asked for (the event and the record)."""
+        self.missing_stop = reason
+        log.warning(
+            json.dumps({"event": "examiner_missing_not_asked", "reason": reason})
+        )
+
+    @staticmethod
+    def _spare(tools: Any, seconds: float, examination: float = 0.0) -> float:
+        """What is left of the loop's time once a writing round like the last
+        one, its publication and an examination are paid: seconds, or less
+        when the turn's own end is nearer. examination is what the last one
+        took (never counted under the least one is started with)."""
+        from services.orchestrator.project_document_tools import (
+            PUBLISH_RESERVE_SECONDS,
+            REPAIR_MARGIN_SECONDS,
+        )
+
+        deadline = getattr(tools, "turn_deadline", None)
+        writing = getattr(tools, "writing_seconds", None)
+        if isinstance(deadline, (int, float)):
+            seconds = min(seconds, float(deadline) - time.monotonic())
+        return seconds - (
+            (float(writing) if isinstance(writing, (int, float)) else 0.0)
+            + PUBLISH_RESERVE_SECONDS
+            + REPAIR_MARGIN_SECONDS
+            + max(MIN_EXAMINE_SECONDS, examination)
+            + ANSWER_SECONDS
+        )
+
     def affordable(self, tools: Any, examined: Examined) -> bool:
         """Whether the turn can still pay a repair: a writing round and a
         publication (the turn's own test, work_delivery.DeliverableGuard
         .affordable), then an examination like the last one, in time and in
         cost. The reply's own reserve is outside the loop's share."""
-        from services.orchestrator.project_document_tools import (
-            PUBLISH_RESERVE_SECONDS,
-            REPAIR_MARGIN_SECONDS,
-        )
         from services.orchestrator.tool_failures import round_affordable
 
         if not round_affordable(tools):
@@ -1388,14 +1426,10 @@ class Governed(Examination):
         deadline = getattr(tools, "turn_deadline", None)
         writing = getattr(tools, "writing_seconds", None)
         if isinstance(deadline, (int, float)) and isinstance(writing, (int, float)):
-            needed = (
-                float(writing)
-                + PUBLISH_RESERVE_SECONDS
-                + REPAIR_MARGIN_SECONDS
-                + max(MIN_EXAMINE_SECONDS, examined.seconds)
-                + ANSWER_SECONDS
+            left_then = self._spare(
+                tools, float(deadline) - time.monotonic(), examined.seconds
             )
-            if float(deadline) - time.monotonic() < needed:
+            if left_then < 0:
                 return False
         left = getattr(tools, "turn_cost_left", None)
         round_cost = getattr(tools, "round_cost", None)
@@ -2411,6 +2445,7 @@ class Governed(Examination):
             "examinations": len(self.examined),
             "repairs": self.repairs,
             "repair_stop": self.repair_stop,
+            "missing_stop": self.missing_stop,
             "checks_sent_back": dict(self.sent),
             "regressions_sent_back": list(self.regressions),
             "restored": list(self.restored),
@@ -2490,6 +2525,7 @@ class Governed(Examination):
                 examinations=len(self.examined),
                 repairs=self.repairs,
                 repair_stop=self.repair_stop,
+                missing_stop=self.missing_stop,
                 checks_sent_back=sum(self.sent.values()),
                 restored=len(self.restored),
                 not_restored=len(self.not_restored),

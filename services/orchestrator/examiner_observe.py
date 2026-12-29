@@ -22,8 +22,8 @@ out or could not do:
 - a web page: what it shows when opened in a browser without network, its
   fields, what it stores, its errors (Instruments.app: app_render.use);
 - an image: format, size, ratio (image_deliverables.inspect) and main colours;
-- a text or source file: its beginning; a code tree: the run of its tests
-  (Instruments.tests);
+- a text or source file: its beginning (the judge reads the rest by parts:
+  read_text); a code tree: the run of its tests (Instruments.tests);
 - anything else: its size.
 
 Bounds: CELLS non-empty cells per sheet, TEXT characters of running text per
@@ -109,6 +109,11 @@ STATE_ITEMS = 400
 MATERIAL_FILES = 5
 MATERIAL_TEXT = 4000
 MATERIAL_TOTAL = 16_000
+# What the judge reads of a text file by an action: the room the head and the
+# last line of the answer keep, and what is shown around a text it looks for
+# in a line longer than that.
+READ_ROOM = 400
+FOUND_LINE = 400
 STORED_TOLERANCE = 0.005
 COLOURS = 6
 
@@ -829,19 +834,124 @@ def image_text(name: str, content: bytes) -> tuple[str, bool]:
     ), False
 
 
-def plain_text(name: str, content: bytes) -> tuple[str, bool]:
+def _body(content: bytes) -> str:
+    """The text of a file, "" when it is not a text file."""
     try:
         body = content.decode("utf-8-sig")
     except UnicodeDecodeError:
-        body = ""
-    if not body or "\x00" in body:
+        return ""
+    return "" if "\x00" in body else body
+
+
+def plain_text(name: str, content: bytes, readable: bool = False) -> tuple[str, bool]:
+    """The beginning of a text file. readable: the judge can read the rest by
+    an action (a delivered file), and the note of the cut says so."""
+    body = _body(content)
+    if not body:
         return f"FILE {name}: {len(content)} bytes (format not described)", False
     cut = len(body) > SOURCE
+    lines = body.count("\n") + 1
+    note = "\n... (truncated)"
+    if readable:
+        note = (
+            f"\n... (cut in line {body[:SOURCE].count(chr(10)) + 1} of {lines}: the "
+            "rest of this file is not shown here and can be read with the "
+            '"read" action)'
+        )
     return (
-        f"TEXT FILE {name}: {len(body)} characters, {body.count(chr(10)) + 1} lines\n"
+        f"TEXT FILE {name}: {len(body)} characters, {lines} lines\n"
         + body[:SOURCE]
-        + ("\n... (truncated)" if cut else "")
+        + (note if cut else "")
     ), cut
+
+
+def unread_text(files: Sequence[Delivered], observation: Observation) -> bool:
+    """Whether a delivered text file is not shown whole by the observation
+    (cut, or left out of it): something is left to read (read_text)."""
+    whole = {item.name for item in observation.files if not item.cut}
+    return any(
+        kind_of(file.name) == "file" and file.name not in whole for file in files
+    )
+
+
+def read_text(
+    name: str,
+    content: bytes,
+    first: int | None = None,
+    last: int | None = None,
+    find: str | None = None,
+    limit: int = OUTPUT_CHARACTERS,
+) -> str:
+    """A part of a delivered text file with its line numbers, within limit
+    characters: the lines first to last, or the lines where the exact text
+    find stands. What is left out is said."""
+    body = _body(content)
+    if not body:
+        return f"[{name} is not a text file: read cannot show it]"
+    lines = body.split("\n")
+    total = len(lines)
+    room = limit - READ_ROOM - len(name)
+    shown: list[str] = []
+    if find is not None:
+        numbers: list[int] = []
+        number, line_start, position = 1, 0, body.find(find)
+        while position >= 0:
+            number += body.count("\n", line_start, position)
+            line_start = body.rfind("\n", 0, position) + 1
+            if not numbers or numbers[-1] != number:
+                numbers.append(number)
+                line = lines[number - 1].rstrip("\r")
+                if len(line) > FOUND_LINE:
+                    # A long line is shown around the text found in it.
+                    start = max(0, position - line_start - FOUND_LINE // 2)
+                    line = (
+                        f"(from character {start + 1} of {len(line)}) "
+                        + line[start : start + FOUND_LINE]
+                    )
+                line = f"{number}: {line}"
+                if len(line) + 1 <= room:
+                    room -= len(line) + 1
+                    shown.append(line)
+                else:
+                    room = 0
+            position = body.find(find, position + len(find))
+        head = (
+            f"READ {name} ({total} lines): the text is in {len(numbers)} line(s)"
+            if numbers
+            else f"READ {name} ({total} lines): this exact text is nowhere in the file"
+        )
+        left = len(numbers) - len(shown)
+        return "\n".join(
+            [head, *shown, *([f"... {left} more line(s) not shown"] if left else [])]
+        )
+    start = first or 1
+    if start > total:
+        return f"[{name} has {total} lines: there is no line {start}]"
+    stop = min(last or total, total)
+    if stop < start:
+        return '[read "to" comes before "from"]'
+    at = start
+    for line in lines[start - 1 : stop]:
+        line = f"{at}: " + line.rstrip("\r")
+        if len(line) + 1 > room:
+            if not shown:
+                # One line longer than the whole answer: its beginning.
+                shown.append(
+                    line[:room]
+                    + f" ... (cut: {len(line) - room} more characters in this line)"
+                )
+                at += 1
+            break
+        room -= len(line) + 1
+        shown.append(line)
+        at += 1
+    end = at - 1
+    rest = (
+        f"... lines {end + 1} to {total} are not shown here"
+        if end < total
+        else "(end of the file)"
+    )
+    return "\n".join([f"READ {name}: lines {start} to {end} of {total}", *shown, rest])
 
 
 # ---- the material the person provided -------------------------------------------
@@ -943,7 +1053,9 @@ async def _one(
         elif kind == "image":
             text, cut = await asyncio.to_thread(image_text, file.name, file.content)
         else:
-            text, cut = await asyncio.to_thread(plain_text, file.name, file.content)
+            text, cut = await asyncio.to_thread(
+                plain_text, file.name, file.content, True
+            )
     except Exception as error:  # noqa: BLE001 - a file nobody can read is a fact
         missing.codes.append(f"read:{type(error).__name__}")
         return FileObservation(
