@@ -2244,6 +2244,14 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     else if (data.type === "final") {
       s.finals[data.index] = data.text || ""; s.partial = "";
       if (s.live && !s.live.final) s.live = null;
+    } else if (data.type === "revised") {
+      // The language was corrected: these segments take the place of those from there on. None of
+      // them is in a piece yet, so the live text shown for them is replaced in one write.
+      s.finals.length = Math.max(s.base, data.from); s.finals.push(...data.texts);
+      s.closed = s.closed.filter(range => range.to <= data.from); s.live = null;
+      s.partial = data.partial || ""; s.partialAt = performance.now();
+    } else if (data.type === "engine") {
+      s.engine = data.engine; s.audioOut = data.audio_out !== false;
     } else if (data.type === "cleaned") {
       if (data.final) { s.closed.push(data); s.live = null; } else { s.live = data; s.liveAt = performance.now(); }
     } else if (data.type === "transcript") {
@@ -2263,7 +2271,7 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     else if (data.type === "error") { fail((data.code === "local_busy" && data.privacy === "strict") ? "strictBusy" : ERRORS[data.code] || "unavailable"); return; }
     else if (data.type === "done") { complete(); return; }
     render();
-    if (data.type === "partial" || data.type === "final" || data.type === "cleaned") showLive();
+    if (data.type === "partial" || data.type === "final" || data.type === "revised" || data.type === "cleaned") showLive();
   };
   const microphoneError = error => {
     const name = error && error.name;
@@ -2315,7 +2323,8 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     socket.onopen = () => {
       if (s !== current) return;
       // A dictation language only when the user chose one; never the interface language
-      // (English interface, French speech: the provider returned nothing). Else detected.
+      // (English interface, French speech: the provider returned nothing). Else detected:
+      // the languages of the interface and the browser only help when the engine is unsure.
       let chosen = "";
       try { chosen = localStorage.getItem("atlas-dictation-language") || ""; } catch { chosen = ""; }
       const code = /^[a-z]{2}$/.test(chosen) ? chosen : null;
@@ -2325,7 +2334,7 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
       // conversation has no id yet; its level is the pending choice).
       const shown = document.documentElement.dataset.atlasPrivacy;
       const privacy = shown === "strict" || shown === "enhanced" || shown === "standard" ? shown : null;
-      socket.send(JSON.stringify({ type: "start", engine: "auto", dictation_language: code, scope: scope(), chat, privacy, cleanup: true }));
+      socket.send(JSON.stringify({ type: "start", engine: "auto", dictation_language: code, languages: [locale(), ...(navigator.languages || [])], scope: scope(), chat, privacy, cleanup: true }));
       // Audio is sent from the start: the server reads it once its engine is ready.
       capture.port.onmessage = ({ data }) => { if (s === current && (s.state === "starting" || s.state === "live") && socket.readyState === WebSocket.OPEN) socket.send(data.pcm); };
     };

@@ -76,6 +76,10 @@
       if (state.live && !state.live.final) state.live = null;
       if (lastLoud !== null && lastLoud > lastFinalAt) last.textContent = ms(at - lastLoud);
       lastFinalAt = at;
+    } else if (data.type === 'revised') {
+      state.finals.splice(data.from, Infinity, ...data.texts);
+      state.closed = state.closed.filter((range) => range.to <= data.from);
+      state.partial = data.partial || ''; state.live = null;
     } else if (data.type === 'cleaned') {
       if (data.final) { state.closed.push(data); state.live = null; } else { state.live = data; }
     } else if (data.type === 'transcript') {
@@ -111,6 +115,7 @@
         engine: document.getElementById('engine').value,
         // Detected by the engines: the interface language is not the spoken one.
         dictation_language: null,
+        languages: [lang, ...(navigator.languages || [])],
         privacy: document.getElementById('strict').checked ? 'strict' : 'standard',
         cleanup: document.getElementById('cleanup').checked,
       }));

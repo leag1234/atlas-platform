@@ -1,0 +1,67 @@
+# Local speech engine of Atlas dictation, one per instance: atlas-dictation-engine@staging,
+# atlas-dictation-engine@production. Installed by install.sh. No port: a Unix socket each,
+# /run/atlas-dictation-<instance>/engine.sock.
+# The recogniser is third-party native code: it gets no network, no secret, no file but its own
+# models (read-only), no writable path but its socket's directory, and bounded memory and CPU.
+[Unit]
+Description=Atlas local speech engine (%i): tinyasr on a Unix socket, isolated
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/bin/atlas-dictation-engine --models /models --socket /run/atlas-dictation-%i/engine.sock --sessions 16 --cache 6 --preload fr,en,es --prefer en=en-ru-uk
+Restart=always
+RestartSec=1
+
+DynamicUser=yes
+User=atlas-dict-%i
+RuntimeDirectory=atlas-dictation-%i
+RuntimeDirectoryMode=0750
+UMask=0007
+
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateUsers=yes
+PrivateIPC=yes
+# Its release is its whole file system: the static program, the models, nothing of the host.
+RootDirectory=/opt/atlas-dictation/%i
+MountAPIVFS=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+# A crash leaves no copy of what was being said.
+LimitCORE=0
+
+MemoryHigh=800M
+MemoryMax=1000M
+# One allocator arena per few threads: freed session memory is reused, not kept per thread.
+Environment=MALLOC_ARENA_MAX=2
+MemorySwapMax=0
+# Live speech waits for nobody: under load it goes before batch work, within its quota.
+CPUWeight=500
+CPUQuota=250%
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target
