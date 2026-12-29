@@ -812,7 +812,7 @@ const atlasId = () =>
   // the person had answered (production 2026-12-27).
   function approvalDecision(value, finished) {
     if (value.decision !== 'pending') return value.decision;
-    const recorded = session?.id === value.session_id ? (session.pending_approvals || []).find(a => a.id === value.id) : undefined;
+    const recorded = session && session.id === value.session_id ? (session.pending_approvals || []).find(a => a.id === value.id) : undefined;
     if (recorded && recorded.decision !== 'pending') return recorded.decision;
     if (Date.parse((recorded || value).expires_at) <= Date.now()) return 'expired';
     return recorded || !finished || !session ? 'pending' : 'approvalClosed';
