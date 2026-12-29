@@ -106,6 +106,22 @@ def copy_name(relative: str, number: int) -> str:
     return str(path.with_name(f"{path.stem} ({number}){path.suffix}"))
 
 
+def original_name(relative: str) -> str:
+    """The name a numbered copy was made from: copy_name read backwards."""
+    path = PurePosixPath(relative)
+    stem, opened, rest = path.stem.rpartition(" (")
+    number = rest.removesuffix(")")
+    if (
+        opened
+        and stem
+        and rest.endswith(")")
+        and number.isdecimal()
+        and 2 <= int(number) <= MAX_COPIES
+    ):
+        return str(path.with_name(stem + path.suffix))
+    return relative
+
+
 def family(relative: str, taken: Iterable[str]) -> list[str]:
     """The name and its numbered copies that exist, in number order."""
     names = set(taken)

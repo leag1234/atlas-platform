@@ -572,6 +572,16 @@ def structured_units(
                 warnings.append(
                     "Formulas were not evaluated; cached values may be absent or stale; only stored cells are covered"
                 )
+    elif extension == ".pptx":
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            validate_package(archive)
+        # A slide is a page of the deck: the page selectors name it.
+        for index, text in enumerate(office_parts(raw, extension), 1):
+            add(dict(page=index), text)
+        warnings.append(
+            "Each page is a slide: its texts and speaker notes; pictures, charts "
+            "and layout were not extracted"
+        )
     elif extension in {".txt", ".md", ".csv"}:
         for index, text in enumerate(raw.decode("utf-8-sig").splitlines(), 1):
             add(dict(line=index), text)

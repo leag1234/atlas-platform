@@ -608,6 +608,9 @@ class WorkTools(CodeTools):
         # (current_file.py), and compared with the new version before it is
         # claimed.
         self.current_file: Any = None
+        # Every version of the files the conversation delivered, None when it
+        # delivered nothing (file_versions.py).
+        self.file_versions: Any = None
         # The one office format the request names, as a suffix (".docx"), or None.
         self.requested_suffix: str | None = None
         # The request of the turn, read for what a workbook must calculate,

@@ -18,7 +18,12 @@ import yaml
 
 from packages import addressing
 from packages.ports import atlas_ports
-from services.orchestrator import kept_work, refused_files, workspace_copies
+from services.orchestrator import (
+    file_versions,
+    kept_work,
+    refused_files,
+    workspace_copies,
+)
 from services.orchestrator.chat_schema import ChatRequest
 from services.orchestrator.code_tools import CodeTools, WorkTools, declarations
 from services.orchestrator.code_verification import annotate, explicit_tests
@@ -1265,6 +1270,13 @@ async def process_work(
     tools.numbered_copies = bool(request.__dict__.get("numbered_copies"))
     tools.earlier_answers = list(request.__dict__.get("earlier_answers") or [])
     tools.revises_delivered = bool(request.__dict__.get("revises_delivered"))
+    # Every version of the files this conversation delivered (file_versions.py).
+    tools.file_versions = file_versions.given(
+        acquired.get("file_versions"),
+        broker,
+        copies=tools.numbered_copies,
+        answers=tools.earlier_answers,
+    )
     tools.lang = request.lang
     # The person's answer to an approval asked in the conversation (chat_work.py).
     tools.machine_approval = request.__dict__.get("machine_approval")
@@ -1575,6 +1587,7 @@ async def process_work(
                 )
             )
             selection = tools.selection
+            listed_versions = file_versions.offer(tools)
             from packages.privacy import elevate
 
             # The project's level holds for every call of this Work turn.
@@ -1970,6 +1983,7 @@ async def process_work(
                         if tools.current_file is not None
                         else {}
                     ),
+                    **listed_versions,
                     **({"page_budget": page_budget} if page_budget else {}),
                     # What an earlier turn did and the project does not hold.
                     **kept_work.context(tools),

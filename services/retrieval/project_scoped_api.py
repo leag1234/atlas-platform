@@ -1148,6 +1148,20 @@ EXECUTION_SCHEMAS = {
 }
 
 
+def with_file_versions(
+    scope: Any, operation: str, result: tuple[int, Any]
+) -> tuple[int, Any]:
+    """The lease of a Work turn carries the versions of the files its
+    conversation delivered (project_versions.py): read again for a replay, never
+    stored with the answer."""
+    if operation != "acquire":
+        return result
+    from services.retrieval.project_versions import delivered
+
+    found = delivered(scope, result[1]["session"]["conversation_id"])
+    return (result[0], dict(result[1], file_versions=found)) if found else result
+
+
 def execution_dispatch(
     identity: Identity, operation: str, body: bytes, key: str, content_type: str = ""
 ) -> tuple[int, Any]:
@@ -1261,7 +1275,7 @@ def execution_dispatch(
                     raise ProjectError(409, "session_busy")
             if operation == "publish":
                 work.files.deliverable(replay[1]["id"])
-            return replay
+            return with_file_versions(scope, operation, replay)
         if package is not None:
             result = (201, work.files.publish_deliverable(*package))
             scope.remember("POST", path, key, body, result)
@@ -1277,7 +1291,7 @@ def execution_dispatch(
             }[operation](data),
         )
         scope.remember("POST", path, key, body, result)
-        return result
+        return with_file_versions(scope, operation, result)
 
 
 @router.post("/internal/atlas/transcript/{operation}")
