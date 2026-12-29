@@ -25,10 +25,12 @@
 5. A check that could not run is not_proven, never proven: a refused or failed
    model call, an instrument that is not available, a privacy level that
    allows no independent model. A call that failed is made once more when
-   its caller still has the time the failed attempt took (_ask), and the
-   judge may settle checks in any round: what is settled stays when a later
-   round cannot be made, and a round asked again reads only the checks still
-   open, with what its actions already returned.
+   its caller still has the time the failed attempt took (_ask); one whose
+   answer reached its output limit (OutputCut) is not made again as it was:
+   the second attempt runs without the model's own reasoning, with the whole
+   room for the answer. The judge may settle checks in any round: what is
+   settled stays when a later round cannot be made, and a round asked again
+   reads only the checks still open, with what its actions already returned.
 
 Overall (overall): failed when a critical check failed or nothing was
 delivered although a deliverable was asked; partial when a non-critical check
@@ -104,6 +106,9 @@ EXAM_SECONDS = CALL_SECONDS * 2
 # less to do): an attempt that used most of its caller's time is not followed
 # by one that cannot finish, what is settled is concluded at once.
 RETRY_SECONDS = 20.0
+# The output room of a second attempt made because the first one ran out of
+# it: the most the gateway gives a call that writes no file.
+WHOLE_TOKENS = 6000
 # The reason of a result that only restates what earlier turns left: nothing
 # new was delivered, and the latest message asks for no file.
 STANDING_RESULT = "standing_result"
@@ -323,6 +328,20 @@ class Unavailable(Exception):
     cause (a code, never content of the person's messages or files)."""
 
 
+# The cause of a call whose answer reached its output limit.
+OUTPUT_LIMIT = "output_limit"
+
+
+class OutputCut(Exception):
+    """An answer that reached its output limit before it was complete, often
+    before its first word (the model's own reasoning counts against the same
+    limit); cost_eur is what the call cost all the same."""
+
+    def __init__(self, cost_eur: object = None) -> None:
+        super().__init__(OUTPUT_LIMIT)
+        self.cost_eur = cost_eur
+
+
 @dataclass(frozen=True)
 class Reply:
     text: str
@@ -336,7 +355,10 @@ class ModelCaller(Protocol):
     to a vision model (its user message holds a text part and an image part).
     Every role but "look" must answer one JSON object. Raises on any failure
     (Unavailable when the call may not be made at all): a failure is recorded
-    with its cause and never yields "proven". A caller that lets a call still
+    with its cause and never yields "proven". A caller that raises OutputCut
+    when an answer reached max_tokens also takes whole: the call is then made
+    once more with whole=True, for the answer without the model's own
+    reasoning (never given otherwise). A caller that lets a call still
     receiving output run longer than seconds says how long in an optional
     bound(seconds) method."""
 
@@ -710,6 +732,9 @@ def counts(result: Result) -> dict[str, Any]:
             {f"{failed.call}:{failed.cause}" for failed in result.failed_calls}
         ),
         "retries": len(result.retried_calls),
+        "retries_without_reasoning": sum(
+            retried.cause == OUTPUT_LIMIT for retried in result.retried_calls
+        ),
         "retry_causes": sorted(
             {f"{retried.call}:{retried.cause}" for retried in result.retried_calls}
         ),
@@ -732,6 +757,8 @@ def cause_of(error: BaseException) -> str:
     (which may hold content)."""
     if isinstance(error, Unavailable):
         return (str(error) or "unavailable")[:60]
+    if isinstance(error, OutputCut):
+        return OUTPUT_LIMIT
     code = getattr(error, "code", None)
     if isinstance(code, str) and code:
         return code[:60]
@@ -772,8 +799,15 @@ async def _ask(
     attempt is only started with as much time as the first one took: one
     that cannot finish is not made. shorter gives the messages of the second
     attempt when they differ from the first, and lighter the share of the
-    first attempt's work they still ask for (the time needed in proportion)."""
+    first attempt's work they still ask for (the time needed in proportion).
+
+    An answer that reached its output limit would reach it again: what the
+    model spends before it answers depends on the question, and that has not
+    changed. The second attempt then asks for the answer without reasoning and
+    with the whole room; the time the first one took says nothing of it, so
+    only RETRY_SECONDS are needed. Its cost is counted as any call's."""
     started = time.monotonic()
+    settings: dict[str, Any] = {}
     for attempt in range(2):
         attempted = time.monotonic()
         usage.calls += 1
@@ -785,13 +819,19 @@ async def _ask(
         try:
             async with asyncio.timeout(max(seconds, wait) + 5):
                 reply = await model.complete(
-                    role, messages, max_tokens=max_tokens, seconds=seconds
+                    role,
+                    messages,
+                    max_tokens=max_tokens,
+                    seconds=seconds,
+                    **settings,
                 )
         except Unavailable as error:
             usage.failed.append(FailedCall(role, cause_of(error)))
             return None
         except Exception as error:  # noqa: BLE001 - recorded, never raised to the turn
             cause = cause_of(error)
+            if isinstance(error, OutputCut):
+                usage.cost_eur += cost_of(error.cost_eur)
         else:
             if reply.cost_eur.is_finite() and reply.cost_eur > 0:
                 usage.cost_eur += reply.cost_eur
@@ -801,10 +841,15 @@ async def _ask(
         left = again - (time.monotonic() - started)
         took = time.monotonic() - attempted
         needed = took * (min(1.0, max(0.0, lighter)) if shorter is not None else 1.0)
+        if cause == OUTPUT_LIMIT:
+            needed = 0.0
         if attempt or left < max(RETRY_SECONDS, needed):
             usage.failed.append(FailedCall(role, cause))
             return None
         usage.retried.append(FailedCall(role, cause))
+        if cause == OUTPUT_LIMIT:
+            settings = {"whole": True}
+            max_tokens = max(max_tokens, WHOLE_TOKENS)
         seconds = min(seconds, left)
         if shorter is not None:
             messages = shorter()

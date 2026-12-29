@@ -321,6 +321,42 @@ class Workspace:
             "print(json.dumps(restored))\n"
         )
 
+    @staticmethod
+    def carry_of(org: str, project: str, session: str, workspace: str) -> str:
+        """Where the carry of another session of the project is kept."""
+        parts = map(session_key, (org, project, session, workspace))
+        return "/workspace/" + "/".join(parts) + ".carry"
+
+    async def restore_area(self, carries: list[str], area: str) -> bool:
+        """Copy one area of the workspace from the first of these carries that
+        has it; whether one did. The other files of that carry stay where they
+        are: this session starts from its own base files."""
+        if not self.scoped:
+            raise ValueError("scoped_cleanup_required")
+        raw = await self._docker(
+            [
+                "--user",
+                "1000:1000",
+                "--mount",
+                f"type=volume,src={volume()},dst=/workspace",
+            ],
+            "import os, shutil\n"
+            "target='/workspace/" + self.key + "'\n"
+            "found=False\n"
+            "for carry in [" + ",".join(f"'{carry}'" for carry in carries) + "]:\n"
+            "    source=os.path.join(carry, " + repr(area) + ")\n"
+            "    if os.path.isdir(source) and not os.path.islink(carry):\n"
+            "        shutil.copytree(source, os.path.join(target, "
+            + repr(area)
+            + "), symlinks=True, dirs_exist_ok=True)\n"
+            "        found=True\n"
+            "        break\n"
+            "print('restored' if found else 'none')\n",
+            b"",
+            120,
+        )
+        return raw.strip() == b"restored"
+
     async def cleanup(self, keep_carry: bool = False) -> None:
         """Remove every worker and scratch generation for this authorized session."""
         if not self.scoped:

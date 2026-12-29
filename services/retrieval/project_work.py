@@ -17,6 +17,10 @@ from services.retrieval.project_store import Scope
 from services.retrieval.project_work_contract import validate
 
 
+# The earlier sessions of a conversation whose workspace a new one may resume.
+EARLIER_SESSIONS = 5
+
+
 def now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -322,7 +326,32 @@ class Work:
         )
         self.save_lease(value["id"], row)
         self.files.save(value)
-        return dict(session=self.get(value["id"]), cleanup_required=False)
+        return dict(
+            session=self.get(value["id"]),
+            cleanup_required=False,
+            earlier=self.earlier(value),
+        )
+
+    def earlier(self, value: dict[str, Any]) -> list[dict[str, str]]:
+        """The sessions this member had before this one in the conversation,
+        latest first: each new version of a file opens another session, and so
+        does a turn that failed, while the work goes on (kept_work.py)."""
+        rows = self.db.execute(
+            "SELECT data->>'id' AS session, data->>'workspace_id' AS workspace FROM atlas_projects.resources WHERE org_id=%s AND project_id=%s AND kind='work_session' AND data->>'conversation_id'=%s AND data->>'initiator_member_id'=%s AND id<>%s ORDER BY data->>'updated_at' DESC LIMIT %s",
+            (
+                self.org,
+                self.project,
+                value["conversation_id"],
+                self.scope.identity.member,
+                value["id"],
+                EARLIER_SESSIONS,
+            ),
+        ).fetchall()
+        return [
+            dict(session=str(row["session"]), workspace=str(row["workspace"]))
+            for row in rows
+            if row["session"] and row["workspace"]
+        ]
 
     def fence(
         self, data: dict[str, Any], *, cleanup: bool = False

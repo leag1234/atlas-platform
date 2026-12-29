@@ -125,6 +125,39 @@ class ProjectWorkTests(ProjectIsolationTests):
         data.update(changes)
         return self.broker("turn", data)
 
+    def test_a_session_is_told_the_ones_before_it_in_its_conversation(self) -> None:
+        def opened(conversation: str, role: str = "editor") -> dict[str, Any]:
+            response = self.request(
+                "POST",
+                self.project_path() + "/work-sessions",
+                role,
+                dict(conversation_id=conversation, folder_ids=[], base_versions=[]),
+            )
+            self.assertEqual(response.status_code, 201, response.text)
+            return dict(response.json())
+
+        first = self.session
+        elsewhere = self.request(
+            "POST",
+            self.project_path() + "/conversations",
+            "editor",
+            dict(title="Another subject"),
+        ).json()["id"]
+        opened(elsewhere)
+        # Another member's session of the same conversation is not this one's.
+        opened(self.conversation, "owner")
+        second = opened(self.conversation)
+        self.session = opened(self.conversation)
+        acquired = self.acquire()
+        self.assertEqual(acquired.status_code, 200, acquired.text)
+        self.assertEqual(
+            acquired.json()["earlier"],
+            [
+                dict(session=session["id"], workspace=session["workspace_id"])
+                for session in (second, first)
+            ],
+        )
+
     def test_canonical_conversation_work_uses_one_lease_reservation(self) -> None:
         conversation = self.request(
             "POST",

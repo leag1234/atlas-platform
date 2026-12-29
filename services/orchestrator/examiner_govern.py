@@ -80,6 +80,14 @@ turn's time and budget allow; the state of the work survives a failed turn.
   error) is never reported proven unless the examination read the bytes
   that are delivered and proved every critical check of the files with no
   disputed one (_proof_withheld; the record says why in proof_withheld).
+- A turn one of its limits stopped keeps what it did. Nothing was examined
+  yet: the bytes it leaves are examined first, on the reserve, then the person
+  is asked to approve each changed file, once, as at the end of a finished
+  turn (before_save). When nobody could judge them (the judge failed, no time,
+  no exam), what was delivered is delivered, not verified: the turn ends
+  completed, and code says why the work stopped, what its last test run gave
+  and that nothing else was verified (_stands). "Nothing usable" is said only
+  of a turn that left nothing.
 - A turn that delivered nothing new while an earlier examined result of the
   session exists says what is true of the files that exist (Standing): first
   that the request was not carried out and that the project files are as
@@ -191,6 +199,9 @@ REPLY_SECONDS = 60.0
 # attempt of a call that failed is made without it, the whole room for the
 # reply.
 REPLY_TOKENS = 6000
+# The share of what a stopped turn has left that its examination leaves to the
+# person's approvals, at most APPROVAL_SECONDS.
+APPROVAL_SHARE = 1 / 3
 # The least time a second attempt of the reply is started with.
 REPLY_AGAIN_SECONDS = 20.0
 DRAFT_CHARACTERS = 12000
@@ -314,8 +325,8 @@ STATE = (
 NOT_APPLIED = (
     "The checks above were judged on the changed versions of these files. "
     "Those versions were not applied: each project file is as it was before "
-    "the change. A changed version still exists only where the workspace "
-    "holds it; otherwise it has to be made again from the project file."
+    "the change. The changed versions that were kept are listed in kept_work, "
+    "with where they are; any other has to be made again from the project file."
 )
 # The person's earlier messages a later turn's history does not hold, because
 # their turns did not complete: what the work is about.
@@ -397,8 +408,12 @@ class Closing:
     # True when the evidence decides and nothing usable was delivered: the
     # only case in which the examiner ends the turn failed.
     nothing_usable: bool = False
+    # True when nobody could judge what a stopped turn delivered: the files
+    # are delivered all the same, and text says that they are not verified.
+    stands: bool = False
     # The outcome the person is told, beside the examiner's own state:
-    # "proven", "delivered_with_open_checks", "nothing_usable", "nothing_new"
+    # "proven", "delivered_with_open_checks", "delivered_not_verified" (stands),
+    # "nothing_usable", "nothing_new"
     # (nothing delivered in this turn, the files an earlier turn left stand
     # as they were examined), or "own" when the turn's own outcome stands.
     reported: str = "own"
@@ -598,6 +613,42 @@ def standing_block(language: str, standing: Standing, stopped: str = "") -> str:
     return "\n".join(lines)
 
 
+def last_test_run(tools: Any) -> dict[str, str] | None:
+    """What the turn's last test command gave ("passed", "failed", or
+    "not_run" when its result proves nothing for the files as they are now),
+    or None when it ran none."""
+    from services.orchestrator.code_verification import Verification
+
+    found = getattr(tools, "verification", None)
+    if not isinstance(found, Verification):
+        return None
+    status = found.status()
+    if status.command is None:
+        return None
+    return {
+        "status": status.status,
+        "command": status.command[:STATE_EVIDENCE_CHARACTERS],
+        "note": status.reason,
+    }
+
+
+def plan_of(tools: Any) -> list[dict[str, str]]:
+    """The writer's own plan as it stood, each step with its status."""
+    try:
+        listed = tools.workspace.metadata().get("plan")
+    except Exception:  # noqa: BLE001 - the state is told without it
+        return []
+    return [
+        {
+            key: str(value)[:STATE_EVIDENCE_CHARACTERS]
+            for key, value in step.items()
+            if isinstance(value, str)
+        }
+        for step in (listed if isinstance(listed, list) else [])[:20]
+        if isinstance(step, dict)
+    ]
+
+
 def state_of_work(previous: dict[str, Any] | None) -> str:
     """The compact state the next turn starts with, from the stored result
     of the session's latest turn ("" when it holds nothing to resume)."""
@@ -661,6 +712,16 @@ def state_of_work(previous: dict[str, Any] | None) -> str:
         "checks_not_proven": unproven,
         **({"previous_turn_ended": ended} if ended else {}),
         **({"previous_turn_stopped_because": stopped} if stopped else {}),
+        **(
+            {"last_test_run": previous["last_test_run"]}
+            if previous.get("last_test_run")
+            else {}
+        ),
+        **(
+            {"plan_when_it_ended": previous["plan"]}
+            if previous.get("plan") and (stopped or ended)
+            else {}
+        ),
         **(
             {
                 "changes_not_applied_to_the_project_files": unapplied,
@@ -1134,7 +1195,12 @@ class Governed(Examination):
         delivered. Returns what the writer must repair (the loop goes on) or
         None (the answer is accepted), and what the examination cost. Never
         raises (a cancellation of the turn goes through)."""
+        from services.orchestrator import kept_work
+
         step: str | None = None
+        # A turn that only answers leaves what an earlier one kept as it is:
+        # it is no part of what this one delivers.
+        kept_work.worked(tools, len(executed))
         if self.repairing is not None:
             # What the writer took to answer the last repair request.
             self.spent("repair", time.monotonic() - self.repairing)
@@ -1763,7 +1829,7 @@ class Governed(Examination):
         self._account(model)
         self.idle, self.unable = False, not closing.decides
         self.closing = closing
-        if closing.decides:
+        if closing.decides or closing.stands:
             self._tell_plan(closing.reported)
         return closing
 
@@ -1813,7 +1879,15 @@ class Governed(Examination):
             )
         )
         if not examiner.judged(final.result):
-            return Closing(state, block=block, restored=list(self.restored))
+            stands = self._stands(tools, final)
+            return Closing(
+                state,
+                block=block,
+                restored=list(self.restored),
+                stands=stands,
+                text=self._stopped_text(tools, stopped_words) if stands else None,
+                reported="delivered_not_verified" if stands else "own",
+            )
         # What the person is told follows what they received: a delivered
         # file with failed checks is a delivery, said with its failures.
         usable_result = usable(final)
@@ -1863,6 +1937,33 @@ class Governed(Examination):
             if standing is not None
             else "nothing_usable",
         )
+
+    def _stands(self, tools: Any, final: Examined) -> bool:
+        """Whether a turn that stopped by itself delivered something although
+        nobody could judge it: a new file, or a change that is applied."""
+        if not self.stop_reason:
+            return False
+        unreadable = {item.name for item in final.result.observed if item.unreadable}
+        return any(
+            file.state in {"", "applied"} and file.name not in unreadable
+            for file in received(self.delivered_now(tools))
+        )
+
+    def _stopped_text(self, tools: Any, stopped_words: str) -> str:
+        """What the person reads of a stopped turn nobody could judge, written
+        by code: why it stopped, that what it did is delivered, and what its
+        last test run gave when it ran one."""
+        from packages.addressing import addressed_table
+        from services.orchestrator.work_progress import PLAN_LABELS
+
+        words = addressed_table(
+            PLAN_LABELS.get(self.language, PLAN_LABELS["en"]), self.language
+        )
+        text = str(words["stopped_delivered"]).format(reason=stopped_words)
+        tests = last_test_run(tools)
+        if tests is not None:
+            text += " " + str(words["stopped_tests_" + tests["status"]])
+        return text
 
     def _proof_withheld(self, tools: Any, final: Examined) -> str:
         """Why a result may not be reported proven although the examiner's
@@ -1917,16 +2018,69 @@ class Governed(Examination):
             return examined
         return await self.examine(tools, model, min(examine_seconds(), seconds), files)
 
-    async def before_save(self, tools: Any, seconds: float, done: bool) -> None:
-        """The work is over and nothing is saved or asked yet. The version
-        the loop ended on is replaced by an earlier one of this turn that
-        proved more critical checks; then the person is asked, once, to
-        approve each held version (propose), for the bytes the examiner read.
-        A turn that stopped asks nothing: its held versions are recorded as
-        not applied. Never raises (a cancellation goes through)."""
+    def held_versions(self) -> dict[str, bytes]:
+        """The new versions of project files still held, by project path."""
+        return {
+            target: bytes(proposal.document.content)
+            for target, proposal in self.proposals.items()
+        }
+
+    def approvals_time(self, seconds: float) -> float:
+        """What the approvals of the save may take of the time left: the
+        examination that is still to come, or the reply alone when it is
+        made, keeps its own."""
+        kept = min(REPLY_SECONDS, max(0.0, seconds) / 3)
+        return max(0.0, seconds - kept)
+
+    async def _examine_stopped(
+        self, tools: Any, model: Any, seconds: float, cost_left: Decimal
+    ) -> None:
+        """The examination of what a stopped turn leaves, before anything is
+        saved or asked: the loop ended without one. The reply and the
+        person's approvals keep their share of the time."""
+        files = await self.files_now(tools)
+        if not self.available or not files or cost_left < MIN_EXAMINE_EUR:
+            return
+        asks = getattr(tools, "approvals_unattended", False) is not True and any(
+            file.state for file in received(files)
+        )
+        seconds -= min(REPLY_SECONDS, seconds / 3) + (
+            min(APPROVAL_SECONDS, seconds * APPROVAL_SHARE) if asks else 0.0
+        )
+        if seconds < MIN_EXAMINE_SECONDS:
+            return
+        examined = await self.examine(
+            tools, model, min(examine_seconds(), seconds), files
+        )
+        if examined.result.state not in UNDECIDED:
+            self.settled = examined
+
+    async def before_save(
+        self,
+        tools: Any,
+        seconds: float,
+        done: bool,
+        *,
+        model: Any = None,
+        cost_left: Decimal = Decimal(0),
+    ) -> None:
+        """The work is over and nothing is saved or asked yet. What a turn
+        that stopped leaves is examined first. The version the loop ended on
+        is replaced by an earlier one of this turn that proved more critical
+        checks; then the person is asked, once, to approve each held version
+        (propose), for the bytes the examiner read, whatever ended the work: a
+        version there is no time left to ask about is recorded as not applied,
+        and kept (kept_work.py). Never raises (a cancellation goes through)."""
         if self.repairing is not None:
             self.spent("repair", time.monotonic() - self.repairing)
             self.repairing = None
+        began = time.monotonic()
+        if not done:
+            try:
+                await self._examine_stopped(tools, model, seconds, cost_left)
+            except Exception as error:  # noqa: BLE001 - examined at the close
+                log.warning("examiner_stopped_unread error=%s", type(error).__name__)
+        seconds -= time.monotonic() - began
         try:
             await self._best_before_save(tools, seconds)
         except Exception as error:  # noqa: BLE001 - the last version stays
@@ -1934,14 +2088,12 @@ class Governed(Examination):
         from services.orchestrator import examiner_turn
 
         asking = time.monotonic()
-        deadline = time.monotonic() + seconds
+        deadline = time.monotonic() + self.approvals_time(seconds)
         for target, proposal in list(self.proposals.items()):
             content = proposal.document.content
             preview = proposal.document.preview
             left = deadline - time.monotonic()
-            cause = "" if done else "turn_stopped"
-            if done and left < MIN_APPROVAL_SECONDS:
-                cause = "turn_time"
+            cause = "turn_time" if left < MIN_APPROVAL_SECONDS else ""
             if not cause:
                 try:
                     await self._ask_and_publish(
@@ -2487,6 +2639,9 @@ class Governed(Examination):
             # Every message of the person in this work, failed turns included.
             "person_messages": examiner.person_messages(self.messages),
             "stop_reason": self.stop_reason,
+            # What the next turn is told of the work beside its checks.
+            "last_test_run": last_test_run(tools),
+            "plan": plan_of(tools),
             "conversation": self.conversation,
             "decides": bool(self.closing is not None and self.closing.decides),
             # What the person was told, beside the examiner's own state, and
