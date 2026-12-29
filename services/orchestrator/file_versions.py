@@ -469,6 +469,15 @@ def of(tools: Any) -> FileVersions | None:
     return found if isinstance(found, FileVersions) else None
 
 
+def delivered_here(tools: Any, folder_id: str, path: str) -> bool:
+    """Whether this conversation delivered or changed the file of this place."""
+    versions = of(tools)
+    return versions is not None and any(
+        (file.latest.folder_id, file.latest.name) == (folder_id, path)
+        for file in versions.files
+    )
+
+
 def offer(tools: Any) -> dict[str, Any]:
     """The part of the turn's context that holds the list, {} without one. The
     reading tools are then offered by every group that delivers files, and the

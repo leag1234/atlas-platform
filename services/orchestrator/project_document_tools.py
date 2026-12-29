@@ -2423,8 +2423,9 @@ def revision_target(
     (revises_delivered) changes the file of the same format its answers
     linked last. In project mode, the model names the file: a regeneration
     or an in-place edit under the path of a delivered file of the project
-    is its next version (docs/17, section 12, item 20). A created file, a
-    free path or another format is a new file.
+    is its next version (docs/17, section 12, item 20), and so is anything
+    published under the path of a file this conversation delivered. A free
+    path or another format is a new file.
     """
     from services.orchestrator.chat_file_names import (
         delivered_file,
@@ -2464,11 +2465,22 @@ def revision_target(
         )
         if target is not None:
             return target
-    if getattr(tools, "numbered_copies", False) or strategy == "created":
+    if getattr(tools, "numbered_copies", False):
         # The chat project is shared by all of a person's conversations: a
         # taken name there is another conversation's file, never this one.
         return None
-    return str(path) if folder_id + "/" + str(path) in existing else None
+    if folder_id + "/" + str(path) not in existing:
+        return None
+    if strategy == "created":
+        # What the tool takes when the model says nothing. Under the name of a
+        # file this conversation delivered it is that file's next version: a
+        # copy "-2" left the person with the old content under the name they
+        # know. The name of a file from elsewhere still gives a new file.
+        from services.orchestrator import file_versions
+
+        if not file_versions.delivered_here(tools, folder_id, str(path)):
+            return None
+    return str(path)
 
 
 # The time an approval given on the person's behalf keeps before the deadline.
