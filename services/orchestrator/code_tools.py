@@ -532,6 +532,42 @@ async def wait_for_approval(
     return decision
 
 
+def measurement(output: dict[str, Any]) -> dict[str, Any] | None:
+    """A limit's measurement as the event contract carries it: two finite,
+    non-negative numbers and their unit (steps are counted as calls). The
+    loop gives an amount of money as text, exact to the cent: it is a number
+    here. None when a value is no number: the event then goes without it."""
+    import math
+
+    numbers: list[int | float] = []
+    for name in ("measured", "limit"):
+        value = output[name]
+        if isinstance(value, (str, Decimal)):
+            try:
+                value = float(Decimal(str(value)))
+            except (ArithmeticError, ValueError):
+                return None
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value < 0
+        ):
+            return None
+        numbers.append(value)
+    unit = "calls" if output["unit"] == "steps" else output["unit"]
+    return {"measured": numbers[0], "limit": numbers[1], "unit": unit}
+
+
+def event_lost(status: int) -> bool:
+    """Whether a refusal of the project service concerns one event only: the
+    event itself is refused (its shape or its size), or the service did not
+    answer. Such an event is lost and the turn goes on. A refusal about the
+    turn's own authority (identity, session, lease, cancellation) is not: it
+    ends the turn as before."""
+    return status in (413, 422) or status >= 500
+
+
 class WorkTools(CodeTools):
     """Adapt existing tool events once, before retrieval allocates durable sequences."""
 
@@ -671,11 +707,9 @@ class WorkTools(CodeTools):
         if kind == "tool":
             mapped["tool_result"] = json.dumps(output, ensure_ascii=False)[:16000]
         if kind == "limit" and {"measured", "limit", "unit"} <= output.keys():
-            mapped["measurement"] = {
-                k: output[k] for k in ("measured", "limit", "unit")
-            }
-            if mapped["measurement"]["unit"] == "steps":
-                mapped["measurement"]["unit"] = "calls"
+            measured = measurement(output)
+            if measured is not None:
+                mapped["measurement"] = measured
         event = dict(
             org_id=self.execution.broker.org,
             project_id=self.execution.broker.project,
@@ -695,9 +729,33 @@ class WorkTools(CodeTools):
             error=None,
             output=mapped,
         )
-        result = await self.execution.broker.call(
-            "events", dict(self.execution.fence(), progress=[event], audit=[])
-        )
+        from services.retrieval.project_identity import ProjectError
+
+        try:
+            result = await self.execution.broker.call(
+                "events", dict(self.execution.fence(), progress=[event], audit=[])
+            )
+        except ProjectError as error:
+            if not event_lost(error.status):
+                raise
+            # An event that cannot be stored never fails the turn: it is
+            # lost, said here with its code (no content), and the turn goes
+            # on to its examination, its delivery and its answer.
+            logging.getLogger(__name__).warning(
+                json.dumps(
+                    {
+                        "event": "work_event_not_emitted",
+                        "type": kind,
+                        "tool": event["tool"]
+                        if isinstance(event["tool"], str)
+                        else None,
+                        "status": event["status"],
+                        "code": str(error.body.get("error") or ""),
+                        "http_status": error.status,
+                    }
+                )
+            )
+            return
         for persisted in result["events"]:
             if self.sink:
                 await self.sink({"project": persisted})

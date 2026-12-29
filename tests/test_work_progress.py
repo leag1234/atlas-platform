@@ -127,6 +127,13 @@ class WorkProgressMappingTests(unittest.TestCase):
             progress.phase("preparing"),
             ("work_step", "Préparation de l’espace de travail…"),
         )
+        # The first status of a turn, stored before its workspace is prepared,
+        # changes nothing here: a document turn keeps preparing too.
+        self.assertIsNone(progress.step({"type": "workspace", "status": "running"}))
+        document = WorkProgress("fr", lambda: True)
+        document.phase("preparing")
+        self.assertIsNone(document.step({"type": "workspace", "status": "running"}))
+        self.assertTrue(document.preparing)
         # The engine still starts after the workspace event: the status stays.
         self.assertIsNone(progress.step({"type": "workspace", "status": "completed"}))
         self.assertIsNone(
