@@ -15,6 +15,9 @@ from unittest.mock import AsyncMock, patch
 from packages.text_deliverables import (
     TEXT_MIMES,
     TextDeliverableError,
+    irregular_table,
+    plain_text,
+    stored_text,
     validate_text,
     visible_text,
 )
@@ -47,6 +50,26 @@ class TextValidationTests(unittest.TestCase):
                 with self.assertRaises(TextDeliverableError) as caught:
                     validate_text(raw, suffix)
                 self.assertEqual(caught.exception.code, code)
+
+    def test_text_is_known_by_its_content(self) -> None:
+        for raw in (b"all:\n\ttrue\r\n", "été".encode(), b"\x1b[1mok", b""):
+            self.assertTrue(plain_text(raw))
+        for raw in (b"\x00\x01", b"\x7fELF\x02", b"\xff\xfe", b"a\x00b"):
+            self.assertFalse(plain_text(raw))
+
+    def test_a_table_that_is_not_regular_is_kept_and_read_as_it_is(self) -> None:
+        for raw, code in (
+            (b"a,b\n1,2,3\n", "csv_inconsistent_columns"),
+            (b'a,b\n"1,2\n', "csv_parse_error"),
+        ):
+            self.assertEqual(stored_text(raw, ".csv"), raw.decode())
+            self.assertEqual(visible_text(raw.decode(), ".csv"), raw.decode())
+            found = irregular_table(raw, ".csv")
+            assert found is not None
+            self.assertEqual(found.code, code)
+            self.assertIsNone(irregular_table(raw, ".txt"))
+        self.assertIsNone(irregular_table(b"a,b\n1,2\n", ".csv"))
+        self.assertIsNone(irregular_table(b"\xff", ".csv"))
 
     def test_visible_text_for_source_coverage(self) -> None:
         self.assertEqual(
@@ -104,8 +127,9 @@ class RetrievalReopenTests(unittest.TestCase):
         )
         self.assertEqual(reopen_artifact(b"a,b\n1,2\n", ".csv"), b"a,b\n1,2\n")
         for raw, suffix, code in (
-            (b"a,b\n1\n", ".csv", "csv_inconsistent_columns"),
             (b"\xc3(", ".txt", "text_not_utf8"),
+            (b"a,b\n\xc3(\n", ".csv", "text_not_utf8"),
+            (b"<g>", ".svg", "svg_not_well_formed"),
             (b"   ", ".md", "text_empty"),
         ):
             with self.assertRaises(ProjectError) as caught:
@@ -125,6 +149,9 @@ class WorkToolTests(unittest.TestCase):
         self.assertEqual(document.content, document.preview)
         self.assertEqual(hashlib.sha256(document.content).hexdigest(), document.sha256)
         self.assertEqual(document.content, b"# Notes\n\nOwn text\n")
+        # A table the workspace holds is published as it is.
+        held = text_document("a,b\n1\n", ".csv", written=False)
+        self.assertEqual(held.content, b"a,b\n1\n")
         plain = text_document("Own text", ".txt")
         self.assertEqual(plain.content, b"Own text")
         table = text_document("item\nOther\n", ".csv")

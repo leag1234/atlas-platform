@@ -45,7 +45,12 @@ from pathlib import PurePosixPath
 from typing import Any, NamedTuple
 from uuid import uuid4
 
-from packages.text_deliverables import CODE_BASENAMES, CODE_MIMES, TEXT_CHARACTER_LIMIT
+from packages.text_deliverables import (
+    CODE_BASENAMES,
+    CODE_MIMES,
+    TEXT_CHARACTER_LIMIT,
+    plain_text,
+)
 from services.orchestrator import kept_work, refused_files, workspace_copies
 
 IMAGE_MIMES = {
@@ -161,13 +166,13 @@ def valid_image(path: str, content: bytes) -> bool:
     suffix = PurePosixPath(path).suffix.lower()
     if suffix not in IMAGE_MIMES:
         return False
-    try:
-        from PIL import Image
+    from PIL import Image
 
+    try:
         with Image.open(io.BytesIO(content)) as image:
             image.verify()
         return True
-    except (OSError, ValueError):
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         return False
 
 
@@ -206,6 +211,16 @@ def cache_reason(path: str) -> str | None:
     return None
 
 
+def tool_directories(contents: Iterable[str]) -> set[str]:
+    """The workspace directories a tool keeps for itself, by the marker it
+    leaves there: a cache (CACHEDIR.TAG) or a Python environment."""
+    return {
+        str(PurePosixPath(name).parent)
+        for name in contents
+        if PurePosixPath(name).name in ("CACHEDIR.TAG", "pyvenv.cfg")
+    } - {"."}
+
+
 def skip_reason(path: str, content: bytes) -> str | None:
     """Why a new file is not saved, or None when it is publishable. Whether
     the store then accepts what it holds is refused_files.verdict."""
@@ -216,7 +231,12 @@ def skip_reason(path: str, content: bytes) -> str | None:
             return None
         if office_preview(path, content) is not None:
             return None
-        return "type"
+        from services.retrieval.project_files import PUBLICATION_MIMES
+
+        # A file of no known format is kept when it is text by its content.
+        known = PurePosixPath(path).suffix.lower() in PUBLICATION_MIMES
+        if known or not plain_text(content):
+            return "type"
     try:
         text = content.decode("utf-8")
     except UnicodeDecodeError:
@@ -681,11 +701,15 @@ async def _export_and_save_new_files(
         list(folders["items"])
     )
     copies_delivered = only_picture_copies(tools, new_paths, report["modified"])
+    kept_by_tools = tool_directories(contents)
     for path in new_paths:
         if use_evidence.harness_file(path):
             # What the instruments wrote while the agent used a file (pages
             # drawn, for example): the harness's, never a project file.
             report["skipped"].append({"path": path, "reason": "harness_area"})
+            continue
+        if not kept_by_tools.isdisjoint(map(str, PurePosixPath(path).parents)):
+            report["skipped"].append({"path": path, "reason": "cache"})
             continue
         placed = place(path, set(folders_by_id), default)
         if placed is None:
@@ -989,7 +1013,7 @@ def opens(name: str, content: bytes) -> bool:
     if suffix in IMAGE_MIMES:
         return valid_image(name, content)
     if not allowed_type(name):
-        return office_preview(name, content) is not None
+        return skip_reason(name, content) != "type"
     try:
         text = content.decode("utf-8")
         if suffix == ".py":
@@ -1076,7 +1100,7 @@ async def save_modified_files(
                     }
                 )
             continue
-        if not allowed_type(str(entry.get("relative_path"))):
+        if skip_reason(str(entry.get("relative_path")), content) == "type":
             report.setdefault("not_saved", []).append({"path": path, "reason": "type"})
             note_change(report, entry, content, "type", path=path)
             continue

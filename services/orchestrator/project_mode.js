@@ -1175,9 +1175,12 @@ const atlasId = () =>
   async function previewSource(file, src) {
     const current = generation, response = await request(src);
     const text = await response.text(); checkScope(current);
+    await showSource(text, file.relative_path);
+  }
+  async function showSource(text, title) {
     const longest = Math.max(0, ...(text.match(/`+/g) || []).map(run => run.length));
     const fence = '`'.repeat(Math.max(3, longest + 1));
-    await window.atlasSideView.open({ kind:'markdown', content:`${fence}\n${text}\n${fence}`, title:file.relative_path, readOnly:true });
+    await window.atlasSideView.open({ kind:'markdown', content:`${fence}\n${text}\n${fence}`, title, readOnly:true });
   }
   async function previewFile(file) {
     const src = projectURL(base() + '/files/' + file.id + '/content?version=' + file.version_id);
@@ -1187,6 +1190,7 @@ const atlasId = () =>
     if (kind) { await window.atlasSideView.open({ kind, src, title:file.relative_path }); return; }
     const item = panelData?.deliverables.find(item => item.file_version_id === file.version_id);
     if (item) { await previewDeliverable(item); return; }
+    if (/^(?:png|jpe?g|webp|gif|svg)$/.test(suffix)) { await window.atlasSideView.open({ kind:'image', src, title:file.relative_path }); return; }
     say(t('previewUnavailable'));
     const link = node('a', t('download')); link.href = src; link.download = file.relative_path; notice.append(' ', link);
   }
@@ -1196,12 +1200,15 @@ const atlasId = () =>
     const produced = files.find(file => file.version_id === item.file_version_id);
     if (produced && /\.html?$/i.test(produced.relative_path)) { await previewFile(produced); return; }
     if (produced && sourceSuffixes.has(produced.relative_path.split('.').pop().toLowerCase())) { await previewFile(produced); return; }
-    const src = projectURL(base() + '/deliverables/' + item.id + '/preview');
+    const src = projectURL(base() + '/deliverables/' + item.id + '/preview'), title = produced?.relative_path || item.relative_path || t('preview');
+    if ((item.mime || '').startsWith('image/')) { await window.atlasSideView.open({ kind:'image', src, download:projectURL(item.download_route), title }); return; }
     const current = generation, response = await request(src);
     const type = response.headers.get('content-type') || '';
     if (type.startsWith('application/pdf')) await window.atlasSideView.open({ kind:'pdf', src, title:t('preview') });
     // An HTML deliverable is a page or an app: run it in the sandboxed frame, not as Markdown text.
     else if (type.startsWith('text/html')) { const content = await response.text(); checkScope(current); await window.atlasSideView.open({ kind:'html', content, title:item.relative_path || t('preview') }); }
+    // A file of no known format is kept as the text it is: shown as such, never read as Markdown.
+    else if (item.mime === 'text/plain' && produced && !/\.txt$/i.test(produced.relative_path)) { const content = await response.text(); checkScope(current); await showSource(content, title); }
     else { const content = await response.text(); checkScope(current); await window.atlasSideView.open({ kind:'markdown', content, title:t('preview'), readOnly:true }); }
   }
   function hostMain() {

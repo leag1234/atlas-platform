@@ -26,6 +26,11 @@ turn wrote:
 
 A project file the turn changed is not concerned: its new version is stored
 without this check of its content.
+
+A file the project keeps although something in it looks wrong (a CSV that is
+no regular table: it may be what the file is for) is a warning, not a refusal:
+said by the file tool's note, and to the examiner with the file
+(examiner_observe), and nothing is sent back for it.
 """
 
 from __future__ import annotations
@@ -46,6 +51,8 @@ log = logging.getLogger(__name__)
 NOTE_SECONDS = 20.0
 # Reading the workspace before the turn ends.
 EXPORT_SECONDS = 70.0
+# Refused for what the file is, not for something in it: nothing to correct.
+NOT_CORRECTABLE = "unsupported_format"
 # Files named in one message or answer, at most.
 FILES_SAID = 20
 
@@ -53,6 +60,10 @@ NOTE = (
     "The file is written in the workspace, but as it is the project would not "
     "store it when the turn ends, and the person would not receive it: "
     "{reason}. Correct it now, unless it has to be exactly like this."
+)
+WARNED = (
+    "The file is written, and the project will store it as it is; {reason}. "
+    "Correct it if this is not intended."
 )
 HAND_BACK = (
     "The turn is about to end and the project would not store these files of "
@@ -112,44 +123,56 @@ class Refused:
 @dataclass(frozen=True)
 class Verdict:
     """What the save does with a new file: skip says why it is left out (the
-    report's reason), refused what the turn is told of it, and preview is what
-    the store keeps beside a file it accepts."""
+    report's reason), refused what the turn is told of it, preview what the
+    store reads of a file it accepts, and warning what looks wrong in it."""
 
     skip: str | None = None
     refused: Refused | None = None
     preview: bytes = b""
+    warning: str = ""
+
+
+def warning(name: str, content: bytes) -> str:
+    """What looks wrong in a file the project stores all the same, or ""."""
+    from packages.text_deliverables import irregular_table
+
+    found = irregular_table(content, PurePosixPath(name).suffix.lower())
+    return "" if found is None else reason(found.code, found.facts)
 
 
 def verdict(path: str, name: str, content: bytes) -> Verdict:
     """Whether the project stores these bytes under this name as a new file,
     by the store's own check. What the save leaves out without a word (caches,
-    empty files, types nobody asked to keep) stays so."""
+    empty files, binary files of a type it does not know) stays so; a binary
+    file whose name gives no type is said."""
     from packages.text_deliverables import TEXT_CHARACTER_LIMIT
     from services.orchestrator import work_save
     from services.retrieval import project_files as store
 
     suffix = PurePosixPath(name).suffix.lower()
-    office = (
-        suffix in store.PUBLICATION_MIMES
-        and suffix not in work_save.IMAGE_MIMES
-        and not work_save.allowed_type(name)
-    )
-    # The store opens an office file itself: it is not opened twice.
+    # A picture or an office file is opened by the store itself, and only there.
+    opened = suffix in store.PUBLICATION_MIMES and not work_save.allowed_type(name)
     skip = (
-        work_save.cache_reason(name) if office else work_save.skip_reason(name, content)
+        work_save.cache_reason(name) if opened else work_save.skip_reason(name, content)
     )
-    if skip == "type" and suffix in work_save.IMAGE_MIMES:
-        skip = "invalid_image"
+    if skip == "type" and not suffix and not PurePosixPath(name).name.startswith("."):
+        skip = None
     if skip == "size":
         facts = dict(measured=len(content.decode("utf-8")), limit=TEXT_CHARACTER_LIMIT)
         return Verdict(skip, Refused(path, name, "text_size_limit", facts, content))
-    if skip is not None and skip not in {"binary", "invalid_image"}:
+    if skip is not None and skip != "binary":
         return Verdict(skip)
     try:
         preview = store.stored_preview(name, content)
     except store.ArtifactRefused as refusal:
         found = Refused(path, name, refusal.reason, refusal.facts, content)
-        if office and refusal.reason not in ("size_limit", "format_mismatch"):
+        if refusal.reason == "invalid_image":
+            skip = refusal.reason
+        elif opened and refusal.reason in (
+            "artifact_unreadable",
+            "artifact_timeout",
+            "text_empty",
+        ):
             # One the store cannot open is left out as an unknown type is.
             skip = "type"
         return Verdict(skip or "refused: " + refusal.reason, found)
@@ -160,7 +183,7 @@ def verdict(path: str, name: str, content: bytes) -> Verdict:
             )
         )
         preview = work_save.office_preview(name, content) or content
-    return Verdict(skip, None, preview)
+    return Verdict(skip, None, preview, warning(name, content))
 
 
 def at_save(path: str, name: str, content: bytes, error: Any) -> Refused:
@@ -218,7 +241,7 @@ async def with_note(
         return result
     try:
         async with asyncio.timeout(NOTE_SECONDS):
-            refused = await _written(tools, name, json.loads(arguments))
+            found = await _written(tools, name, json.loads(arguments))
     except Exception as error:  # noqa: BLE001 - said before the turn ends instead
         log.warning(
             json.dumps(
@@ -226,14 +249,16 @@ async def with_note(
             )
         )
         return result
-    if refused is None:
-        return result
-    _tell(tools, [refused], "tool_result")
-    return dict(result, note=NOTE.format(reason=refused.reason()))
+    if found is not None and found.refused is not None:
+        _tell(tools, [found.refused], "tool_result")
+        return dict(result, note=NOTE.format(reason=found.refused.reason()))
+    if found is not None and found.warning:
+        return dict(result, note=WARNED.format(reason=found.warning))
+    return result
 
 
-async def _written(tools: Any, name: str, args: dict[str, Any]) -> Refused | None:
-    """The file a tool wrote, when the project would refuse it."""
+async def _written(tools: Any, name: str, args: dict[str, Any]) -> Verdict | None:
+    """What the project does with the file a tool wrote."""
     from packages.text_deliverables import TEXT_MIMES
     from services.orchestrator import use_evidence, work_save
 
@@ -251,13 +276,13 @@ async def _written(tools: Any, name: str, args: dict[str, Any]) -> Refused | Non
         content = base64.b64decode(read["content"], validate=True)
     else:
         return None
-    refused = (await asyncio.to_thread(verdict, path, path, content)).refused
-    if refused is not None and await work_save.stands_for_project_file(
+    found = await asyncio.to_thread(verdict, path, path, content)
+    if found.refused is not None and await work_save.stands_for_project_file(
         tools.execution, tools, path, content
     ):
         # A new version of a project file is stored whatever it holds.
         return None
-    return refused
+    return found
 
 
 def hand_back(tools: Any, refused: Sequence[Refused], fits: bool = True) -> str | None:
@@ -267,7 +292,11 @@ def hand_back(tools: Any, refused: Sequence[Refused], fits: bool = True) -> str 
     from services.orchestrator.tool_failures import round_affordable
 
     known = told(tools)
-    new = [item for item in refused if (item.path, item.code) not in known]
+    new = [
+        item
+        for item in refused
+        if (item.path, item.code) not in known and item.code != NOT_CORRECTABLE
+    ]
     if not new:
         return None
     if not fits or not round_affordable(tools):

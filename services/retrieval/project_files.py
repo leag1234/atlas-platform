@@ -22,12 +22,13 @@ from urllib.parse import quote
 
 from psycopg.types.json import Jsonb
 
+from packages.picture_copy import COPY_MIME, MAX_PIXELS
 from packages.text_deliverables import (
     CODE_MIMES,
     TEXT_MIMES,
     TextDeliverableError,
-    decoded,
-    validate_text,
+    plain_text,
+    stored_text,
 )
 from services.retrieval.project_file_inputs import relative_path
 from services.retrieval.project_identity import ProjectError
@@ -74,6 +75,12 @@ PREVIEW_LIMIT = 1048576
 # The largest file any policy allows (project_policy.Quotas.upload_bytes): what
 # a file is checked against before the policy of its organization is known.
 UPLOAD_CEILING = 16777216
+# An SVG opened on its own is a document, which may carry script and ask for
+# files: neither runs. Shown as a picture in a page it never does.
+DRAWING_CSP = (
+    "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
+    "font-src data:"
+)
 PUBLICATION_CHECKS = {"package_readable", "requested_content", "source_coverage"}
 PUBLICATION_MIMES = {
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -88,6 +95,9 @@ PUBLICATION_MIMES = {
     **TEXT_MIMES,
     **CODE_MIMES,
 }
+
+# The types that are text: the file is its own preview, read as UTF-8.
+TEXT_PUBLICATIONS = frozenset({*TEXT_MIMES.values(), *CODE_MIMES.values()})
 
 # This fixed child receives document bytes only, with no service credentials.
 # Resource limits bound hostile parser input independently of the HTTP deadline.
@@ -115,6 +125,17 @@ if len(text) > 1048576:
     raise ValueError("preview_size")
 sys.stdout.buffer.write(text)
 """
+
+
+def published_mime(suffix: str) -> str:
+    """The type a published file is kept as: its format's, else inert text (a
+    file of no known format is only accepted when it is text)."""
+    return PUBLICATION_MIMES.get(suffix, "text/plain")
+
+
+def is_picture(suffix: str) -> bool:
+    """A picture made of pixels; an SVG is kept as the text it is."""
+    return suffix not in TEXT_MIMES and published_mime(suffix).startswith("image/")
 
 
 class ArtifactRefused(ProjectError):
@@ -156,7 +177,7 @@ def verified_artifact(content: bytes, suffix: str) -> bytes:
     preview = reopen_artifact(content, suffix)
     # Strict UTF-8 validation identifies text formats; libmagic guesses
     # (text/x-*, application/json) are not a format check for them.
-    if suffix in TEXT_MIMES or suffix in CODE_MIMES:
+    if published_mime(suffix) in TEXT_PUBLICATIONS:
         return preview
     allowed = {PUBLICATION_MIMES[suffix]}
     if suffix != ".pdf":
@@ -169,29 +190,31 @@ def verified_artifact(content: bytes, suffix: str) -> bytes:
 
 
 def stored_preview(path: str, content: bytes, limit: int = UPLOAD_CEILING) -> bytes:
-    """What the store keeps as the preview of a new file a turn publishes with
-    the preview read from it, or the ArtifactRefused its publication would
-    meet: the checks of publish_deliverable on the bytes, made of the same
-    parts. A turn calls it on what it wrote, before it publishes anything."""
+    """What the store reads of a new file a turn publishes (its text; a picture
+    is itself), or the ArtifactRefused its publication would meet: the checks
+    of publish_deliverable on the bytes, made of the same parts. A turn calls
+    it on what it wrote, before it publishes anything."""
     bounded_bytes("Artifact", len(content), limit)
-    preview = verified_artifact(content, Path(path).suffix.lower())
-    bounded_bytes("Preview", len(preview), PREVIEW_LIMIT)
+    suffix = Path(path).suffix.lower()
+    preview = verified_artifact(content, suffix)
+    if not is_picture(suffix):
+        # What a page shows of a large picture is made from it afterwards
+        # (packages/picture_copy.py): never a reason to refuse the picture.
+        bounded_bytes("Preview", len(preview), PREVIEW_LIMIT)
     return preview
 
 
 def reopen_artifact(content: bytes, suffix: str) -> bytes:
-    if suffix not in PUBLICATION_MIMES or not content:
-        raise ArtifactRefused(
-            "text_empty" if suffix in PUBLICATION_MIMES else "unsupported_format",
-            "Unsupported or empty artifact",
-        )
-    if suffix in TEXT_MIMES or suffix in CODE_MIMES:
+    if not content:
+        raise ArtifactRefused("text_empty", "Unsupported or empty artifact")
+    if suffix not in PUBLICATION_MIMES and not plain_text(content):
+        # A file of no known format (Makefile, .env.example, .tex) is kept
+        # when it is text by its content.
+        raise ArtifactRefused("unsupported_format", "Unsupported or empty artifact")
+    if published_mime(suffix) in TEXT_PUBLICATIONS:
         # Text deliverables are their own preview; no package parser runs.
         try:
-            if suffix in TEXT_MIMES:
-                validate_text(content, suffix)
-            elif not decoded(content).strip():
-                raise TextDeliverableError("text_empty")
+            stored_text(content, suffix)
         except TextDeliverableError as error:
             raise ArtifactRefused(
                 error.code,
@@ -199,13 +222,23 @@ def reopen_artifact(content: bytes, suffix: str) -> bytes:
                 facts=error.facts,
             ) from None
         return content
-    if suffix in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
-        try:
-            from PIL import Image
+    if is_picture(suffix):
+        from PIL import Image
 
+        too_many = ArtifactRefused(
+            "image_pixels_limit",
+            "Artifact verification failed: image_pixels_limit",
+            facts=dict(limit=MAX_PIXELS),
+        )
+        try:
             with Image.open(io.BytesIO(content)) as image:
+                # Read from the header: nothing is decoded before this.
+                if image.width * image.height > MAX_PIXELS:
+                    raise too_many
                 image.verify()
-        except (OSError, ValueError):
+        except Image.DecompressionBombError:
+            raise too_many from None
+        except (OSError, ValueError, SyntaxError):
             raise ArtifactRefused(
                 "invalid_image", "Artifact verification failed: invalid_image"
             ) from None
@@ -839,7 +872,7 @@ class ProjectFiles:
                     content,
                     metadata["expected_parent_revision"],
                     origin="work",
-                    verified_mime=PUBLICATION_MIMES[suffix],
+                    verified_mime=published_mime(suffix),
                 )
             target["target_file_id"] = file["id"]
             scheduled["run_data"]["published"] = file["version_id"]
@@ -855,7 +888,7 @@ class ProjectFiles:
                 content,
                 metadata["expected_parent_revision"],
                 origin="work",
-                verified_mime=PUBLICATION_MIMES[suffix],
+                verified_mime=published_mime(suffix),
             )
         value = dict(
             self.new(),
@@ -913,7 +946,7 @@ class ProjectFiles:
             file,
             content,
             origin="work",
-            verified_mime=PUBLICATION_MIMES[suffix],
+            verified_mime=published_mime(suffix),
         )
         file.update(
             {
@@ -987,7 +1020,7 @@ class ProjectFiles:
         return value
 
     def preview(self, identifier: str) -> tuple[int, bytes, dict[str, str]]:
-        from services.retrieval.deliverable_render import gallery_headers
+        from services.retrieval.deliverable_render import preview_headers
 
         value = self.deliverable(identifier)
         artifact_suffix = Path(
@@ -995,9 +1028,12 @@ class ProjectFiles:
                 "relative_path"
             ]
         ).suffix.lower()
-        if artifact_suffix in PUBLICATION_MIMES and PUBLICATION_MIMES[
-            artifact_suffix
-        ].startswith("image/"):
+        # The server's own rendering of the verified bytes comes first: the
+        # pages of a document, the reduced copy of a large picture.
+        rendered = self.rendered_preview(value)
+        if rendered is not None:
+            return 200, rendered, preview_headers(rendered)
+        if published_mime(artifact_suffix).startswith("image/"):
             version = self.get("version", value["file_version_id"])
             file = self.get("file", version["file_id"])
             content = self.blob_path(file["id"], version["id"]).read_bytes()
@@ -1016,15 +1052,16 @@ class ProjectFiles:
                 {
                     "Content-Type": file["mime"],
                     "Content-Disposition": "inline",
+                    **(
+                        {}
+                        if is_picture(artifact_suffix)
+                        else {"Content-Security-Policy": DRAWING_CSP}
+                    ),
                     "Cache-Control": "private, no-store",
                     "X-Content-Type-Options": "nosniff",
                 },
             )
-        # The server's own rendering of the verified bytes comes first; the
-        # text read back at publication remains the fallback.
-        rendered = self.rendered_preview(value)
-        if rendered is not None:
-            return 200, rendered, gallery_headers()
+        # The text read back at publication remains the fallback.
         private = self.row("deliverable", identifier)["private"]
         if "preview_id" not in private:
             raise ProjectError(
@@ -1052,7 +1089,7 @@ class ProjectFiles:
         )
 
     def rendered_preview(self, value: dict[str, Any]) -> bytes | None:
-        """The stored gallery of a deliverable's current bytes, if any."""
+        """The stored rendering of a deliverable's current bytes, if any."""
         from services.retrieval.deliverable_render import RENDER_VERSION, render_id
 
         try:
@@ -1065,7 +1102,7 @@ class ProjectFiles:
         if (
             derived.get("processor_version") != RENDER_VERSION
             or derived.get("source_version_id") != value["file_version_id"]
-            or derived.get("mime") != "text/html"
+            or derived.get("mime") not in ("text/html", COPY_MIME)
         ):
             return None
         content = base64.b64decode(row["private"]["content"], validate=True)
@@ -1079,13 +1116,16 @@ class ProjectFiles:
     def deliverable_source(
         self, value: dict[str, Any]
     ) -> tuple[bytes, str, str] | None:
-        """Verified bytes, format and name of a deliverable the gallery can show."""
+        """Verified bytes, format and name of a deliverable whose preview the
+        server renders: a document, or a picture too large to be its own."""
         from services.retrieval.deliverable_render import RENDER_SUFFIXES
 
         version = self.get("version", value["file_version_id"])
         file = self.get("file", version["file_id"])
         suffix = Path(file["relative_path"]).suffix.lower()
-        if suffix not in RENDER_SUFFIXES:
+        if suffix not in RENDER_SUFFIXES and not (
+            is_picture(suffix) and version["size_bytes"] > PREVIEW_LIMIT
+        ):
             return None
         content = self.blob_path(file["id"], version["id"]).read_bytes()
         if (
@@ -1100,7 +1140,7 @@ class ProjectFiles:
         return content, suffix, Path(file["relative_path"]).name
 
     def store_rendered_preview(self, value: dict[str, Any], page: bytes) -> None:
-        """Keep a gallery derived by the server from the deliverable's bytes.
+        """Keep a rendering derived by the server from the deliverable's bytes.
 
         Its parent is the deliverable, not the file version: readers of a
         version's extraction record never meet it.
@@ -1108,6 +1148,7 @@ class ProjectFiles:
         from services.retrieval.deliverable_render import (
             RENDER_LIMIT,
             RENDER_VERSION,
+            preview_headers,
             render_id,
         )
 
@@ -1120,7 +1161,7 @@ class ProjectFiles:
             source_version_id=value["file_version_id"],
             processor_version=RENDER_VERSION,
             chunks=[],
-            mime="text/html",
+            mime=preview_headers(page)["Content-Type"].split(";")[0],
             size_bytes=len(page),
             sha256=hashlib.sha256(page).hexdigest(),
         )
@@ -1217,9 +1258,9 @@ class ProjectFiles:
             + quote(file["relative_path"], safe=""),
             "X-Content-Type-Options": "nosniff",
         }
-        if version["mime"] in {"text/html", "image/svg+xml"}:
+        if version["mime"].endswith(("html", "xml")):
             # Always a download; a browser that renders it anyway gets an opaque
-            # origin (an SVG document can carry script, like HTML).
+            # origin (an SVG or XML document can carry script, like HTML).
             headers["Content-Security-Policy"] = "sandbox"
         status = 200
         if range_header:

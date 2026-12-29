@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import random
 import subprocess
 import sys
 from pathlib import Path
@@ -29,7 +30,11 @@ from reportlab.pdfgen import canvas
 from packages.doc_render import render, verify
 from packages.doc_render.schema import Content, Section
 from services.retrieval import deliverable_render
-from services.retrieval.project_files import ProjectFiles, reopen_artifact
+from services.retrieval.project_files import (
+    PREVIEW_LIMIT,
+    ProjectFiles,
+    reopen_artifact,
+)
 from services.retrieval.project_identity import sign
 from services.retrieval.project_scoped_api import store
 
@@ -978,8 +983,7 @@ class ProjectDeliverableTests(ProjectWorkTests):
             sorted(mime for mime, _ in self.TEXT_SAMPLES.values()),
         )
         for raw, suffix, code in (
-            (b"a,b\n1,2,3\n", ".csv", "csv_inconsistent_columns"),
-            (b'a,b\n"1,2\n', ".csv", "csv_parse_error"),
+            ("a,é\n".encode("latin-1"), ".csv", "text_not_utf8"),
             ("café".encode("latin-1"), ".md", "text_not_utf8"),
             (b" \n\t\n", ".txt", "text_empty"),
         ):
@@ -1230,6 +1234,114 @@ class ProjectDeliverableTests(ProjectWorkTests):
             422,
             "invalid_request",
         )
+
+    def test_a_large_picture_is_kept_and_shown_by_a_reduced_copy(self) -> None:
+        self.publication_setup()
+        self.assertEqual(self.acquire().status_code, 200)
+        pixels = random.Random(5).randbytes(1300 * 1300 * 3)
+        buffer = io.BytesIO()
+        with Image.frombytes("RGB", (1300, 1300), pixels) as image:
+            image.save(buffer, format="PNG")
+        raw = buffer.getvalue()
+        self.assertGreater(len(raw), 5_000_000)
+        reply = self.publish(self.metadata(raw, ".png"), raw)
+        self.assertEqual(reply.status_code, 201, reply.text)
+        value = reply.json()
+        self.assertEqual((value["mime"], value["size_bytes"]), ("image/png", len(raw)))
+        download = self.request("GET", value["download_route"], "viewer")
+        self.assertEqual(download.content, raw)
+        route = value["download_route"].removesuffix("download") + "preview"
+        shown = self.request("GET", route, "viewer")
+        self.assertEqual(shown.status_code, 200)
+        self.assertEqual(shown.headers["content-type"], "image/webp")
+        self.assertEqual(shown.headers["x-content-type-options"], "nosniff")
+        self.assertLessEqual(len(shown.content), PREVIEW_LIMIT)
+        with Image.open(io.BytesIO(shown.content)) as copied:
+            self.assertEqual(copied.width, copied.height)
+        # Made once, then kept.
+        with patch.object(deliverable_render, "reduce_picture") as again:
+            self.assertEqual(
+                self.request("GET", route, "viewer").content, shown.content
+            )
+        again.assert_not_called()
+
+    def test_a_large_picture_that_cannot_be_copied_is_shown_itself(self) -> None:
+        self.publication_setup()
+        self.assertEqual(self.acquire().status_code, 200)
+        buffer = io.BytesIO()
+        pixels = random.Random(6).randbytes(700 * 700 * 3)
+        with Image.frombytes("RGB", (700, 700), pixels) as image:
+            image.save(buffer, format="PNG")
+        raw = buffer.getvalue()
+        with patch.object(deliverable_render, "reduce_picture", return_value=None):
+            reply = self.publish(self.metadata(raw, ".png"), raw)
+            self.assertEqual(reply.status_code, 201, reply.text)
+            route = reply.json()["download_route"].removesuffix("download")
+            shown = self.request("GET", route + "preview", "viewer")
+        self.assertEqual((shown.status_code, shown.content), (200, raw))
+        self.assertEqual(shown.headers["content-type"], "image/png")
+
+    def test_text_of_any_name_is_kept_and_served_as_inert_text(self) -> None:
+        self.publication_setup()
+        self.assertEqual(self.acquire().status_code, 200)
+        page = b"<!doctype html><script>alert(1)</script>\n"
+        table = b"item,count\noar,3,spare\n"
+        samples = {
+            "Dockerfile": (b"FROM scratch\n", "text/plain"),
+            "LICENSE": (page, "text/plain"),
+            ".env.example": (b"PORT=8080\n", "text/plain"),
+            "chapter.tex": (b"\\section{Oars}\n", "text/plain"),
+            "oars.csv": (table, "text/csv"),
+        }
+        for revision, (name, (raw, mime)) in enumerate(samples.items()):
+            with self.subTest(name=name):
+                data = dict(self.metadata(raw, "", revision), path=name)
+                reply = self.publish(data, raw, raw)
+                self.assertEqual(reply.status_code, 201, reply.text)
+                value = reply.json()
+                self.validator.validate(
+                    value, self.contract["components"]["schemas"]["Deliverable"]
+                )
+                self.assertEqual(value["mime"], mime)
+                download = self.request("GET", value["download_route"], "viewer")
+                self.assertEqual(download.content, raw)
+                self.assertEqual(
+                    download.headers["content-type"], mime + "; charset=utf-8"
+                )
+                self.assertTrue(
+                    download.headers["content-disposition"].startswith("attachment;")
+                )
+                self.assertEqual(download.headers["x-content-type-options"], "nosniff")
+                route = value["download_route"].removesuffix("download") + "preview"
+                shown = self.request("GET", route, "viewer")
+                self.assertEqual((shown.status_code, shown.content), (200, raw))
+                self.assertEqual(
+                    shown.headers["content-type"], "text/plain; charset=utf-8"
+                )
+                self.assertEqual(shown.headers["x-content-type-options"], "nosniff")
+        binary = b"\x7fELF\x00\x01"
+        refused = self.publish(
+            dict(self.metadata(binary, "", len(samples)), path="launcher"), binary
+        )
+        self.error(refused, 422, "invalid_request")
+
+    def test_a_drawing_opened_on_its_own_runs_nothing(self) -> None:
+        self.publication_setup()
+        self.assertEqual(self.acquire().status_code, 200)
+        raw = (
+            b'<svg xmlns="http://www.w3.org/2000/svg">'
+            b"<script>alert(document.domain)</script></svg>"
+        )
+        reply = self.publish(self.metadata(raw, ".svg"), raw, raw)
+        self.assertEqual(reply.status_code, 201, reply.text)
+        download = reply.json()["download_route"]
+        for route in (download, download.removesuffix("download") + "preview"):
+            shown = self.request("GET", route, "viewer")
+            self.assertEqual(shown.content, raw)
+            policy = shown.headers["content-security-policy"]
+            self.assertIn("sandbox", policy)
+            self.assertNotIn("allow-scripts", policy)
+            self.assertEqual(shown.headers["x-content-type-options"], "nosniff")
 
     def test_work_tools_publish_text_formats_with_source_coverage(self) -> None:
         from services.orchestrator.code_api import ExecutionBroker

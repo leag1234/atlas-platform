@@ -11,6 +11,7 @@ content below is fictional.
 
 from __future__ import annotations
 
+import hashlib
 import asyncio
 import base64
 from collections.abc import Iterator
@@ -370,10 +371,32 @@ class SvgTests(unittest.TestCase):
                 self.assertEqual(caught.exception.code, code)
 
     def test_a_download_of_an_svg_never_renders(self) -> None:
-        from pathlib import Path
+        from services.retrieval.project_files import ProjectFiles
 
-        source = Path("services/retrieval/project_files.py").read_text()
-        self.assertIn('{"text/html", "image/svg+xml"}', source)
+        raw = SNAIL.encode()
+        for mime, sandboxed in (
+            ("image/svg+xml", True),
+            ("text/html", True),
+            ("text/xml", True),
+            ("text/plain", False),
+        ):
+            version = dict(
+                id="v1",
+                size_bytes=len(raw),
+                sha256=hashlib.sha256(raw).hexdigest(),
+                mime=mime,
+                origin="work",
+            )
+            files = Mock(project="p1")
+            files.version.return_value = ({"relative_path": "snail"}, version)
+            files.blob_path.return_value.read_bytes.return_value = raw
+            _, content, headers = ProjectFiles.content(files, "f1")
+            self.assertEqual(content, raw)
+            self.assertTrue(headers["Content-Disposition"].startswith("attachment;"))
+            self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+            self.assertEqual(
+                headers.get("Content-Security-Policy"), "sandbox" if sandboxed else None
+            )
 
     def test_a_named_markup_file_keeps_its_code_block(self) -> None:
         for text in (

@@ -557,6 +557,8 @@ class Observation:
     states: dict[str, str] = field(default_factory=dict)
     # The files the turn wrote and the project refuses to store, with why.
     refused: dict[str, str] = field(default_factory=dict)
+    # What looks wrong in delivered files the project stores all the same.
+    warnings: dict[str, str] = field(default_factory=dict)
     # The files the person provided to the work, as given data (Material):
     # the text of those shown, and the names of those that are not.
     material: list[FileObservation] = field(default_factory=list)
@@ -577,6 +579,16 @@ class Observation:
                 + "\n".join(
                     f"- {name}: {reason}"
                     for name, reason in sorted(self.refused.items())
+                )
+            )
+        if self.warnings:
+            parts.append(
+                "DELIVERED AS IT IS, WITH A REMARK (a fact measured on the file, "
+                "to weigh against the request: it may be intended, and is no "
+                "failure by itself):\n"
+                + "\n".join(
+                    f"- {name}: {remark}"
+                    for name, remark in sorted(self.warnings.items())
                 )
             )
         if self.states:

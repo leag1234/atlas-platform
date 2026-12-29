@@ -55,7 +55,7 @@ from services.retrieval.project_file_api import (
     authorize_replay,
     publication_parts,
 )
-from services.retrieval.project_files import ProjectFiles
+from services.retrieval.project_files import PREVIEW_LIMIT, ProjectFiles
 from services.retrieval.project_transcript import Transcript, canonical
 from services.retrieval.project_work import Work
 from services.retrieval.project_work_contract import validate
@@ -823,7 +823,8 @@ PREVIEW_PATH = re.compile(
 
 
 def preview_target(method: str, path: str, result: Any) -> tuple[str, str] | None:
-    """(project, deliverable) of a preview served as text that may be rendered."""
+    """(project, deliverable) of a preview that may be rendered: served as
+    text, or as a picture above what a preview is."""
     match = PREVIEW_PATH.fullmatch(path)
     if (
         method != "GET"
@@ -832,6 +833,10 @@ def preview_target(method: str, path: str, result: Any) -> tuple[str, str] | Non
         or len(result) != 3
         or not isinstance(result[2], dict)
         or str(result[2].get("Content-Type", "")).startswith("text/html")
+        or (
+            str(result[2].get("Content-Type", "")).startswith("image/")
+            and len(result[1]) <= PREVIEW_LIMIT
+        )
     ):
         return None
     try:
@@ -931,9 +936,9 @@ async def projects(request: Request, path: str) -> Response:
                 render_on_request, replace(identity, project=rendering[0]), rendering[1]
             )
             if page is not None:
-                from services.retrieval.deliverable_render import gallery_headers
+                from services.retrieval.deliverable_render import preview_headers
 
-                status, result = 200, (200, page, gallery_headers())
+                status, result = 200, (200, page, preview_headers(page))
         upload_task = None
         if request.method == "POST" and status == 201 and isinstance(result, dict):
             value = result.get("file")

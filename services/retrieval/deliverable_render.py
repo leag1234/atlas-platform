@@ -13,6 +13,10 @@ temporary profile, resource limits and a deadline that kills its whole process
 group. A rendering that fails or is unavailable (LibreOffice absent, no network
 isolation, timeout, oversized) leaves the text preview in place; it never fails
 a publication. Design note: docs/deliverable-previews.md.
+
+A picture too large to be its own preview takes the same way: its preview is a
+reduced copy made after the publication (packages/picture_copy.py), and the
+picture itself when no copy could be made.
 """
 
 from __future__ import annotations
@@ -35,6 +39,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid5
+
+from packages.picture_copy import COPY_MIME, reduce_picture
 
 RENDER_VERSION = "deliverable-render-1"
 RENDER_SUFFIXES = (".docx", ".pptx", ".xlsx", ".pdf")
@@ -495,7 +501,12 @@ def render_preview(
     *,
     timeout: float,
 ) -> bytes | None:
-    """The gallery page of verified artifact bytes, or None (reason logged)."""
+    """The rendering of verified artifact bytes, or None (reason logged): the
+    gallery page of a document, the reduced copy of a picture."""
+    if suffix not in RENDER_SUFFIXES:
+        from services.retrieval.project_files import PREVIEW_LIMIT
+
+        return reduce_picture(content, PREVIEW_LIMIT, timeout)
     started = time.monotonic()
     try:
         rendered = render_pages(content, suffix, timeout=timeout)
@@ -539,6 +550,19 @@ def recently_failed(deliverable_id: str) -> bool:
     return failed is not None and time.monotonic() - failed < FAILURE_SECONDS
 
 
+def preview_headers(page: bytes) -> dict[str, str]:
+    """The headers of a preview the server rendered: a gallery, or the reduced
+    copy of a picture (both are made here: their first bytes tell them apart)."""
+    if not page.startswith(b"RIFF"):
+        return gallery_headers()
+    return {
+        "Content-Type": COPY_MIME,
+        "Content-Disposition": "inline",
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+    }
+
+
 def gallery_headers() -> dict[str, str]:
     return {
         "Content-Type": "text/html; charset=utf-8",
@@ -553,7 +577,8 @@ def gallery_headers() -> dict[str, str]:
 def ensure_rendered(
     repository: Any, identity: Any, deliverable_id: str, *, timeout: float
 ) -> bytes | None:
-    """The gallery of a deliverable, rendered and stored once; None to keep text.
+    """The rendering of a deliverable, made and stored once; None to keep its
+    text, or the picture itself.
 
     The artifact bytes are read in one short transaction and the gallery is
     stored in another: the conversion never holds the project connection. A
