@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import asyncio
 import hashlib
 import json
@@ -470,6 +471,53 @@ class Selection:
             return dict(error=exc.body["error"], message=exc.body["message"])
 
 
+# A discovery that failed at once is asked again; one that took longer is not:
+# the person waits for an answer.
+DISCOVER_AGAIN_SECONDS = 5.0
+UNLISTED = (
+    "The user's connectors could not be listed for this answer, so none can be "
+    "used. Answer what does not need one. When the request needs a connector, say "
+    "that it could not be reached this time and that the user can ask again."
+)
+
+
+async def discovered(client: Client) -> dict[str, Any] | None:
+    """The member's connectors, or None when they cannot be listed.
+
+    Connectors serve some requests; the answer never depends on them being
+    listed. A refusal here stopped the whole answer of a question about an
+    attached document, seconds after a restart (production 2026-12-29).
+    """
+    for attempt in range(2):
+        began = time.monotonic()
+        try:
+            return await client.call("discover", {})
+        except Exception as error:  # noqa: BLE001 - said, never fatal
+            seconds = time.monotonic() - began
+            again = attempt == 0 and seconds < DISCOVER_AGAIN_SECONDS
+            logging.getLogger(__name__).warning(
+                json.dumps(
+                    {
+                        "event": "connectors_not_listed",
+                        "error": type(error).__name__,
+                        "seconds": round(seconds, 1),
+                        "again": again,
+                    }
+                )
+            )
+            if not again:
+                return None
+            await asyncio.sleep(1)
+    return None
+
+
+def unlisted(client: Client) -> Selection:
+    """A selection without any tool that tells the model why it is empty."""
+    selection = Selection(client, [])
+    selection.labels["unavailable"] = dict(name=UNLISTED, tools={})
+    return selection
+
+
 async def prepare(request: ChatRequest) -> Selection | None:
     # Connectors reach third-party servers: in a strict privacy turn only the
     # member's own computers serve (Client.call asks for them alone).
@@ -484,7 +532,9 @@ async def prepare(request: ChatRequest) -> Selection | None:
         scope.get("project"),
         scope.get("conversation"),
     )
-    result = await client.call("discover", {})
+    result = await discovered(client)
+    if result is None:
+        return unlisted(client)
     # The member's connectors whose tools declare nothing: which only read
     # (owner decision 2026-12-21, reads run without asking), judged once.
     from services.orchestrator.connector_effects import settle

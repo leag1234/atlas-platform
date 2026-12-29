@@ -43,7 +43,7 @@ class FakeDocker:
     def removed(self) -> list[str]:
         for args in self.calls:
             if args[:2] == ("docker", "rm"):
-                return list(args[3:])
+                return list(args[4:])
         return []
 
 

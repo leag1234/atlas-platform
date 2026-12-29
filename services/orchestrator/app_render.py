@@ -247,6 +247,7 @@ async def _remove(name: str) -> None:
             "docker",
             "rm",
             "-f",
+            "-v",
             name,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,

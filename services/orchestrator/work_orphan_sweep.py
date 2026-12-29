@@ -118,7 +118,7 @@ async def sweep(now: float | None = None) -> list[str]:
             if age > limit:
                 orphans.append(name)
         if orphans:
-            code, _, _ = await _docker("docker", "rm", "-f", *orphans)
+            code, _, _ = await _docker("docker", "rm", "-f", "-v", *orphans)
             if code:
                 logger.warning("work_orphan_sweep_remove_failed code=%s", code)
                 return []
