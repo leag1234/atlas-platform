@@ -1010,6 +1010,34 @@ class ObservationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("page count not available (render_unavailable)", missing.text())
         self.assertEqual(missing.could_not_run, ["pages:render_unavailable"])
 
+    async def test_a_document_states_what_was_measured_of_its_last_page(self) -> None:
+        async def head(pages: Pages) -> str:
+            observation = await self.observe(
+                Delivered("lease.docx", lease_document()), FakeInstruments(pages=pages)
+            )
+            return observation.text().split("\n\n")[1]
+
+        text = await head(Pages(2, (), (0.81, 0.064)))
+        # The measured counts open the description of the file.
+        self.assertTrue(
+            text.startswith(
+                "DOCUMENT lease.docx: 2 page(s) when rendered, the text and "
+                "pictures of page 2 spanning 6 % of its height; 1 table(s); "
+            )
+        )
+        self.assertIn("--- table 1: 2 row(s)", text)
+        # A single page says how much of it is spanned as well.
+        self.assertIn(
+            "1 page(s) when rendered, the text and pictures of page 1 spanning "
+            "43 % of its height; ",
+            await head(Pages(1, (), (0.43,))),
+        )
+        # A measure that does not reach the last page is not said of it.
+        self.assertIn(
+            "3 page(s) when rendered; 1 table(s)",
+            await head(Pages(3, (), (0.81, 0.064))),
+        )
+
     async def test_an_image_shows_its_size_ratio_and_colours(self) -> None:
         text = (
             await self.observe(Delivered("flag.png", flag_image()), FakeInstruments())

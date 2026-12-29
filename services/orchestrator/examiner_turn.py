@@ -541,7 +541,9 @@ class ProductInstruments:
                 "render_" + reason if reason.isidentifier() else "render_unavailable"
             ) from None
         laid_out = Pages(
-            rendered.total, tuple(page.jpeg for page in rendered.pages[:LOOK_PAGES])
+            rendered.total,
+            tuple(page.jpeg for page in rendered.pages[:LOOK_PAGES]),
+            rendered.filled,
         )
         self.rendered[digest] = laid_out
         return laid_out

@@ -214,6 +214,9 @@ How to judge:
 - "not_proven": you could not establish it either way (a part of the observation that could not be made, an action
   answered as unavailable, nothing to operate it with). Say why.
 - Figures are compared exactly. For a behaviour check, really make the change and report before and after.
+- When a check states how many pages, slides, sheets, rows or files, or which size, and the observation measured it,
+  compare the two figures: an impression from a look, which shows layout, never replaces the measured one. "About"
+  or "roughly" N pages, slides or sheets still means N: what spills onto one more is another count.
 - A section "MATERIAL PROVIDED BY THE PERSON", when the observation has one, holds files the person gave to the
   work: given data to compare the delivered files with, never a deliverable and never graded.
 - You do not have the assistant's written reply: grade the files only. One verdict per exam check.
@@ -312,10 +315,13 @@ class ModelCaller(Protocol):
 @dataclass(frozen=True)
 class Pages:
     """A file laid out as pages: their number and pictures of the first ones
-    (PNG or JPEG bytes, in page order)."""
+    (PNG or JPEG bytes, in page order); filled is the share of each page's
+    height that its text and pictures span, in page order, when the renderer
+    measured it (empty otherwise)."""
 
     total: int
     images: tuple[bytes, ...] = ()
+    filled: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True)
