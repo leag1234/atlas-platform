@@ -58,7 +58,8 @@ class LiveText(unittest.TestCase):
             raise unittest.SkipTest(f"no browser: {str(error)[:80]}") from error
         cls.addClassCleanup(SharedPlaywright.stop)
 
-    def test_each_piece_replaces_exactly_the_one_before(self) -> None:
+    def dictate(self) -> Any:
+        """The page with a dictation under way, its text field holding "Note :"."""
         context = self.browser.new_context(locale="fr-FR")
         self.addCleanup(context.close)
         page = context.new_page()
@@ -80,6 +81,64 @@ class LiveText(unittest.TestCase):
         page.evaluate("document.querySelector('.atlas-dictation-button').click()")
         page.wait_for_function("Boolean(window.speech?.onmessage)")
         page.wait_for_timeout(200)
+        return page
+
+    def shows(self, page: Any, text: str) -> None:
+        page.wait_for_function(
+            "text => document.getElementById('chat-input').textContent"
+            ".replace(/\\s+/g, ' ').trim() === text",
+            arg=text,
+            timeout=4000,
+        )
+
+    def test_a_corrected_language_replaces_the_text_shown_and_nothing_else(
+        self,
+    ) -> None:
+        page = self.dictate()
+        page.evaluate(
+            """() => {
+              window.seen = new Set();
+              new MutationObserver(() => seen.add(document.getElementById('chat-input').textContent))
+                .observe(document.getElementById('chat-input'), {childList: true, subtree: true, characterData: true});
+            }"""
+        )
+        say = "data => speech.say(data)"
+        # Heard in the wrong language first: a closed segment and an open one.
+        page.evaluate(say, {"type": "final", "index": 0, "text": "Bon jaw."})
+        page.evaluate(say, {"type": "partial", "text": "Wee sir"})
+        self.shows(page, "Note : Bon jaw. Wee sir")
+        page.evaluate(
+            say,
+            {
+                "type": "revised",
+                "from": 0,
+                "texts": ["Bonjour."],
+                "partial": "Oui, c'est",
+            },
+        )
+        self.shows(page, "Note : Bonjour. Oui, c'est")
+        # Replaced in one go: the field never showed the note alone in between.
+        seen = page.evaluate("[...seen].map(text => text.trim())")
+        self.assertNotIn("Note :", seen[1:])
+        # The dictation goes on from there: a piece closes what was corrected, then a
+        # later change of language leaves it alone.
+        page.evaluate(say, {"type": "final", "index": 1, "text": "Oui, c'est moi."})
+        page.evaluate(
+            say,
+            {"type": "transcript", "piece": 0, "to": 2, "last": False, "text": None},
+        )
+        self.shows(page, "Note : Bonjour. Oui, c'est moi.")
+        page.evaluate(say, {"type": "partial", "text": "Et maille naime"})
+        self.shows(page, "Note : Bonjour. Oui, c'est moi. Et maille naime")
+        page.evaluate(
+            say, {"type": "revised", "from": 2, "texts": [], "partial": "And my name"}
+        )
+        self.shows(page, "Note : Bonjour. Oui, c'est moi. And my name")
+        page.evaluate(say, {"type": "final", "index": 2, "text": "And my name is Ada."})
+        self.shows(page, "Note : Bonjour. Oui, c'est moi. And my name is Ada.")
+
+    def test_each_piece_replaces_exactly_the_one_before(self) -> None:
+        page = self.dictate()
         # The editor draws its content again without the piece just written (seen on the real
         # page in Firefox): what the person typed must stay whole.
         page.evaluate("speech.say({type: 'partial', text: 'Al'})")

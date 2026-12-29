@@ -4,12 +4,19 @@ Behind ATLAS_REALTIME_DICTATION=1 (off by default). The chat's voice button (cha
 and a standalone test page use it. The browser sends 16 kHz mono PCM frames; Atlas relays
 them to the selected engine and sends partial and final text back:
 
+- ``tinyasr``: the owned engine that finds the spoken language by listening
+  (services/stt/auto_language.py), in a process of its own (infra/dictation-engine). First
+  choice, allowed at every level, at most ATLAS_DICTATION_TINYASR_MAX_SESSIONS streams.
 - ``local``: the owned CPU engine (services/stt/streaming.py), allowed at every level.
-  It is the default; at most ATLAS_DICTATION_LOCAL_MAX_SESSIONS streams run at once.
+  At most ATLAS_DICTATION_LOCAL_MAX_SESSIONS streams run at once.
 - ``cloud``: the gateway's realtime transcription provider (realtime_transcription.py).
   The provider key stays on the server. It takes over when the local engine is busy or
   missing, only at the Standard privacy level: in Strict and Enhanced no audio leaves
   Atlas (audio cannot be pseudonymised; owner decision 2026-11-14).
+
+ATLAS_DICTATION_ENGINES enables them; they are tried in this order. An engine that is full, missing or broken, also in the
+middle of a dictation, or that does not write the language spoken, leaves its place to the next
+one allowed at the session's level; the audio already spoken goes with it.
 
 The privacy level is decided here, not by the browser: the highest of the organisation
 minimum, the level the user sees for the conversation (``chat``; a new conversation has no
@@ -20,10 +27,13 @@ counts as strict. The browser sends the level its selector shows (``privacy``): 
 raise the level, never lift it.
 
 Client messages: one JSON ``start`` ({"type": "start", "engine" ("auto" by default),
-"dictation_language", "scope", "chat", "privacy", "cleanup"}), then binary PCM s16le frames,
-``commit`` messages, then {"type": "stop"}. Server messages: ``ready`` (engine, and
+"dictation_language", "languages", "scope", "chat", "privacy", "cleanup"}), then binary PCM
+s16le frames, ``commit`` messages, then {"type": "stop"}. Server messages: ``ready`` (engine, and
 ``fallback`` when the cloud engine replaced a busy local one), ``turn``, ``partial`` (text
 of the open utterance, replaced each time), ``final`` (a closed segment, by index),
+``revised`` (the segments from ``from`` on are replaced by ``texts`` and the open text by
+``partial``: the language was corrected), ``engine`` (another engine took over; where the
+audio goes now),
 ``cleaned`` (a model-cleaned view of segments, see dictation_cleanup.py), ``transcript``
 (the text to write for one piece, from the final pass), ``done`` (seconds, cost and the
 final pass outcome) and ``error`` (a public code; a provider quota or rate refusal is
@@ -38,7 +48,8 @@ piece (``last``: true). Pieces reach the browser in order, each written once, ne
 Language: ``dictation_language`` is a language the user chose for dictation. Without one the
 engines detect the spoken language. The interface language is never used: an English
 interface pinned French speech to English, and the provider then returned nothing (dictation
-pilot, 2026-11-17).
+pilot, 2026-11-17). ``languages`` lists those of the browser and the interface: a clue used
+only when identification is unsure (services/stt/spoken_language.py).
 
 Final pass (owner decision 2026-11-17): the live text is never written into the composer. At
 stop (or at each committed piece), the recording, kept in memory for the session only, is
@@ -48,9 +59,11 @@ the live text is skipped at stop when a final pass replaces it (stop-to-text tim
 2026-11-17: the drain, the last clean-up and the batch call ran one after the other). At the Standard level the gateway's batch
 transcription provider does it (pilot word error rate: French 4.0 %, French with thinking
 pauses 5.3 %, English 7.0 %, against 5.4 %, 35.6 % and 12.1 % live); at the Strict and
-Enhanced levels the owned engine decodes the recording in long windows, so no audio leaves
-Atlas. A failed or late final pass is logged and reported as such in ``transcript``; the
-browser then writes the live text.
+Enhanced levels the ``local`` engine decodes the recording in long windows, so no audio leaves
+Atlas. The ``tinyasr`` engine has no such pass (it returned nothing for a recording with
+pauses, reproducibly, 2026-12-29): at those levels its own live text is the text written. A
+failed or late final pass is logged and reported as such in ``transcript``; the browser then
+writes the live text.
 
 Limits: session length, idle time, frame size, audio pace, one session per user, a
 global session cap and a local engine cap. Cost is reserved in the daily ledger at start
@@ -66,7 +79,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -80,7 +93,11 @@ import aiohttp
 from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from services.orchestrator.daily_budget import BudgetRefusal, DailyLedger
+from services.orchestrator.daily_budget import (
+    BudgetRefusal,
+    CostReservation,
+    DailyLedger,
+)
 from services.orchestrator.dictation_cleanup import Cleaner
 from services.orchestrator.dictation_cleanup import enabled as cleanup_enabled
 from services.orchestrator.dictation_text import guess_language, remove_hesitations
@@ -104,6 +121,12 @@ CLOUD_LANGUAGES_DEFAULT = "fr,en,de,es,it,nl"
 def cloud_languages() -> frozenset[str]:
     raw = os.environ.get("ATLAS_DICTATION_CLOUD_LANGUAGES", CLOUD_LANGUAGES_DEFAULT)
     return frozenset(code.strip() for code in raw.split(",") if code.strip())
+
+
+def person_languages(value: object) -> tuple[str, ...]:
+    """The languages the browser says the person uses: a clue, never the decision."""
+    listed = value[:10] if isinstance(value, list) else []
+    return tuple(dict.fromkeys(filter(None, map(spoken_language, listed))))
 
 
 def spoken_language(value: object) -> str | None:
@@ -131,9 +154,8 @@ def _number(name: str, default: float) -> float:
 
 def engines() -> list[str]:
     raw = os.environ.get("ATLAS_DICTATION_ENGINES", "local,cloud")
-    return [
-        name.strip() for name in raw.split(",") if name.strip() in {"cloud", "local"}
-    ]
+    names = [name.strip() for name in raw.split(",")]
+    return [name for name in names if name in {"cloud", "local"} or name == "tinyasr"]
 
 
 @dataclass(frozen=True)
@@ -144,6 +166,7 @@ class Limits:
     max_sessions: int
     delay_ms: int
     max_local: int = 2
+    max_tinyasr: int = 4
 
     @classmethod
     def current(cls) -> "Limits":
@@ -157,6 +180,7 @@ class Limits:
             int(_number("ATLAS_DICTATION_DELAY_MS", 1200)),
             # About one CPU core per local stream (measured 2026-11-11 on the 4-core VM).
             int(_number("ATLAS_DICTATION_LOCAL_MAX_SESSIONS", 2)),
+            int(_number("ATLAS_DICTATION_TINYASR_MAX_SESSIONS", 4)),
         )
 
 
@@ -198,6 +222,7 @@ def cloud_refusal(privacy: str) -> Refusal:
 
 _active: set[str] = set()  # users with an open session
 _local: set[str] = set()  # users with an open session on the local engine
+_tinyasr: set[str] = set()  # users with an open session on the tinyasr engine
 
 
 @dataclass(frozen=True)
@@ -280,6 +305,12 @@ def local_installed() -> bool:
     return streaming.available()
 
 
+def tinyasr_running() -> bool:
+    from services.stt import speech_engine
+
+    return speech_engine.available()
+
+
 def cloud_configured() -> bool:
     import realtime_transcription
 
@@ -289,13 +320,17 @@ def cloud_configured() -> bool:
 def choose_engine(
     requested: object, privacy: str, limits: Limits, language: str | None = None
 ) -> tuple[str, bool]:
-    """Local first; the cloud engine when the local one is busy, only at the Standard
-    privacy level (Strict and Enhanced keep audio in Atlas).
+    """The tinyasr engine when it is enabled, running and has room; else local first, and
+    the cloud engine when the local one is busy, only at the Standard privacy level (Strict
+    and Enhanced keep audio in Atlas).
 
     A language outside the local engine's own goes to the cloud engine at the Standard
     level. Returns the engine and whether it replaced a busy local engine.
     """
     allowed = engines()
+    if requested not in {"cloud", "local", "next"} and "tinyasr" in allowed:
+        if tinyasr_running() and len(_tinyasr) < limits.max_tinyasr:
+            return "tinyasr", False
     if (
         requested != "local"
         and language is not None
@@ -357,14 +392,15 @@ def batch_configured() -> bool:
     return bool(transcription.configured())
 
 
-def final_pass_engine(privacy: str) -> str | None:
+def final_pass_engine(privacy: str, live: str = "local") -> str | None:
     """Which engine transcribes the whole recording at stop: the batch provider at the
-    Standard level, the owned engine otherwise (or when no provider is configured)."""
+    Standard level, the owned engine otherwise (or when no provider is configured), none
+    after the tinyasr engine (``live``), whose own text is written."""
     if os.environ.get("ATLAS_DICTATION_FINAL_PASS", "on") == "off":
         return None
     if privacy == "standard" and batch_configured():
         return "batch"
-    if "local" in engines() and local_installed():
+    if live != "tinyasr" and "local" in engines() and local_installed():
         return "local"
     return None
 
@@ -400,10 +436,14 @@ class FinalPass:
 
 
 async def final_pass(
-    pcm: bytes, privacy: str, language: str | None, speech: list[float] | None
+    pcm: bytes,
+    privacy: str,
+    language: str | None,
+    speech: list[float] | None,
+    live: str = "local",
 ) -> FinalPass:
     """The whole recording transcribed once more; never raises."""
-    engine = final_pass_engine(privacy)
+    engine = final_pass_engine(privacy, live)
     audio_seconds = len(pcm) / BYTES_PER_SECOND
     if engine is None or audio_seconds < 0.3:
         return FinalPass(None, engine, "skipped")
@@ -609,6 +649,16 @@ class Session:
         # The language the user chose for dictation; the interface language is not one.
         self.language = spoken_language(start.get("dictation_language"))
         self.privacy = privacy
+        self.stream: Stream | None = None
+        # For each segment the engine closed, how many were sent before it (a segment made
+        # of hesitations only is not sent).
+        self.sent: list[int] = []
+        self.may_commit = True  # the latest turn ended with its language settled
+        self.revision = 0  # a clean-up of text revised meanwhile is dropped
+        self.closings: list[tuple[int, str]] = []  # state before each closed turn
+        self.reserve: Callable[[Decimal], CostReservation] | None = None
+        # Made when the cloud engine took over, on top of the one made at the start.
+        self.reservations: list[CostReservation] = []
         self.cleaner: Cleaner | None = None
         # Strict privacy cleans up only on an owned model; without one it stays off.
         owned = bool(os.environ.get("ATLAS_OWNED_VLLM_BASE_URL"))
@@ -642,6 +692,60 @@ class Session:
         self.stopped: float | None = None  # monotonic time of the user's stop
         self.drained: float | None = None  # the live engine's last event after stop
         self.text_sent: float | None = None  # the last piece's transcript
+
+    def final_engine(self) -> str | None:
+        return final_pass_engine(self.privacy, self.engine)
+
+    def spoken(self) -> str | None:
+        """The language chosen, else the one the engine heard."""
+        heard = getattr(self.stream, "language", None)
+        return self.language or spoken_language(heard)
+
+    async def open(self, engine: str) -> Stream:
+        pinned = self.language if self.language in cloud_languages() else None
+        return await open_stream(engine, pinned, self.limits.delay_ms)
+
+    async def take_over(self, language: str | None) -> tuple[Stream, bool]:
+        """The next engine allowed at this level, for the ``language`` heard if known.
+        Returns it and whether its audio is billed."""
+        _tinyasr.discard(self.user)
+        engine, _ = choose_engine("next", self.privacy, self.limits, language)
+        while True:
+            if engine == "cloud":
+                if self.privacy != "standard":
+                    raise cloud_refusal(self.privacy)
+                self.reserve_cloud()
+            occupy(engine, self.user)
+            try:
+                stream = await self.open(engine)
+                break
+            except Exception as exc:  # noqa: BLE001 - the last engine's failure is raised
+                _local.discard(self.user)
+                follows = engine == "local" and self.privacy == "standard"
+                if not (follows and "cloud" in engines() and cloud_configured()):
+                    raise
+                log.warning("dictation_engine_failed error_type=%s", type(exc).__name__)
+                engine = "cloud"
+        self.engine, self.live_speech, self.speech = engine, None, None
+        log.warning("dictation_engine_replaced engine=%s language=%s", engine, language)
+        if self.stream is not None:
+            await self.emit(
+                {
+                    "type": "engine",
+                    "engine": engine,
+                    "audio_out": engine == "cloud" or self.final_engine() == "batch",
+                }
+            )
+        return stream, engine == "cloud"
+
+    def reserve_cloud(self) -> None:
+        if self.reserve is None:
+            return
+        amount = Decimal(price_micro("cloud", self.limits.max_seconds)) / 1_000_000
+        try:
+            self.reservations.append(self.reserve(amount))
+        except BudgetRefusal as exc:
+            raise Refusal("budget_limit", exc.message, category=exc.category) from None
 
     async def emit(self, message: dict[str, object]) -> None:
         async with self.sending:
@@ -691,12 +795,13 @@ class Session:
         """Engine to browser; final clean-up at each end of turn."""
         async for event in stream.events():
             if event.kind == "partial":
-                text = remove_hesitations(event.text, self.language)
+                text = remove_hesitations(event.text, self.spoken())
                 self.partial, self.changed = text, True
                 await self.emit({"type": "partial", "text": text})
             elif event.kind == "final":
                 self.partial = ""
-                text = remove_hesitations(event.text, self.language)
+                text = remove_hesitations(event.text, self.spoken())
+                self.sent.append(len(self.finals))
                 if text:
                     self.finals.append(text)
                     self.changed = True
@@ -707,7 +812,11 @@ class Session:
                             "text": text,
                         }
                     )
+            elif event.kind == "revised":
+                await self.revise(event.start, event.texts, event.text)
             elif event.kind in {"turn_start", "turn_end"}:
+                if event.kind == "turn_end":
+                    self.may_commit = getattr(stream, "settled", True)
                 if event.kind == "turn_end" and event.time_s is not None:
                     # Where the next piece starts when the browser commits this turn.
                     at = int(event.time_s * BYTES_PER_SECOND)
@@ -723,13 +832,39 @@ class Session:
                 self.drained = time.monotonic()
                 speech = getattr(stream, "speech", None)
                 self.speech = speech if isinstance(speech, list) else None
-                if final_pass_engine(self.privacy) is None:
+                if self.final_engine() is None:
                     # No final pass replaces the live text: it gets its last clean-up.
                     await self.close_turn(last=True)
                 return
 
+    async def revise(self, start: int, texts: tuple[str, ...], open_text: str) -> None:
+        """The segments from ``start`` on, replaced: they were heard in another language.
+        None of them is in a piece already written (see commit)."""
+        self.revision += 1
+        index = self.sent[start] if start < len(self.sent) else len(self.finals)
+        del self.sent[start:]
+        kept = [remove_hesitations(text, self.spoken()) for text in texts]
+        for offset, text in enumerate(kept):
+            self.sent.append(index + sum(map(bool, kept[:offset])))
+        new = [text for text in kept if text]
+        self.finals[index:] = new
+        self.partial = remove_hesitations(open_text, self.spoken())
+        self.changed = True
+        while self.cleaned_upto > index:
+            self.cleaned_upto, self.closed_text = self.closings.pop()
+        await self.emit(
+            {
+                "type": "revised",
+                "from": index,
+                "texts": new,
+                "partial": self.partial,
+            }
+        )
+
     def commit(self) -> None:
         """Close a piece at the latest end of turn; its final pass runs meanwhile."""
+        if not (self.may_commit and getattr(self.stream, "settled", True)):
+            return  # the language may still be corrected: the next pause closes it
         cut = self.turn_end if self.committed < self.turn_end else len(self.audio)
         cut = min(cut, len(self.audio))
         if cut - self.committed < BYTES_PER_SECOND // 5:
@@ -774,7 +909,11 @@ class Session:
             else None
         )
         result = await final_pass(
-            bytes(self.audio[begin:end]), self.privacy, self.language, window
+            bytes(self.audio[begin:end]),
+            self.privacy,
+            self.language,
+            window,
+            self.engine,
         )
         if previous is not None:
             with contextlib.suppress(Exception):
@@ -811,11 +950,15 @@ class Session:
             return
         start, end = self.cleaned_upto, len(self.finals)
         raw = " ".join(self.finals[start:end])
+        revision = self.revision
         # Only the end of the dictation may change the last word (see accepted()).
         outcome = await self.cleaner.clean(
             self.closed_text, raw, final=True, open_end=not last
         )
+        if revision != self.revision:
+            return  # revised meanwhile: closed again with the corrected text
         text = outcome.text if outcome.text is not None else raw
+        self.closings.append((self.cleaned_upto, self.closed_text))
         self.cleaned_upto, self.closed_text = (
             end,
             (self.closed_text + " " + text).strip(),
@@ -845,8 +988,11 @@ class Session:
             raw = " ".join(self.finals[start:end] + ([partial] if partial else []))
             if not raw.strip():
                 continue
+            revision = self.revision
             outcome = await self.cleaner.clean(self.closed_text, raw, final=False)
             if outcome.text is None or start != self.cleaned_upto:
+                continue
+            if revision != self.revision:
                 continue
             await self.emit(
                 {
@@ -875,6 +1021,8 @@ class Session:
                 "outcome": outcome,
                 "privacy": self.privacy,
                 "engine": self.engine,
+                "language": self.spoken(),
+                "language_corrections": getattr(stream, "corrections", 0),
                 "audio_seconds": round(
                     (stream.sent_bytes if stream else 0) / BYTES_PER_SECOND, 2
                 ),
@@ -888,6 +1036,31 @@ class Session:
                 "cost_eur": str(spent),
             }
         )
+
+
+def occupy(engine: str, user: str) -> None:
+    """The user counts against the engine's cap until the session ends."""
+    if engine in {"local", "tinyasr"}:
+        (_local if engine == "local" else _tinyasr).add(user)
+
+
+async def follow_language(session: Session, languages: object) -> Stream:
+    """The engine that finds the language by listening, or the next one if it is down."""
+    from services.stt.auto_language import AutoLanguageStream
+    from services.stt.speech_engine import EngineFailure, SocketEngine
+
+    stream = AutoLanguageStream(
+        SocketEngine(),
+        session.take_over,
+        language=session.language,
+        known=person_languages(languages),
+    )
+    try:
+        await stream.connect()
+    except EngineFailure:
+        await stream.aclose()
+        return (await session.take_over(session.language))[0]
+    return stream
 
 
 async def wait_tasks(
@@ -945,13 +1118,13 @@ async def stream_socket(socket: WebSocket) -> None:
             limits,
             spoken_language(start.get("dictation_language")),
         )
-        if privacy != "standard" and engine != "local":
+        if privacy != "standard" and engine == "cloud":
             raise cloud_refusal(privacy)
         _active.add(user)
-        if engine == "local":
-            _local.add(user)
+        occupy(engine, user)
         registered = True
         session = Session(socket, user, start, limits, engine=engine, privacy=privacy)
+        session_language = session.language or "en"
         try:
             reservation = ledger.reserve_cost(
                 user,
@@ -959,15 +1132,19 @@ async def stream_socket(socket: WebSocket) -> None:
                 + Decimal(final_price_micro(session.privacy, limits.max_seconds))
                 / 1_000_000
                 + (Decimal("0.05") if session.cleaner else Decimal(0)),
-                session.language or "en",
+                session_language,
             )
         except BudgetRefusal as exc:
             raise Refusal("budget_limit", exc.message, category=exc.category) from None
-        stream = await open_stream(
-            session.engine,
-            session.language if session.language in cloud_languages() else None,
-            limits.delay_ms,
+        session.reserve = lambda amount: ledger.reserve_cost(
+            user, amount, session_language
         )
+        if engine == "tinyasr":
+            stream = await follow_language(session, start.get("languages"))
+            fallback = session.engine == "cloud"
+        else:
+            stream = await session.open(engine)
+        session.stream = stream
         live_speech = getattr(stream, "speech", None)
         if isinstance(live_speech, list):
             session.live_speech = live_speech
@@ -983,7 +1160,7 @@ async def stream_socket(socket: WebSocket) -> None:
                 # the live engine or the final pass at a partner provider, and the
                 # clean-up at a shared model (Strict and Enhanced use owned ones only).
                 "audio_out": session.engine == "cloud"
-                or final_pass_engine(session.privacy) == "batch",
+                or session.final_engine() == "batch",
                 "text_out": session.cleaner is not None
                 and session.privacy == "standard",
             }
@@ -994,7 +1171,7 @@ async def stream_socket(socket: WebSocket) -> None:
         if session.cleaner is not None:
             tasks.append(asyncio.create_task(session.tick()))
         done = await wait_tasks({receive, relay}, asyncio.FIRST_COMPLETED)
-        if receive in done and final_pass_engine(session.privacy) == "batch":
+        if receive in done and session.final_engine() == "batch":
             # The batch pass needs only the recording: it starts at stop, while the
             # live engine drains (the owned engine's pass reuses the drained VAD).
             session.start_final()
@@ -1044,6 +1221,7 @@ async def stream_socket(socket: WebSocket) -> None:
             # Released first: closing the provider socket may take a moment.
             _active.discard(user)
             _local.discard(user)
+            _tinyasr.discard(user)
         pending = tasks + (
             session.closing + session.pieces if session is not None else []
         )
@@ -1058,6 +1236,8 @@ async def stream_socket(socket: WebSocket) -> None:
         )
         if reservation is not None:
             ledger.settle_cost(reservation, spent)
+        for later in session.reservations if session is not None else []:
+            ledger.settle_cost(later, Decimal(0))  # settled with the first one
         if session is not None:
             log.warning(session.record(stream, spent, outcome))
         else:
@@ -1067,8 +1247,14 @@ async def stream_socket(socket: WebSocket) -> None:
 
 
 def cost(session: Session, stream: Stream) -> Decimal:
-    """Billed audio is the larger of streamed and provider-reported seconds."""
-    seconds = max(stream.sent_bytes / BYTES_PER_SECOND, session.provider_seconds or 0.0)
+    """Billed audio is the larger of streamed and provider-reported seconds; when another
+    engine took over, what it received."""
+    billed = getattr(stream, "billed_bytes", None)
+    seconds = (
+        max(stream.sent_bytes / BYTES_PER_SECOND, session.provider_seconds or 0.0)
+        if billed is None
+        else billed / BYTES_PER_SECOND
+    )
     total = Decimal(price_micro(session.engine, seconds)) / 1_000_000
     for done in session.passes:
         total += Decimal(done.cost_micro) / 1_000_000
@@ -1105,7 +1291,10 @@ async def config(request: Request) -> Response:
     if not enabled():
         return JSONResponse({"enabled": False}, headers=headers)
     available = engines()
-    if "local" in available and local_installed() and not _warming:
+    first = (
+        "tinyasr" in available and tinyasr_running()
+    )  # its models are loaded already
+    if "local" in available and not first and local_installed() and not _warming:
         from services.stt import streaming
 
         # The first dictation then skips the model load (a few seconds on this CPU).
