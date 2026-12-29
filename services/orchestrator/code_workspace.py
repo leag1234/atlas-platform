@@ -293,12 +293,16 @@ class Workspace:
         )
 
     def restore_carry_script(self) -> str:
-        """Trusted root copy of the carry content over the new generation."""
+        """Trusted root copy of the carry content over the new generation.
+
+        It prints the digest of each file restored: what the turn starts with
+        (workspace_copies.py), read while the bytes are at hand.
+        """
         return (
-            "import os, shutil\n"
+            "import hashlib, json, os, shutil\n"
             "carry='" + self.carry_path() + "'\n"
             "target='/workspace/" + self.key + "'\n"
-            "count=0\n"
+            "restored={}\n"
             "if os.path.isdir(carry):\n"
             "    for parent,directories,files in os.walk(carry):\n"
             "        for name in directories:\n"
@@ -312,8 +316,9 @@ class Workspace:
             "            destination=os.path.join(target, os.path.relpath(child, carry))\n"
             "            os.makedirs(os.path.dirname(destination), exist_ok=True)\n"
             "            shutil.copy2(child, destination, follow_symlinks=False)\n"
-            "            count+=1\n"
-            "print(count)\n"
+            "            with open(destination, 'rb') as stream:\n"
+            "                restored[os.path.relpath(child, carry)]=hashlib.file_digest(stream, 'sha256').hexdigest()\n"
+            "print(json.dumps(restored))\n"
         )
 
     async def cleanup(self, keep_carry: bool = False) -> None:
@@ -399,8 +404,9 @@ class Workspace:
         if root.exists():
             shutil.rmtree(root)
 
-    async def restore_carry(self) -> int:
-        """Copy a kept carry over the new generation directory; return file count."""
+    async def restore_carry(self) -> dict[str, str] | None:
+        """Copy a kept carry over the new generation directory; return the
+        digest of each file restored, None when they could not be read."""
         if not self.scoped:
             raise ValueError("scoped_cleanup_required")
         raw = await self._docker(
@@ -416,7 +422,11 @@ class Workspace:
             b"",
             120,
         )
-        return int(raw.decode().strip() or 0)
+        try:
+            files = json.loads(raw)
+        except ValueError:
+            return None
+        return files if isinstance(files, dict) else None
 
     def metadata(self) -> dict[str, Any]:
         return (

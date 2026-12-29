@@ -274,6 +274,30 @@ def perform(root: Path, action: str, args: dict[str, Any]) -> dict[str, Any]:
         if path.stat().st_size > 16 * 1024 * 1024:
             raise ValueError("file_size_limit")
         return {"content": base64.b64encode(path.read_bytes()).decode()}
+    if action == "read_copies":
+        # The files that exist among these paths, and when each was written.
+        copies: dict[str, Any] = {}
+        for name in args["paths"]:
+            path = target(root, name)
+            if path.is_file() and path.stat().st_size <= 16 * 1024 * 1024:
+                copies[name] = {
+                    "content": base64.b64encode(path.read_bytes()).decode(),
+                    "modified": path.stat().st_mtime,
+                }
+        return {"copies": copies}
+    if action == "update_copies":
+        # The files that exist among these paths take this content; none is made.
+        content = base64.b64decode(args["content"], validate=True)
+        updated_paths: list[str] = []
+        for name in args["paths"]:
+            path = target(root, name)
+            if ".git" in path.relative_to(root).parts:
+                raise ValueError("git_metadata_edit_rejected")
+            if path.is_file():
+                if path.read_bytes() != content:
+                    path.write_bytes(content)
+                updated_paths.append(name)
+        return {"updated": updated_paths}
     if action == "search":
         needle = args["pattern"]
         results: list[str] = []
