@@ -2488,6 +2488,8 @@ class ProjectDeliverableTests(ProjectWorkTests):
         turn was shown failed with "revision conflict" after the file was
         saved). The approval card's last event carries the recorded decision.
         A change by anyone else, or by another session, is still a conflict."""
+        from services.orchestrator import work_save
+
         from services.orchestrator.code_api import ExecutionBroker
         from services.orchestrator.code_mode import WorkExecution
         from services.orchestrator.code_tools import WorkTools
@@ -2603,12 +2605,39 @@ class ProjectDeliverableTests(ProjectWorkTests):
                     60,
                 )
             )
+            # The same turn then changes the file in its workspace: saved with
+            # an approval of its own, and no deliverable.
+            saved: dict[str, Any] = dict(
+                modified=["survey-in-the-workspace"], not_saved=[], skipped=[]
+            )
+            entry = self.request(
+                "GET", self.project_path() + "/files/" + survey["id"], "editor"
+            ).json()
+            with patch.object(
+                work_save,
+                "modified_targets",
+                AsyncMock(
+                    return_value=[
+                        (
+                            "survey-in-the-workspace",
+                            dict(entry, file_id=entry["id"]),
+                            b"# Harbour survey\n\nTide gauges: six.\n",
+                        )
+                    ]
+                ),
+            ):
+                asyncio.run(
+                    work_save.save_modified_files(execution, project, saved, {})
+                )
         self.assertNotIn("error", reply, reply)
         published: Any = reply["deliverable"]
         own = published["file_version_id"]
         self.assertNotEqual(own, survey["version_id"])
+        self.assertEqual(saved["not_saved"], [])
+        changed = saved["saved_modified"][0]["file_version_id"]
+        self.assertNotIn(changed, {own, survey["version_id"]})
         # The card's last event says what was decided, never "pending".
-        self.assertEqual([a["decision"] for a in decided], ["allowed"])
+        self.assertEqual([a["decision"] for a in decided], ["allowed", "allowed"])
         self.assertEqual(decided[0]["action_kind"], "overwrite")
         # The turn goes on and ends cleanly after its own write.
         for operation in ("renew", "check"):
@@ -2620,6 +2649,12 @@ class ProjectDeliverableTests(ProjectWorkTests):
             work = Work(scope)
             self.assertTrue(
                 work.published_here(self.session["id"], survey["version_id"], own)
+            )
+            self.assertTrue(
+                work.published_here(self.session["id"], survey["version_id"], changed)
+            )
+            self.assertFalse(
+                work.published_here(other_session, survey["version_id"], changed)
             )
             # Another session's view of the same chain: not its publication.
             self.assertFalse(
