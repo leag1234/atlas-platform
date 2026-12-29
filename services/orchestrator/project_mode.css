@@ -55,6 +55,10 @@
 .atlas-project-composer {flex-shrink:0;border:1px solid var(--project-line);border-radius:18px;padding:16px;background:var(--project-card);box-shadow:0 3px 12px #00000006;}
 .atlas-project-composer textarea {width:100%;min-height:88px;max-height:240px;resize:vertical;border:0;padding:0;background:transparent;}
 .atlas-project-composer-tools {display:flex;align-items:center;gap:10px;}
+/* A message given back because it was not sent: one quiet line above the text, with its discard control. */
+.atlas-project-unsent {display:flex;align-items:center;gap:10px;margin:0 0 8px;color:var(--project-muted);font-size:12px;}
+.atlas-project-unsent[hidden] {display:none;}
+#atlas-project .atlas-project-unsent button {border:0;padding:0;background:transparent;color:inherit;font-size:12px;text-decoration:underline;}
 .atlas-project-composer-tools > button:first-child {border:0;font-size:22px;padding:0 6px;}
 .atlas-project-composer-tools .atlas-project-detail {margin-right:auto;}
 .atlas-project-detail {color:var(--project-muted);font-size:12px;overflow-wrap:anywhere;}

@@ -175,8 +175,11 @@ class TurnVisibilityTests(unittest.TestCase):
         body = script[script.index("  function renderTurns() {") :]
         body = body[: body.index("\n  }\n")]
         self.assertIn("keepPendingTurn();", body)
-        self.assertIn("pendingTurn = {article: pending, question: asked", script)
-        self.assertIn("if (pendingDraft) { input.value = pendingDraft;", script)
+        # A message still being sent or answered is shown again by the view that
+        # opens its conversation.
+        self.assertIn("outgoing.turn = {article: pending, question: asked", script)
+        self.assertIn("pendingTurn = outgoing.turn;", script)
+        self.assertIn("if (active) attach(active);", script)
 
     def test_side_view_never_covers_the_project_composer(self) -> None:
         css = Path("services/orchestrator/project_mode.css").read_text()

@@ -586,7 +586,9 @@
     rename: ['Rename','Renommer','Umbenennen','Cambiar nombre','Rinomina'],
     dictate: ['Dictate','Dicter','Diktieren','Dictar','Dettare'],
     approvalClosed: ['No longer pending','Plus en attente','Nicht mehr ausstehend','Ya no está pendiente','Non più in attesa'],
-    voiceUnavailable: ['Voice is not available on this installation.','La voix n’est pas disponible sur cette installation.','Sprache ist auf dieser Installation nicht verfügbar.','La voz no está disponible en esta instalación.','La voce non è disponibile su questa installazione.']
+    voiceUnavailable: ['Voice is not available on this installation.','La voix n’est pas disponible sur cette installation.','Sprache ist auf dieser Installation nicht verfügbar.','La voz no está disponible en esta instalación.','La voce non è disponibile su questa installazione.'],
+    unsentNotice: ['This message was not sent.','Ce message n’a pas été envoyé.','Diese Nachricht wurde nicht gesendet.','Este mensaje no se envió.','Questo messaggio non è stato inviato.'],
+    unsentDiscard: ['Discard','Effacer','Verwerfen','Descartar','Scarta']
   };
   for (const [key, values] of Object.entries(additional)) { keys.push(key); Object.keys(rows).forEach((language, index) => rows[language].push(values[index])); }
   window.atlasProjectLocale = { keys, rows, language() {

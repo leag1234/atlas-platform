@@ -6,6 +6,7 @@ The separate local-stack capture supplies pinned-host integration evidence.
 
 from __future__ import annotations
 
+import json
 import unittest
 from email.parser import BytesParser
 from email import policy
@@ -13,7 +14,7 @@ from uuid import uuid4
 from typing import Any
 from urllib.parse import urlsplit
 
-from playwright.sync_api import Route, expect
+from playwright.sync_api import Error, Route, expect
 
 import project_composer_browser as fixture
 from project_composer_browser import (
@@ -25,6 +26,10 @@ from project_composer_browser import (
     SESSION,
     VERSION,
 )
+
+# The conversation a first message opens in the sent-message tests.
+OPENED = "30000000-0000-4000-8000-000000000002"
+UNSENT = "atlas-project-unsent:synthetic-browser-user"
 
 
 class ProjectIntegrationTests(unittest.TestCase):
@@ -57,6 +62,7 @@ class ProjectIntegrationTests(unittest.TestCase):
         self.deliverables: list[dict[str, Any]] = []
         self.repositories: list[dict[str, Any]] = []
         self.import_approvals: list[dict[str, Any]] = []
+        self.waiting: list[Route] = []
         self.fixture = fixture.ProjectComposerTests()
         self.fixture.setUp()
         self.context = self.fixture.context
@@ -73,6 +79,12 @@ class ProjectIntegrationTests(unittest.TestCase):
         )
 
     def tearDown(self) -> None:
+        # A request still waiting at the fake server is closed with the test.
+        for route in self.waiting:
+            try:
+                route.abort()
+            except Error:
+                pass
         self.fixture.tearDown()
 
     def mount(self, extra: str = "") -> None:
@@ -265,6 +277,143 @@ class ProjectIntegrationTests(unittest.TestCase):
         self.page.goto("http://127.0.0.1:18790/")
         self.page.locator("#atlas-project-entry").click()
         expect(self.page.locator("[data-project-card]")).to_have_count(4)
+
+    def two_conversations(self, *hold: str) -> None:
+        """Each conversation has its own turns and work sessions.
+
+        A step named in ``hold`` ("conversation", "files", "session",
+        "completion") reaches the server once and waits there until released.
+        """
+        self.hold = set(hold)
+        self.held: dict[str, tuple[Route, dict[str, Any]]] = {}
+        self.listed = [{"id": CONVERSATION, "title": "Greenhouse notes"}]
+        self.turns_of: dict[str, list[dict[str, Any]]] = {
+            CONVERSATION: [
+                dict(
+                    id=VERSION,
+                    request_id=VERSION,
+                    action="work",
+                    state="completed",
+                    content_refs=[
+                        dict(kind="question", text="List the greenhouse seedlings"),
+                        dict(kind="answer", text="Basil, chard and sorrel"),
+                    ],
+                )
+            ],
+            OPENED: [],
+        }
+        self.sessions: dict[str, dict[str, Any]] = {}
+        self.context.route("**/*", self.exchange)
+
+    def exchange(self, route: Route) -> None:
+        path = urlsplit(route.request.url).path
+        method = route.request.method
+        body = route.request.post_data_json if method == "POST" else None
+        if path == BASE + "/conversations":
+            if method != "POST":
+                route.fulfill(json={"items": self.listed, "next_cursor": None})
+                return
+            assert isinstance(body, dict)
+            self.calls.append((path, method, body))
+            self.listed.append({"id": OPENED, "title": body["title"]})
+            self.answer("conversation", route, json={"id": OPENED})
+        elif path.endswith("/turns"):
+            turns = self.turns_of[path.split("/")[-2]]
+            route.fulfill(json={"items": turns, "next_cursor": None})
+        elif path == BASE + "/files" and method == "GET" and "files" in self.hold:
+            self.answer(
+                "files", route, json={"items": self.file_items, "next_cursor": None}
+            )
+        elif path == BASE + "/work-sessions" and method == "POST":
+            assert isinstance(body, dict)
+            self.calls.append((path, method, body))
+            session = dict(
+                id=str(uuid4()),
+                conversation_id=body["conversation_id"],
+                base_file_versions=body["base_versions"],
+                state="ready",
+                pending_approvals=[],
+            )
+            self.sessions[session["id"]] = session
+            self.answer("session", route, json=session)
+        elif path.split("/")[-1] in self.sessions:
+            route.fulfill(json=self.sessions[path.split("/")[-1]])
+        elif path == "/v1/chat/completions":
+            assert isinstance(body, dict)
+            self.calls.append((path, method, body))
+            question = body["messages"][0]["content"]
+            reply = "Answer to: " + question
+            turn = dict(
+                id=str(uuid4()),
+                request_id=str(uuid4()),
+                action="work",
+                state="completed",
+                content_refs=[
+                    dict(kind="question", text=question),
+                    dict(kind="answer", text=reply),
+                ],
+            )
+            chunk = json.dumps({"choices": [{"delta": {"content": reply}}]})
+            # The server lists the turn once it has taken the message.
+            self.answer(
+                "completion",
+                route,
+                content_type="text/event-stream",
+                body=f"data: {chunk}\r\n\r\ndata: [DONE]\r\n\r\n",
+                turn=(body["conversation_id"], turn),
+            )
+        else:
+            self.respond(route)
+
+    def answer(self, step: str, route: Route, **reply: Any) -> None:
+        if step in self.hold:
+            self.hold.discard(step)
+            self.held[step] = (route, reply)
+            self.waiting.append(route)
+            return
+        if "turn" in reply:
+            conversation, turn = reply.pop("turn")
+            self.turns_of[conversation].append(turn)
+        route.fulfill(**reply)
+
+    def wait_held(self, step: str) -> None:
+        for _ in range(100):
+            if step in self.held:
+                return
+            self.page.wait_for_timeout(50)
+        self.fail(f"the {step} request never reached the server")
+
+    def release(self, step: str) -> None:
+        route, reply = self.held.pop(step)
+        self.waiting.remove(route)
+        self.answer(step, route, **reply)
+
+    def completions(self, expected: int = 0) -> list[dict[str, Any]]:
+        """The messages the server received, after waiting for ``expected`` of them."""
+        for _ in range(100):
+            found = [
+                body for path, _, body in self.calls if path == "/v1/chat/completions"
+            ]
+            if len(found) >= expected:
+                break
+            self.page.wait_for_timeout(50)
+        return found
+
+    def unsent(self) -> Any:
+        return self.page.evaluate(
+            "key => JSON.parse(localStorage.getItem(key))", UNSENT
+        )
+
+    def say(self, text: str) -> None:
+        self.page.get_by_role("textbox", name="Message", exact=True).fill(text)
+        self.page.locator("[data-send]").click()
+
+    def open_conversation(self, conversation: str) -> None:
+        """From a conversation, back to the project and into another conversation."""
+        if self.page.locator('[data-view="conversation"]').count():
+            self.page.locator(".atlas-project-breadcrumb").nth(1).click()
+        self.page.locator(f'[data-conversation="{conversation}"]').click()
+        expect(self.page.locator('[data-view="conversation"]')).to_be_visible()
 
     def test_native_list_search_tabs_sort_and_project_overview(self) -> None:
         self.open_projects()
@@ -835,3 +984,186 @@ class ProjectIntegrationTests(unittest.TestCase):
         self.assertFalse(
             any(path == "/v1/chat/completions" for path, _, _ in self.calls)
         )
+
+    def test_first_message_goes_out_when_the_person_leaves_during_creation(
+        self,
+    ) -> None:
+        question = "Plan the orchard open day"
+        self.two_conversations("conversation")
+        self.page.goto(
+            f"http://127.0.0.1:18790/project-mode?org={ORG}&project={PROJECT}"
+        )
+        self.page.locator("[data-send]:not([disabled])").wait_for()
+        self.say(question)
+        self.wait_held("conversation")
+        # The person opens another conversation before the new one exists.
+        self.open_conversation(CONVERSATION)
+        transcript = self.page.locator(".atlas-project-transcript")
+        expect(transcript).to_contain_text("Basil, chard and sorrel")
+        self.release("conversation")
+        sent = self.completions(1)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]["conversation_id"], OPENED)
+        self.assertEqual(sent[0]["messages"], [{"role": "user", "content": question}])
+        # The conversation being read shows nothing of the other one's message.
+        self.page.wait_for_function("key => !localStorage.getItem(key)", arg=UNSENT)
+        self.page.wait_for_timeout(1700)
+        self.assertEqual(len(self.completions()), 1)
+        self.assertIn("conversation=" + CONVERSATION, self.page.url)
+        expect(transcript).not_to_contain_text("orchard")
+        expect(self.page.locator("[data-running]")).to_have_count(0)
+        message = self.page.get_by_role("textbox", name="Message", exact=True)
+        expect(message).to_have_value("")
+        expect(self.page.locator("[data-send]")).to_be_enabled()
+        # Coming back to the first conversation shows its turn.
+        self.open_conversation(OPENED)
+        expect(transcript).to_contain_text(question)
+        expect(transcript).to_contain_text("Answer to: " + question)
+        expect(message).to_have_value("")
+
+    def test_first_message_goes_out_when_the_person_leaves_before_its_session(
+        self,
+    ) -> None:
+        question = "Draft the ferry timetable notice"
+        self.two_conversations("session", "completion")
+        self.page.goto(
+            f"http://127.0.0.1:18790/project-mode?org={ORG}&project={PROJECT}"
+        )
+        self.page.locator("[data-send]:not([disabled])").wait_for()
+        self.say(question)
+        self.wait_held("session")
+        self.assertIn("conversation=" + OPENED, self.page.url)
+        self.open_conversation(CONVERSATION)
+        transcript = self.page.locator(".atlas-project-transcript")
+        expect(transcript).to_contain_text("Basil, chard and sorrel")
+        self.release("session")
+        self.wait_held("completion")
+        sent = self.completions(1)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]["conversation_id"], OPENED)
+        self.assertEqual(sent[0]["messages"][0]["content"], question)
+        self.assertEqual(
+            self.sessions[sent[0]["work_session_id"]]["conversation_id"], OPENED
+        )
+        expect(transcript).not_to_contain_text("ferry")
+        expect(self.page.locator("[data-running]")).to_have_count(0)
+        # Coming back while the message is on its way shows it running, with Stop.
+        self.open_conversation(OPENED)
+        expect(self.page.locator("[data-running]")).to_be_visible()
+        expect(transcript).to_contain_text(question)
+        expect(self.page.locator("[data-stop]")).to_be_visible()
+        expect(self.page.locator("[data-send]")).to_be_disabled()
+        self.release("completion")
+        expect(transcript).to_contain_text("Answer to: " + question)
+        expect(self.page.locator("[data-send]")).to_be_enabled()
+        self.assertEqual(len(self.completions()), 1)
+        self.assertIsNone(self.unsent())
+
+    def test_message_in_a_conversation_goes_out_when_the_person_leaves(self) -> None:
+        question = "Compare the two kiln schedules"
+        self.two_conversations()
+        self.mount()
+        self.hold.add("files")
+        self.say(question)
+        self.wait_held("files")
+        self.page.locator(".atlas-project-breadcrumb").nth(1).click()
+        expect(self.page.locator('[data-view="project"]')).to_be_visible()
+        self.release("files")
+        sent = self.completions(1)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]["conversation_id"], CONVERSATION)
+        self.assertEqual(sent[0]["messages"][0]["content"], question)
+        self.assertEqual(sent[0]["file_version_ids"], [VERSION])
+        self.page.wait_for_function("key => !localStorage.getItem(key)", arg=UNSENT)
+        expect(self.page.locator("[data-running]")).to_have_count(0)
+        self.open_conversation(CONVERSATION)
+        transcript = self.page.locator(".atlas-project-transcript")
+        expect(transcript).to_contain_text("Answer to: " + question)
+        self.assertEqual(len(self.completions()), 1)
+
+    def test_stop_still_cancels_a_message(self) -> None:
+        question = "Outline the lighthouse tour"
+        self.two_conversations("session")
+        self.mount()
+        message = self.page.get_by_role("textbox", name="Message", exact=True)
+        self.say(question)
+        self.wait_held("session")
+        self.page.locator("[data-stop]").click()
+        # Stopped before it left: nothing is sent, and the text is back, unmarked.
+        expect(self.page.locator("[data-send]")).to_be_enabled()
+        expect(message).to_have_value(question)
+        expect(self.page.locator("[data-unsent]")).to_be_hidden()
+        expect(self.page.locator("[data-running]")).to_have_count(0)
+        self.page.wait_for_timeout(500)
+        self.assertEqual(self.completions(), [])
+        self.assertIsNone(self.unsent())
+        # Stopped on its way to the server: the request is dropped.
+        self.hold.add("completion")
+        failed: list[str] = []
+        self.page.on("requestfailed", lambda request: failed.append(request.url))
+        self.page.locator("[data-send]").click()
+        self.wait_held("completion")
+        self.page.locator("[data-stop]").click()
+        expect(self.page.locator("[data-send]")).to_be_enabled()
+        expect(self.page.locator("[data-running]")).to_have_count(0)
+        self.assertTrue(any(url.endswith("/v1/chat/completions") for url in failed))
+        self.assertIsNone(self.unsent())
+
+    def test_unsent_message_returns_after_a_reload_until_sent_or_discarded(
+        self,
+    ) -> None:
+        question = "Summarize the apiary inspection"
+        self.two_conversations("completion")
+        self.mount()
+        message = self.page.get_by_role("textbox", name="Message", exact=True)
+        notice = self.page.locator("[data-unsent]")
+        self.say(question)
+        self.wait_held("completion")
+        self.assertEqual([item["text"] for item in self.unsent()], [question])
+        # The page is reloaded before the server has accepted the message.
+        self.page.reload()
+        del self.held["completion"]
+        self.page.locator("[data-send]:not([disabled])").wait_for()
+        expect(message).to_have_value(question)
+        expect(notice).to_contain_text("Ce message n’a pas été envoyé.")
+        # Nothing is sent again without the person.
+        self.page.wait_for_timeout(1700)
+        self.assertEqual(len(self.completions()), 1)
+        self.page.locator("[data-send]").click()
+        transcript = self.page.locator(".atlas-project-transcript")
+        expect(transcript).to_contain_text("Answer to: " + question)
+        expect(self.page.locator("[data-send]")).to_be_enabled()
+        expect(notice).to_be_hidden()
+        expect(message).to_have_value("")
+        self.assertEqual(len(self.completions()), 2)
+        self.assertIsNone(self.unsent())
+        self.page.reload()
+        self.page.locator("[data-send]:not([disabled])").wait_for()
+        expect(message).to_have_value("")
+        # A second unsent message is discarded by the person.
+        self.hold.add("completion")
+        self.say("Rename the apiary rows")
+        self.wait_held("completion")
+        self.page.reload()
+        self.page.locator("[data-send]:not([disabled])").wait_for()
+        expect(message).to_have_value("Rename the apiary rows")
+        notice.get_by_role("button", name="Effacer", exact=True).click()
+        expect(message).to_have_value("")
+        expect(notice).to_be_hidden()
+        self.assertIsNone(self.unsent())
+
+    def test_refused_message_is_given_back_as_not_sent(self) -> None:
+        question = "Schedule the tide pool survey"
+        self.two_conversations()
+        self.context.route(
+            "**/v1/chat/completions",
+            lambda route: route.fulfill(status=503, json={"error": "provider_error"}),
+        )
+        self.mount()
+        self.say(question)
+        notice = self.page.locator("[data-unsent]")
+        expect(notice).to_be_visible()
+        message = self.page.get_by_role("textbox", name="Message", exact=True)
+        expect(message).to_have_value(question)
+        expect(self.page.locator("[data-send]")).to_be_enabled()
+        self.assertEqual([item["text"] for item in self.unsent()], [question])
