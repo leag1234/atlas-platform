@@ -41,12 +41,13 @@ turn's time and budget allow; the state of the work survives a failed turn.
   critical checks and, between versions that prove as many, the one that
   keeps the most of what the turn's first examination proved (a repair must
   not cost the person something they already had); the earliest when they
-  are still equal. When that is not the last examined version, its bytes
-  are published again as the current version of the file (the publisher
-  keeps what it published), and the evidence says so, with the checks the
-  later version no longer met when that decided; when it cannot be done, the
-  last version stays and the record says that the better one was not
-  restored.
+  are still equal. A judged version that has files always comes before a
+  moment at which nothing was delivered. When that is not the last examined
+  version, its bytes are published again as the current version of the file
+  (the publisher keeps what it published), a file the last version no
+  longer has included, and the evidence says so, with the checks the later
+  version no longer met when that decided; when it cannot be done, the last
+  version stays and the record says that the better one was not restored.
 - The existing check layers stand aside while the examiner rules
   (examiner_turn.governs). It does not rule, and they work as before, when no
   independent model may be asked at the turn's privacy level, from a final
@@ -1238,11 +1239,14 @@ class Governed(Examination):
                 }
         return set()
 
-    def _rank(self, examined: Examined) -> tuple[int, int]:
-        """How good an examined version is: the critical checks it proves,
-        then how much it keeps of what the first examination proved."""
+    def _rank(self, examined: Examined) -> tuple[int, int, int]:
+        """How good an examined version is: a judged version that has files
+        comes before a moment at which nothing was delivered; then the
+        critical checks it proves, then how much it keeps of what the first
+        examination proved."""
         first = self._first_proven()
         return (
+            int(bool(examined.files) and examiner.judged(examined.result)),
             examined.proven_critical,
             sum(
                 1
@@ -1912,11 +1916,15 @@ class Governed(Examination):
         best = self._best(last)
         if best is last:
             return
-        now = {file.name: file.content for file in last.files}
+        now = {file.name for file in last.files}
+        # A file the last version no longer has is put back like a changed
+        # one when it is a new file; a changed version of a file the person
+        # already has is only put back where it still stands (held, or in
+        # the workspace): its approval is the save's to ask.
         changed = [
             file
-            for file in best.files
-            if file.name in now and now[file.name] != file.content
+            for file in self._to_put_back(best, last)
+            if file.name in now or not file.state
         ]
         if not changed:
             return
@@ -2013,11 +2021,31 @@ class Governed(Examination):
             if verdict.status == "failed" and now.get(verdict.id) in proven
         ]
 
+    @staticmethod
+    def _to_put_back(best: Examined, last: Examined) -> list[Delivered]:
+        """The files of a better examined version that the last version does
+        not hold as that one read them: changed since (the same name, other
+        bytes), or absent from it (neither their name nor their bytes are
+        delivered now: the same bytes under another name are the same file)."""
+        now = {file.name: file.content for file in last.files}
+        held = key_of(last.files)
+        return [
+            file
+            for file in best.files
+            if (
+                now[file.name] != file.content
+                if file.name in now
+                else hashlib.sha256(file.content).hexdigest() not in held
+            )
+        ]
+
     async def _keep_best(self, tools: Any, last: Examined, seconds: float) -> Examined:
         """The examined version to deliver: the last one, or an earlier one
         that proved more critical checks, published again as the current
-        version of its files. When that cannot be done the last version
-        stays, and the record says the better one was not restored."""
+        version of its files, those the last version no longer has included:
+        a turn does not end with nothing delivered while a judged version of
+        its files can be published. When that cannot be done the last
+        version stays, and the record says the better one was not restored."""
         if not examiner.judged(last.result):
             # Not judged: nothing says it is worse than an earlier version.
             return last
@@ -2028,14 +2056,11 @@ class Governed(Examination):
             # why it was preferred still stands.
             self.unkept = unkept if self.restored else []
             return last
-        now = {file.name: file.content for file in last.files}
         standing = {file.name: file.state for file in last.files}
-        changed = [
-            file
-            for file in best.files
-            if file.name in now and now[file.name] != file.content
-        ]
-        if not changed or any(standing[file.name] for file in changed):
+        changed = self._to_put_back(best, last)
+        # A file the last version no longer has stands as the better version
+        # read it: a new file, or a changed version of an existing one.
+        if not changed or any(standing.get(file.name, file.state) for file in changed):
             # Nothing to publish again, or a changed version of a file the
             # person already has: its approval was asked for these bytes, and
             # the change they asked for is never dropped or swapped after it.
@@ -2045,7 +2070,8 @@ class Governed(Examination):
         try:
             for file in changed:
                 await self._publish_again(tools, file, deadline - time.monotonic())
-                self.restored.append(file.name)
+                if file.name not in self.restored:
+                    self.restored.append(file.name)
         except Exception as error:  # noqa: BLE001 - the last version stays
             log.warning("examiner_restore_failed error=%s", type(error).__name__)
             self.not_restored = [
@@ -2067,16 +2093,23 @@ class Governed(Examination):
         return best
 
     async def _publish_again(self, tools: Any, file: Delivered, seconds: float) -> None:
-        """Publish bytes this turn already published as the current version
-        of their file (the same path as every publication: deliver)."""
+        """Publish bytes the examiner read in this turn (published by it, or
+        read in its workspace) as the current version of their file (the same
+        path as every publication: deliver)."""
         from services.orchestrator import project_document_tools as documents
         from services.orchestrator.terminal_client import VerifiedDocument
-        from services.orchestrator.work_save import project_file_paths
+        from services.orchestrator.work_save import office_preview, project_file_paths
 
         if seconds < 5:
             raise TimeoutError("no_time_to_restore")
         digest = hashlib.sha256(file.content).hexdigest()
-        preview = (self.collector.previews or {}).get(digest, b"")
+        # Bytes read in the workspace were never published: their preview is
+        # made as the save of the turn's files makes it.
+        preview = (
+            (self.collector.previews or {}).get(digest)
+            or office_preview(file.name, file.content)
+            or file.content
+        )
         document = VerifiedDocument(file.content, preview, digest)
         path = PurePosixPath(file.name)
         folder = await documents.deliverables_folder_of(tools.execution)

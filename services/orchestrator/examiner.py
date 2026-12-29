@@ -278,6 +278,14 @@ NOTHING_DELIVERED = "nothing was delivered"
 NOT_UNDERSTOOD = (
     "[reply not understood: send one JSON object with what_if, app, look or verdicts]"
 )
+# Said once to a judge whose conclusion leaves checks without a verdict.
+MISSING_VERDICTS = (
+    "Your conclusion gives no verdict for these checks of the exam: {ids}. Each check "
+    "needs a verdict supported by the observation or by an action. Make now the "
+    "action that settles one of them, or send the verdicts of these checks with "
+    'their evidence ("not_proven" with the reason when a check cannot be established '
+    "either way). The verdicts you already gave are kept."
+)
 
 
 class Unavailable(Exception):
@@ -567,6 +575,10 @@ class Result:
     judge_seconds: float = 0.0
     # How many files the person provided were shown to the judge as given data.
     provided: int = 0
+    # The checks a conclusion of the judge left without a verdict, for which
+    # it was asked once more, and how many of them then received one.
+    missing_verdicts_asked: int = 0
+    missing_verdicts_given: int = 0
 
     def record(self) -> dict[str, Any]:
         """The whole result as JSON data (the store's body)."""
@@ -619,6 +631,8 @@ def counts(result: Result) -> dict[str, Any]:
             1 for reading in readings if reading.decision == "unclear"
         ),
         "rounds": len(result.rounds),
+        "missing_verdicts_asked": result.missing_verdicts_asked,
+        "missing_verdicts_given": result.missing_verdicts_given,
         "calls": result.calls,
         "failed_calls": len(result.failed_calls),
         "failed_call_causes": sorted(
@@ -1356,6 +1370,13 @@ async def _confirm(
     )
 
 
+def _rounds_left(remaining: int) -> str:
+    """What every message to the judge ends with: the rounds it still has."""
+    return f"\n[{remaining} round(s) left" + (
+        "; send your verdicts now]" if remaining <= 1 else "]"
+    )
+
+
 async def judge(
     exam: Exam,
     messages: Sequence[str],
@@ -1368,10 +1389,14 @@ async def judge(
     earlier: Sequence[FileObservation] = (),
     seconds: float = JUDGE_SECONDS,
     rounds: int = ROUNDS,
-) -> tuple[list[Verdict], str, list[Round], list[str]]:
+) -> tuple[list[Verdict], str, list[Round], list[str], tuple[int, int]]:
     """The verdicts of the exam's file checks on the delivered files, the
-    judge's summary, its rounds, and what could not run. Every failure is read
-    again by the second reader. Never raises."""
+    judge's summary, its rounds, what could not run, and the checks a
+    conclusion left without a verdict (how many were asked for once more,
+    how many then received one). A conclusion that leaves checks without a
+    verdict is completed once, within the same rounds and time: the judge is
+    told which ones, and only what is still missing after that is not
+    proven. Every failure is read again by the second reader. Never raises."""
     said = person_messages(messages)
     checks = exam.file_checks()
     started = time.monotonic()
@@ -1398,6 +1423,8 @@ async def judge(
     # The verdicts given so far: a round may settle checks before the last
     # one, and what is settled stays when a later round cannot be made.
     given: dict[str, dict[str, Any]] = {}
+    # The checks the judge was asked for once more (one request a judgement).
+    requested: list[str] = []
     concluded = False
     summary = ""
     stopped = ""
@@ -1461,10 +1488,25 @@ async def judge(
                     if isinstance(item, dict)
                 }
             )
-            summary = _text(step.get("summary") or "", SUMMARY_CHARACTERS)
+            summary = _text(step.get("summary") or "", SUMMARY_CHARACTERS) or summary
             if not acts:
                 concluded = True
-                break
+                missing = [check.id for check in checks if check.id not in given]
+                remaining = rounds - index - 1
+                spare = left() - min(CONFIRM_RESERVE_SECONDS, seconds / 4)
+                if not missing or requested or remaining < 1 or spare < RETRY_SECONDS:
+                    break
+                # The step is completed, not accepted as it is: the same
+                # conversation and tools go on, for the checks left open.
+                requested = missing
+                conversation.append(
+                    {
+                        "role": "user",
+                        "content": MISSING_VERDICTS.format(ids=json.dumps(missing))
+                        + _rounds_left(remaining),
+                    }
+                )
+                continue
         time_left = min(ACTION_SECONDS, left())
         if isinstance(step.get("what_if"), dict):
             output = await _what_if(
@@ -1490,11 +1532,12 @@ async def judge(
         else:
             output = NOT_UNDERSTOOD
             done.append(Round({"invalid": reply[:300]}, output))
-        remaining = rounds - index - 1
-        note = f"\n[{remaining} round(s) left" + (
-            "; send your verdicts now]" if remaining <= 1 else "]"
+        conversation.append(
+            {
+                "role": "user",
+                "content": _bounded(output) + _rounds_left(rounds - index - 1),
+            }
         )
-        conversation.append({"role": "user", "content": _bounded(output) + note})
     if not concluded and not stopped:
         stopped = "the judge did not conclude"
     outputs = "\n".join(item.output for item in done)
@@ -1533,7 +1576,8 @@ async def judge(
             # one). The judge's evidence stays with the verdict.
             verdict.status = "not_proven"
             verdict.disputed = True
-    return verdicts, summary or stopped, done, could_not_run
+    completed = (len(requested), sum(name in given for name in requested))
+    return verdicts, summary or stopped, done, could_not_run, completed
 
 
 def conclude(
@@ -1661,7 +1705,7 @@ async def examine(
         with_material(observation, material)
         unread = ["material:unreadable" for item in material.files if item.unreadable]
     judging = time.monotonic()
-    verdicts, summary, rounds, could_not_run = await judge(
+    verdicts, summary, rounds, could_not_run, completed = await judge(
         exam,
         messages,
         files,
@@ -1691,6 +1735,8 @@ async def examine(
         observe_seconds=observed_in,
         judge_seconds=time.monotonic() - judging,
         provided=len(observation.material),
+        missing_verdicts_asked=completed[0],
+        missing_verdicts_given=completed[1],
     )
 
 

@@ -510,12 +510,104 @@ class JudgementTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual((reply, len(usage.retried)), ("again", 1))
 
-    async def test_a_check_without_a_verdict_is_not_proven(self) -> None:
-        model = FakeModel(judge=[verdicts(C2="proven")])
+    async def test_a_conclusion_that_leaves_a_check_open_is_completed_once(
+        self,
+    ) -> None:
+        model = FakeModel(judge=[verdicts(C2="proven"), verdicts(C1="proven")])
+        result = await self.examine(model)
+        self.assertEqual(result.state, "proven")
+        self.assertEqual(
+            {verdict.id: verdict.status for verdict in result.verdicts},
+            {"C1": "proven", "C2": "proven"},
+        )
+        # The judge was told which check has no verdict, in the conversation
+        # it was already in, with the rounds it still has.
+        (_, first), (_, second) = model.seen
+        self.assertIs(first, second)
+        asked = second[-2]
+        self.assertEqual(asked["role"], "user")
+        self.assertIn(
+            'no verdict for these checks of the exam: ["C1"]', asked["content"]
+        )
+        self.assertIn(f"[{examiner.ROUNDS - 1} round(s) left]", asked["content"])
+        numbers = examiner.counts(result)
+        self.assertEqual(
+            (numbers["missing_verdicts_asked"], numbers["missing_verdicts_given"]),
+            (1, 1),
+        )
+        # A judgement whose conclusion is whole asks nothing more.
+        whole = await self.examine(
+            FakeModel(judge=[verdicts(C1="proven", C2="proven")])
+        )
+        self.assertEqual(
+            (whole.missing_verdicts_asked, whole.missing_verdicts_given), (0, 0)
+        )
+
+    async def test_a_judge_asked_for_a_missing_verdict_may_act_first(self) -> None:
+        action = {
+            "what_if": {
+                "file": "dues.xlsx",
+                "set": [{"sheet": "Dues", "cell": "B2", "value": 145}],
+                "read": ["Dues!B4"],
+            }
+        }
+        model = FakeModel(judge=[verdicts(C2="proven"), action, verdicts(C1="proven")])
+        instruments = FakeInstruments(
+            computed={("Dues", "B4"): 95},
+            what_if={"changed": [], "changed_count": 0, "unchanged_count": 1},
+        )
+        result = await self.examine(model, instruments)
+        # The tools serve the completion as they serve any round.
+        self.assertEqual(result.state, "proven")
+        self.assertEqual(len(result.rounds), 1)
+        self.assertEqual([name for name, _ in instruments.used][-1], "what_if")
+        self.assertEqual(
+            (result.missing_verdicts_asked, result.missing_verdicts_given), (1, 1)
+        )
+
+    async def test_a_check_still_without_a_verdict_is_not_proven(self) -> None:
+        # Asked once: a second conclusion that leaves the same check open
+        # ends the judgement (a third call would find no answer here).
+        model = FakeModel(judge=[verdicts(C2="proven"), verdicts(C2="proven")])
         result = await self.examine(model)
         by_id = {verdict.id: verdict for verdict in result.verdicts}
-        self.assertEqual(by_id["C1"].status, "not_proven")
+        self.assertEqual(model.roles(), ["judge", "judge"])
+        self.assertEqual(
+            (by_id["C1"].status, by_id["C1"].evidence),
+            ("not_proven", "no verdict given"),
+        )
+        self.assertEqual(by_id["C2"].status, "proven")
         self.assertEqual(result.state, "partial")
+        numbers = examiner.counts(result)
+        self.assertEqual(
+            (numbers["missing_verdicts_asked"], numbers["missing_verdicts_given"]),
+            (1, 0),
+        )
+
+    async def test_no_missing_verdict_is_asked_without_a_round_or_the_time(
+        self,
+    ) -> None:
+        observation = Observation(names=["dues.xlsx"])
+        for limits in ({"rounds": 1}, {"seconds": examiner.RETRY_SECONDS}):
+            with self.subTest(limits=limits):
+                model = FakeModel(judge=[verdicts(C2="proven")])
+                found, _, _, _, completed = await examiner.judge(
+                    EXAM,
+                    MESSAGES,
+                    self.files(),
+                    observation,
+                    model,
+                    FakeInstruments(),
+                    Usage(),
+                    **limits,
+                )
+                self.assertEqual(model.roles(), ["judge"])
+                self.assertEqual(completed, (0, 0))
+                by_id = {verdict.id: verdict for verdict in found}
+                self.assertEqual(
+                    (by_id["C1"].status, by_id["C1"].evidence),
+                    ("not_proven", "no verdict given"),
+                )
 
     async def test_a_judge_that_never_concludes_proves_nothing(self) -> None:
         model = FakeModel(judge=["no JSON here"] * examiner.ROUNDS)
