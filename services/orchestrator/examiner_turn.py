@@ -78,6 +78,7 @@ from uuid import uuid4
 from packages import privacy
 from services.orchestrator import examiner, examiner_store
 from services.orchestrator.examiner import (
+    REFUSED,
     Delivered,
     Exam,
     FailedCall,
@@ -702,8 +703,12 @@ class Collector:
     # through a publication stands when it is a changed version.
     changes: dict[str, Change] = field(default_factory=dict)
     states: dict[str, str] = field(default_factory=dict)
+    # The files the save could not store, by name: their bytes and why
+    # (refused_files.py). One published since is delivered.
+    refused: dict[str, tuple[bytes, str]] = field(default_factory=dict)
 
     def add(self, name: str, content: bytes, preview: Any = b"") -> None:
+        self.refused.pop(name, None)
         digest = hashlib.sha256(content).hexdigest()
         if digest in self.files:
             self.files[digest] = (name, content)
@@ -726,6 +731,23 @@ def delivered(name: str, content: bytes, preview: Any = b"") -> None:
     collector = current.get()
     if collector is not None:
         collector.add(name, content, preview)
+
+
+def refused(name: str, content: bytes, reason: str) -> None:
+    """A file the turn wrote and the project refused to store: examined as
+    written and not delivered when an examination runs on this turn."""
+    collector = current.get()
+    if collector is not None and name:
+        collector.refused[name] = (content, reason)
+
+
+def refused_files(collector: Collector, named: set[str], turn: int) -> list[Delivered]:
+    """The files the save could not store, as the examination reads them."""
+    return [
+        Delivered(name, content, turn, REFUSED, reason)
+        for name, (content, reason) in collector.refused.items()
+        if name not in named
+    ]
 
 
 def changed(
@@ -1067,6 +1089,9 @@ class Examination:
         # examined like the files it delivered.
         files.extend(
             changed_versions(self.collector, {file.name for file in files}, self.turn)
+        )
+        files.extend(
+            refused_files(self.collector, {file.name for file in files}, self.turn)
         )
         self.files = files
         return files

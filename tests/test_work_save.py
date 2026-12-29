@@ -284,17 +284,25 @@ class SaveNewFilesTests(unittest.IsolatedAsyncioTestCase):
             )
         publisher = FakePublisher.instances[0]
         names = [call["name"] for call in publisher.calls]
-        self.assertEqual(names, ["new.py", "Dockerfile"])
+        # The store has no format for a file without a suffix: said, not sent.
+        self.assertEqual(names, ["new.py"])
         for call in publisher.calls:
             self.assertEqual(call["strategy"], "created")
             self.assertEqual(call["source_version_ids"], ["v1"])
             self.assertEqual(call["expected_parent_revision"], 7)
         self.assertEqual(publisher.calls[0]["content"], b'print("hi")\n')
-        self.assertEqual(len(self.tools.deliverables), 2)
-        self.assertEqual([s["path"] for s in report["saved"]], ["new.py", "Dockerfile"])
+        self.assertEqual(len(self.tools.deliverables), 1)
+        self.assertEqual([s["path"] for s in report["saved"]], ["new.py"])
         skipped = {s["path"]: s["reason"] for s in report["skipped"]}
         self.assertEqual(skipped.get("folder-a/node_modules/x/index.js"), "cache")
         self.assertEqual(skipped.get("folder-a/image.png"), "invalid_image")
+        self.assertEqual(
+            skipped.get("folder-a/Dockerfile"), "refused: unsupported_format"
+        )
+        self.assertEqual(
+            [(item.name, item.code) for item in report["refused"]],
+            [("image.png", "invalid_image"), ("Dockerfile", "unsupported_format")],
+        )
         self.assertEqual(report["modified"], ["folder-a/old.py"])
         self.assertEqual(report["not_saved"], [])
 
