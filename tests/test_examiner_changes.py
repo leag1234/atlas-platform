@@ -65,6 +65,16 @@ REVISE = Call("r", "publish_document", json.dumps({"path": BOOK}))
 NEW_NOTE = Call("n", "publish_document", json.dumps({"path": "note.md"}))
 WRITE = Call("w", "write_file", json.dumps({"path": "summary.md"}))
 SUMMARY = b"# Subsidy\n\nJanuary to June: 600. From July: 650.\n"
+# A summary that misses the new amount, an appendix beside it, and the calls
+# that remove the summary from the workspace or put the settings file back
+# as the project holds it.
+MISSED = SUMMARY.replace(b"650", b"605")
+APPENDIX = b"# Appendix\n\nThe cooperative meets in the boathouse.\n"
+WRITE_APPENDIX = Call("a", "write_file", json.dumps({"path": "appendix.md"}))
+REMOVE = Call("d", "remove_file", json.dumps({"path": "summary.md"}))
+REVERT = Call(
+    "u", "edit_file", json.dumps({"path": FOLDER + "/" + SETTINGS, "undo": True})
+)
 
 
 @functools.cache
@@ -120,6 +130,8 @@ class World:
     approvals: list[dict[str, Any]] = field(default_factory=list)
     posted: list[tuple[str, bytes]] = field(default_factory=list)
     published: list[tuple[str, bytes, bool]] = field(default_factory=list)
+    # The preview each publication came with, by name.
+    previews: dict[str, bytes] = field(default_factory=dict)
     written: list[str] = field(default_factory=list)
     progress: list[dict[str, Any]] = field(default_factory=list)
     session: dict[str, Any] = field(default_factory=dict)
@@ -322,7 +334,8 @@ async def run_turn(
     next of edits over the settings file in the workspace; each
     publish_document call on the workbook publishes the next of revisions
     over it, through the real delivery; another publish_document call
-    publishes a new note."""
+    publishes a new note. Each write_file call writes the next of edits as a
+    new file of the workspace, and a remove_file call takes one out again."""
     world = World(dict(project), list(answers or []))
     outcome = Outcome(Interaction(), world)
     pending_edits, pending_revisions = list(edits or []), list(revisions or [])
@@ -380,6 +393,7 @@ async def run_turn(
         """The publisher: what it stores is what the project now holds."""
         revised = named.get("revision_of") is not None
         world.published.append((name, document.content, revised))
+        world.previews[name] = document.preview
         if revised:
             world.project[name] = document.content
             world.versions[name] += 1
@@ -395,6 +409,10 @@ async def run_turn(
             # A new file left in the workspace: the end of the turn saves it.
             world.workspace[FOLDER + "/" + str(path)] = pending_edits.pop(0)
             return {"trust": "untrusted", "written": str(path)}
+        if call.name == "remove_file":
+            # A file the turn wrote is taken out of the workspace again.
+            del world.workspace[FOLDER + "/" + str(path)]
+            return {"trust": "untrusted", "removed": str(path)}
         if str(path) != BOOK:
             content = b"# Note\n\nThe subsidy is 650 from July, 600 before.\n"
             examiner_turn.delivered(str(path), content, content)
@@ -913,6 +931,173 @@ class NewFileTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome.world.published, [("summary.md", SUMMARY, False)])
         self.assertEqual(outcome.stored[0]["state"], "proven")
         self.assertEqual(len(outcome.calls(examiner.GRADE_SYS)), 2)
+
+
+class LostFileTests(unittest.IsolatedAsyncioTestCase):
+    """A repair that leaves the turn without a file it had: the version the
+    examiner read before it is what the person receives."""
+
+    # The writer wrote a summary that misses one check, was asked to repair
+    # it, took the file out of its workspace and wrote nothing in its place.
+    script = [Turn("", (WRITE,)), said(), Turn("", (REMOVE,)), *[said("Removed.")] * 6]
+
+    async def test_a_file_the_last_version_no_longer_has_is_published_again(
+        self,
+    ) -> None:
+        outcome = await run_turn(
+            "govern", list(self.script), project={SETTINGS: OLD}, edits=[MISSED]
+        )
+        # Nothing was in the workspace for the save; the examined summary is
+        # published again, with the preview the save would have made of it.
+        self.assertEqual(outcome.world.published, [("summary.md", MISSED, False)])
+        self.assertEqual(outcome.world.previews, {"summary.md": MISSED})
+        (stored,) = outcome.stored
+        self.assertEqual(
+            (stored["restored"], stored["not_restored"]), (["summary.md"], [])
+        )
+        self.assertEqual([file["name"] for file in stored["delivered"]], ["summary.md"])
+        # The turn reports the verdicts of the version put back, never that
+        # nothing was delivered.
+        self.assertEqual((stored["state"], stored["reason"]), ("failed", ""))
+        self.assertEqual(
+            {verdict["id"]: verdict["status"] for verdict in stored["verdicts"]},
+            {"C1": "failed", "C2": "proven"},
+        )
+        self.assertEqual(stored["reported"], "delivered_with_open_checks")
+        self.assertEqual(
+            (outcome.item.state, outcome.world.terminal), ("done", "completed")
+        )
+        given = outcome.reply()
+        self.assertEqual(given["delivered_files"], ["summary.md"])
+        self.assertEqual(given["the_person_receives"], "files")
+        self.assertEqual(given["earlier_version_put_back_for"], ["summary.md"])
+        self.assertIn("1 of 2 proven, 1 failed, 0 not verified", outcome.item.reponse)
+        self.assertIn(
+            "The earlier version of summary.md was kept", outcome.item.reponse
+        )
+
+    async def test_a_lost_file_that_proved_nothing_is_still_delivered(self) -> None:
+        draft = b"# Subsidy\n\nThe amounts are still to be written.\n"
+        outcome = await run_turn(
+            "govern", list(self.script), project={SETTINGS: OLD}, edits=[draft]
+        )
+        # No check was proven by it, and it is a file the examiner read:
+        # the person receives it with its failures, not nothing.
+        self.assertEqual(outcome.world.published, [("summary.md", draft, False)])
+        (stored,) = outcome.stored
+        self.assertEqual(stored["restored"], ["summary.md"])
+        self.assertEqual((stored["state"], stored["reason"]), ("failed", ""))
+        self.assertEqual(
+            (outcome.item.state, outcome.world.terminal), ("done", "completed")
+        )
+        self.assertIn("0 of 2 proven, 2 failed, 0 not verified", outcome.item.reponse)
+
+    async def test_a_lost_file_that_cannot_be_published_again_is_said(self) -> None:
+        async def refused(self: Any, tools: Any, file: Any, seconds: float) -> None:
+            raise ValueError("version_not_approved")
+
+        with patch.object(examiner_govern.Governed, "_publish_again", refused):
+            outcome = await run_turn(
+                "govern", list(self.script), project={SETTINGS: OLD}, edits=[MISSED]
+            )
+        # As before: nothing is delivered, and the record and the person are
+        # told that the better version could not be put back.
+        self.assertEqual(outcome.world.published, [])
+        (stored,) = outcome.stored
+        self.assertEqual(
+            (stored["state"], stored["reason"]), ("failed", "nothing_delivered")
+        )
+        self.assertEqual(
+            (stored["restored"], stored["not_restored"]), ([], ["summary.md"])
+        )
+        self.assertEqual(stored["delivered"], [])
+        self.assertIn("restore:ValueError", stored["could_not_run"])
+        self.assertEqual(
+            (outcome.item.state, outcome.world.terminal), ("failed", "failed")
+        )
+        self.assertIn(
+            "An earlier version of summary.md passed more points and could not "
+            "be put back.",
+            outcome.item.reponse,
+        )
+
+    async def test_a_change_of_a_file_the_person_has_is_not_published_again(
+        self,
+    ) -> None:
+        asked_again: list[str] = []
+
+        async def recorded(self: Any, tools: Any, file: Any, seconds: float) -> None:
+            asked_again.append(file.name)
+
+        with patch.object(examiner_govern.Governed, "_publish_again", recorded):
+            outcome = await run_turn(
+                "govern",
+                [
+                    Turn("", (EDIT,)),
+                    said(),
+                    Turn("", (REVERT,)),
+                    *[said("Undone.")] * 6,
+                ],
+                project={SETTINGS: OLD},
+                # The change misses the amount; its repair puts the file back
+                # as the project holds it: no change is left.
+                edits=[WRONG, OLD],
+            )
+        # A changed version of a file the person already has is never
+        # published after the save without the approval asked for its bytes.
+        self.assertEqual(asked_again, [])
+        self.assertEqual(
+            (outcome.world.published, outcome.world.posted, outcome.world.approvals),
+            ([], [], []),
+        )
+        self.assertEqual(outcome.world.project[SETTINGS], OLD)
+        (stored,) = outcome.stored
+        self.assertEqual((stored["restored"], stored["not_restored"]), ([], [SETTINGS]))
+        self.assertEqual(stored["reason"], "nothing_delivered")
+
+    async def test_a_file_a_worse_repair_dropped_is_put_back_before_the_save(
+        self,
+    ) -> None:
+        outcome = await run_turn(
+            "govern",
+            [
+                Turn("", (WRITE, WRITE_APPENDIX)),
+                said(),
+                Turn("", (REMOVE,)),
+                *[said("Shorter.")] * 6,
+            ],
+            project={SETTINGS: OLD},
+            edits=[MISSED, APPENDIX],
+            # The summary keeps the earlier months and misses the new amount;
+            # the repair drops it and leaves the appendix alone, which proves
+            # nothing.
+            judge=lambda text: {
+                "C1": "proven" if "650" in text else "failed",
+                "C2": "proven" if "June: 600" in text else "failed",
+            },
+        )
+        # The summary is published again before the save, which then saves
+        # the appendix: both versions were examined, neither a third time.
+        self.assertEqual(
+            outcome.world.published,
+            [("summary.md", MISSED, False), ("appendix.md", APPENDIX, False)],
+        )
+        self.assertEqual(len(outcome.calls(examiner.GRADE_SYS)), 2)
+        (stored,) = outcome.stored
+        self.assertEqual(
+            (stored["restored"], stored["not_restored"]), (["summary.md"], [])
+        )
+        self.assertEqual(
+            {verdict["id"]: verdict["status"] for verdict in stored["verdicts"]},
+            {"C1": "failed", "C2": "proven"},
+        )
+        self.assertEqual(
+            sorted(file["name"] for file in stored["delivered"]),
+            ["appendix.md", "summary.md"],
+        )
+        self.assertIn(
+            "The earlier version of summary.md was kept", outcome.item.reponse
+        )
 
 
 class PartsTests(unittest.IsolatedAsyncioTestCase):
