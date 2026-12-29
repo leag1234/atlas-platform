@@ -1,24 +1,31 @@
 """Which language is being spoken: decided by listening, never before.
 
-Identification is unsure on the first second of speech and right after about three (dictation
-set, 59 recordings, 2026-12-29: 56 right at 1.5 s, one of the errors with 0.94 certainty; all
-right from 3 s). So the first answer is a guess that later speech corrects, and the languages
-the person is known to use (browser, interface) only settle a guess that is unsure.
+Identification is less sure than it looks. On the dictation set (2026-12-29), over windows of
+speech taken anywhere in a recording, it named a wrong language for 12 % of those of 1.5 s, 1.6 %
+of those of 3 s and one in 349 of those of 5 s; clear French was heard as Persian with a share of
+0.76 over 3 s. The wrong language had a share of 0.8 only below 3 s, of 0.6 only below 5 s, and
+from 3 s on it was never one the person uses. Hence three rules:
 
-A change of language later in a dictation needs more: a clear majority for the new language and
-almost nothing left for the current one, over enough speech.
+- the first answer is a guess that later speech corrects, and the languages the person is known
+  to use (browser, interface) settle it only when it is unsure;
+- what counts is new speech, as the voice detector measured it: silence and noise never vote, and
+  speech already recognised in its language is not heard again;
+- a language the person uses, or already spoke in this dictation, comes back on ordinary
+  evidence; any other needs more speech and a larger share.
 """
 
 from collections.abc import Collection, Sequence
 
 from services.stt.speech_engine import Heard, base_language
 
-SURE = 0.6  # share of the best language above which a guess needs no other clue
-ENOUGH_S = 3.0  # seconds of speech after which identification was always right
-PLENTY_S = 5.0  # after this much speech the answer stands, even with a low share
-SHORT_S = 1.5  # the least speech that may change a language the person is known to use
-WHOLE_S = 2.0  # the least speech of a finished sentence that may change to any language
-MARKS_S = (SHORT_S, ENOUGH_S, PLENTY_S)  # speech heard at each identification
+SURE = 0.6  # share of a language, familiar to the person, that is enough
+SURER = 0.8  # the same for any other language
+ENOUGH_S = 3.0  # seconds of speech that may settle or change the language
+PLENTY_S = 5.0  # the least for a language the person never used; an answer then stands
+SHORT_S = 1.5  # the least speech that may bring back a familiar language
+WHOLE_S = 2.0  # the same for a finished sentence
+# Speech heard at each identification: longer when the first ones did not decide.
+MARKS_S = (SHORT_S, ENOUGH_S, PLENTY_S, 8.0, 12.0)
 
 
 def best(heard: Heard, covered: Collection[str]) -> tuple[str, float] | None:
@@ -45,10 +52,13 @@ def first_guess(
     return found[0]
 
 
-def settled(heard: Heard) -> bool:
+def settled(heard: Heard, familiar: Collection[str]) -> bool:
     """Enough was heard: from now on only a change of language changes the answer."""
-    top = heard.languages[0][1] if heard.languages else 0.0
-    return heard.seconds >= PLENTY_S or (heard.seconds >= ENOUGH_S and top >= SURE)
+    if not heard.languages or heard.seconds < ENOUGH_S:
+        return False
+    code, share = heard.languages[0]
+    enough = SURE if base_language(code) in familiar else SURER
+    return heard.seconds >= PLENTY_S or share >= enough
 
 
 def correction(heard: Heard, current: str, covered: Collection[str]) -> str | None:
@@ -63,33 +73,31 @@ def correction(heard: Heard, current: str, covered: Collection[str]) -> str | No
 
 
 def change(
-    heard: Heard,
-    current: str,
-    covered: Collection[str],
-    known: Sequence[str],
-    *,
-    whole: bool,
+    heard: Heard, current: str, familiar: Collection[str], *, whole: bool
 ) -> str | None:
-    """The language the person changed to; ``whole``: the speech is a finished sentence."""
-    found = best(heard, covered)
-    if found is None or found[0] == current:
+    """The language the person changed to, whether the engine writes it or not; ``whole``:
+    the new speech is a finished sentence."""
+    if not heard.languages:
         return None
-    code, share = found
-    if share < SURE or heard.share(current) > 0.2:
+    code, share = heard.languages[0]
+    if code in {current, "other"} or heard.share(current) > 0.2:
         return None
+    if base_language(code) not in familiar:
+        return code if heard.seconds >= PLENTY_S and share >= SURER else None
     enough = (
-        heard.seconds >= ENOUGH_S
-        or (heard.seconds >= SHORT_S and share >= 0.8 and base_language(code) in known)
-        or (whole and heard.seconds >= WHOLE_S and share >= 0.9)
+        (heard.seconds >= ENOUGH_S and share >= SURE)
+        or (heard.seconds >= WHOLE_S and share >= SURER and whole)
+        or (heard.seconds >= SHORT_S and share >= 0.9)
     )
     return code if enough else None
 
 
 def not_covered(heard: Heard, covered: Collection[str]) -> str | None:
-    """The language spoken when the engine surely cannot write it."""
+    """The language spoken, before the answer is settled, when the engine surely cannot
+    write it."""
     if not heard.languages or heard.seconds < ENOUGH_S:
         return None
     code, share = heard.languages[0]
-    if code == "other" or share < SURE or base_language(code) in covered:
+    if code == "other" or share < SURER or base_language(code) in covered:
         return None
     return base_language(code)

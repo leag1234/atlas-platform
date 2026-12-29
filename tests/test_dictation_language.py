@@ -234,20 +234,45 @@ class PolicyTests(unittest.TestCase):
     def test_a_language_no_model_writes_is_named_only_when_sure(self) -> None:
         elsewhere = spoken_language.not_covered
         self.assertEqual(elsewhere(self.heard(3.0, sw=0.8), COVERED), "sw")
+        self.assertIsNone(elsewhere(self.heard(3.0, sw=0.7), COVERED))
         self.assertIsNone(elsewhere(self.heard(1.5, sw=0.8), COVERED))
         self.assertIsNone(elsewhere(self.heard(3.0, sw=0.5, fr=0.4), COVERED))
         self.assertIsNone(elsewhere(self.heard(3.0, fr=0.8), COVERED))
         self.assertIsNone(elsewhere(self.heard(6.0, other=0.9), COVERED))
 
-    def test_a_later_change_needs_speech_and_a_clear_majority(self) -> None:
-        def change(heard: Heard, *known: str, whole: bool = False) -> str | None:
-            return spoken_language.change(heard, "fr", COVERED, known, whole=whole)
+    def change(self, heard: Heard, *familiar: str, whole: bool = False) -> str | None:
+        return spoken_language.change(heard, "fr", {"fr", *familiar}, whole=whole)
 
-        self.assertEqual(change(self.heard(3.0, en=0.7, fr=0.1)), "en")
-        self.assertIsNone(change(self.heard(3.0, en=0.6, fr=0.3)))
-        self.assertIsNone(change(self.heard(1.6, en=0.94)))
+    def test_a_familiar_language_comes_back_on_ordinary_evidence(self) -> None:
+        change = self.change
+        self.assertEqual(change(self.heard(3.0, en=0.7, fr=0.1), "en"), "en")
+        self.assertIsNone(change(self.heard(3.0, en=0.6, fr=0.3), "en"))
+        self.assertIsNone(change(self.heard(1.6, en=0.85), "en"))
         self.assertEqual(change(self.heard(1.6, en=0.94), "en"), "en")
-        self.assertEqual(change(self.heard(2.1, en=0.94), whole=True), "en")
+        self.assertIsNone(change(self.heard(2.1, en=0.85), "en"))
+        self.assertEqual(change(self.heard(2.1, en=0.85), "en", whole=True), "en")
+        self.assertIsNone(change(self.heard(1.4, en=0.99), "en", whole=True))
+
+    def test_any_other_language_needs_more_speech_and_a_larger_share(self) -> None:
+        change = self.change
+        for heard in (
+            self.heard(3.7, pt=0.61, fr=0.04),
+            self.heard(3.7, pt=0.99),
+            self.heard(9.0, pt=0.75, fr=0.04),
+            self.heard(9.0, other=0.95),
+        ):
+            self.assertIsNone(change(heard, "en", whole=True), heard)
+        self.assertEqual(change(self.heard(5.0, pt=0.85, fr=0.04), "en"), "pt")
+        self.assertEqual(change(self.heard(5.0, sw=0.85)), "sw")  # not covered either
+
+    def test_an_answer_is_settled_sooner_in_a_familiar_language(self) -> None:
+        settled = spoken_language.settled
+        self.assertTrue(settled(self.heard(3.0, fr=0.65), {"fr"}))
+        self.assertFalse(settled(self.heard(3.0, fr=0.65), set()))
+        self.assertTrue(settled(self.heard(3.0, fr=0.85), set()))
+        self.assertFalse(settled(self.heard(2.9, fr=0.99), {"fr"}))
+        self.assertTrue(settled(self.heard(5.0, fr=0.4), set()))
+        self.assertFalse(settled(Heard((), 9.0), set()))
 
 
 class StreamTests(unittest.TestCase):
@@ -292,6 +317,70 @@ class StreamTests(unittest.TestCase):
                 self.assertEqual(engine.opened, ["fr", "en"])
                 self.assertEqual(screen.text.split(), ["fr:fr"] * 14 + ["en:en"] * 20)
                 self.assertEqual(stream.language, "en")
+
+    def test_a_sentence_misheard_as_an_unfamiliar_language_changes_nothing(
+        self,
+    ) -> None:
+        # The case seen through the real page: clear speech in the language of the
+        # dictation, two short sentences, heard as another one.
+        engine = FakeEngine()
+        engine.answers = [
+            Heard((("fr", 0.9),)),
+            Heard((("fr", 0.9),)),
+            Heard((("pt", 0.85), ("fr", 0.04))),
+            Heard((("pt", 0.61), ("fr", 0.04))),
+        ]
+        screen, stream, asked = dictate(
+            engine,
+            *(say("fr", 3.2), pause(0.8), say("fr", 1.6), pause(0.8), say("fr", 1.6)),
+            pause(4),
+            known=("en",),
+        )
+        self.assertEqual(engine.answers, [])
+        self.assertEqual((engine.opened, asked), (["fr"], []))
+        self.assertEqual((stream.language, stream.corrections), ("fr", 0))
+        self.assertEqual({word for word in screen.text.split()}, {"fr:fr"})
+
+    def test_only_new_speech_votes(self) -> None:
+        # The engine counts silence it kept around the speech; long pauses and noise the
+        # voice detector does not take for speech must not add up to a change.
+        class Padding(FakeListener):
+            async def identify(self, pcm: bytes) -> Heard:
+                heard = await super().identify(pcm)
+                if len(self.engine.identified) > 2:  # once the language is settled
+                    return Heard((("pt", 0.99),), len(pcm) / 2 / RATE)
+                return heard
+
+        class Padded(FakeEngine):
+            async def listen(self) -> FakeListener:
+                return Padding(self)
+
+        engine = Padded()
+        sentences = (say("fr", 1), pause(4)) * 2
+        _, stream, _ = dictate(engine, say("fr", 3.4), pause(2), *sentences)
+        self.assertEqual((engine.opened, stream.language), (["fr"], "fr"))
+
+    def test_the_text_before_a_change_stays_even_when_its_language_was_unsure(
+        self,
+    ) -> None:
+        engine = FakeEngine()
+        engine.answers = [
+            Heard((("fr", 0.9),)),
+            Heard((("fr", 0.9),)),
+            Heard((("pt", 0.5), ("fr", 0.3))),  # the second sentence, unsure
+            Heard((("pt", 0.5), ("fr", 0.3))),
+        ]
+        screen, _, _ = dictate(
+            engine,
+            *(say("fr", 3.2), pause(0.8), say("fr", 1.8), pause(0.8), say("en", 7)),
+            pause(1.5),
+            known=("en",),
+        )
+        self.assertEqual(engine.opened, ["fr", "en"])
+        words = screen.text.split()
+        self.assertEqual(words, sorted(words, reverse=True))  # all French, then English
+        self.assertNotIn("en:fr", words)
+        self.assertNotIn("fr:en", words)
 
     def test_a_very_short_utterance_is_written_at_stop(self) -> None:
         engine = FakeEngine()
