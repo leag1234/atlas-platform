@@ -541,6 +541,19 @@ class InstrumentTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(examiner.Unavailable):
             await instruments.what_if("tally.xlsx", b"x", [], ["Votes!B4"], 60)
 
+    async def test_the_pages_keep_what_the_renderer_measured(self) -> None:
+        from services.retrieval import deliverable_render
+
+        page = deliverable_render.Page(b"\xff\xd8\xff", 10, 14)
+        rendered = deliverable_render.Rendered((page, page), 2, False, (0.8, 0.1))
+        with patch.object(deliverable_render, "render_pages", return_value=rendered):
+            laid_out = await examiner_turn.ProductInstruments().pages(
+                "minutes.docx", b"x", 30
+            )
+        self.assertEqual(laid_out.total, 2)
+        self.assertEqual(len(laid_out.images), 2)
+        self.assertEqual(laid_out.filled, (0.8, 0.1))
+
     async def test_an_engine_failure_of_a_what_if_is_marked_unavailable(self) -> None:
         own = FakeWorkspace(use_file={"error": "office_conversion_failed"})
         instruments = examiner_turn.ProductInstruments(scratch=lambda: own)

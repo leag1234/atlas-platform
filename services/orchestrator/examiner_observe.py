@@ -13,8 +13,11 @@ out or could not do:
   read-back used for revisions (packages/doc_render/readback.py) joins a
   slide that continues the previous one, which a count of slides must not;
 - a document: its paragraphs with their styles and its tables in reading
-  order, and the number of pages when rendered (Instruments.pages:
-  deliverable_render.render_pages);
+  order (each with its number of rows), and the number of pages when rendered
+  (Instruments.pages: deliverable_render.render_pages) with, when the
+  renderer measured it, the share of the last page's height that its text
+  and pictures span (packages/doc_render/form.py: from the first to the last
+  of them, the running footer left out);
 - a PDF: its pages and their text;
 - a web page: what it shows when opened in a browser without network, its
   fields, what it stores, its errors (Instruments.app: app_render.use);
@@ -406,7 +409,7 @@ def document_text(name: str, content: bytes, pages: str) -> tuple[str, bool]:
     for block in document.iter_inner_content():
         if isinstance(block, Table):
             tables += 1
-            lines.append(f"--- table {tables}")
+            lines.append(f"--- table {tables}: {len(block.rows)} row(s)")
             for row in block.rows[:TABLE_ROWS]:
                 lines.append("   | " + " | ".join(c.text.strip() for c in row.cells))
             if len(block.rows) > TABLE_ROWS:
@@ -436,6 +439,12 @@ async def _document(
         async with asyncio.timeout(seconds):
             laid_out = await instruments.pages(file.name, file.content, seconds)
         pages = f"{laid_out.total} page(s) when rendered"
+        if 0 < laid_out.total == len(laid_out.filled):
+            # A measure, with no word on what it means for the request.
+            pages += (
+                f", the text and pictures of page {laid_out.total} spanning "
+                f"{round(100 * laid_out.filled[-1])} % of its height"
+            )
     except Exception as error:  # noqa: BLE001 - said in the observation
         pages = f"page count not available ({missing.note('pages', error)})"
     return await asyncio.to_thread(document_text, file.name, file.content, pages)
