@@ -226,7 +226,7 @@ async def start(workspace: Workspace, model_id: str) -> EngineContainer:
     )
     code, _, stderr = await _run(*args, env=env)
     if code:
-        await _run("docker", "rm", "-f", name)
+        await _run("docker", "rm", "-f", "-v", name)
         raise RuntimeError(
             "opencode_engine_start_failed: "
             + str(redact(stderr.decode("utf-8", "replace")[-500:]))
@@ -243,4 +243,4 @@ async def start(workspace: Workspace, model_id: str) -> EngineContainer:
 
 async def stop(name: str) -> None:
     """Remove the engine container. The workspace and its proxy stay."""
-    await _run("docker", "rm", "-f", name)
+    await _run("docker", "rm", "-f", "-v", name)

@@ -24,6 +24,62 @@ from services.retrieval.connector_service import check_references
 
 
 class SelectionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_connectors_that_cannot_be_listed_never_stop_the_answer(self) -> None:
+        from services.orchestrator import connectors
+
+        request = SimpleNamespace(
+            _api_key_request=False,
+            _connector_scope=dict(subject="member", org=str(uuid4())),
+            _connector_approvals=[],
+        )
+        group = dict(
+            id=str(uuid4()),
+            name="Handbook",
+            tools=[dict(name="read", description="Read", inputSchema={})],
+        )
+        listed = dict(connectors=[group])
+        refused = RuntimeError("refused")
+        cases = (
+            ("listed at once", [listed], True, 1),
+            ("listed the second time", [refused, listed], True, 2),
+            ("never listed", [refused, refused], False, 2),
+        )
+        for name, replies, tools, calls in cases:
+            with (
+                self.subTest(name),
+                patch.object(
+                    connectors.Client, "call", AsyncMock(side_effect=replies)
+                ) as asked,
+                patch("asyncio.sleep", AsyncMock()),
+                patch("services.orchestrator.connector_effects.settle", AsyncMock()),
+            ):
+                selection = await connectors.prepare(request)  # type: ignore[arg-type]
+                assert selection is not None
+                self.assertEqual(bool(selection.targets), tools)
+                self.assertEqual(asked.await_count, calls)
+                model = SimpleNamespace(
+                    tools=[dict(type="function", function=dict(name="web_search"))]
+                )
+                selection.bind(model)
+                switch = model.tools[0]["function"]["description"]
+                self.assertEqual("could not be listed" in switch, not tools)
+                self.assertIn(
+                    "web_search", [tool["function"]["name"] for tool in model.tools]
+                )
+
+    async def test_a_slow_refusal_is_not_asked_again(self) -> None:
+        from services.orchestrator import connectors
+
+        client = Client("member", str(uuid4()))
+        with (
+            patch.object(
+                client, "call", AsyncMock(side_effect=TimeoutError())
+            ) as asked,
+            patch.object(connectors, "DISCOVER_AGAIN_SECONDS", 0.0),
+        ):
+            self.assertIsNone(await connectors.discovered(client))
+        self.assertEqual(asked.await_count, 1)
+
     async def test_key_call_cannot_declare_or_execute_connectors(self) -> None:
         selection = Selection(
             Client("member", str(uuid4())),
