@@ -1142,6 +1142,11 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
         const node = frame(slot); node.setAttribute("sandbox", "allow-downloads"); node.src = source.pathname; slot.content.append(node);
         if (descriptor.download) slot.download = () => { const link = element("a"); link.href = safeURL(descriptor.download, true); link.download = ""; link.click(); };
       } },
+      // A picture of the project: shown as a picture, never as a document (an SVG runs nothing this way).
+      image: { async open(slot, descriptor) {
+        const picture = element("img", "atlas-side-picture"); picture.alt = descriptor.title || ""; picture.src = safeURL(descriptor.src, true); Object.assign(picture.style, { display:"block", maxWidth:"100%", height:"auto", margin:"0 auto" }); slot.content.append(picture);
+        slot.download = () => { const link = element("a"); link.href = safeURL(descriptor.download || descriptor.src, true); link.download = ""; link.click(); };
+      } },
       url: { async open(slot, descriptor) {
         const url = safeURL(descriptor.src), node = frame(slot), notice = element("p", "atlas-side-fallback", text(2)); notice.hidden = true;
         // A cross-origin load event also fires for CSP/XFO error pages. Never call it proof.

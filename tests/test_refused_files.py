@@ -44,8 +44,16 @@ from test_examiner_changes import (
 TABLE = "subsidies.csv"
 EVEN = b"month,amount\nJanuary,600\nJuly,650\n"
 UNEVEN = b"month,amount\nJanuary,600\nJuly,650,raised\n"
-REASON = "its rows do not all have the same number of columns (line 3: 3 instead of 2)"
+REMARK = "its rows do not all have the same number of columns (line 3: 3 instead of 2)"
+# What the project refuses of a table, and of a drawing a file tool wrote.
+BYTES = b"month,amount\nJanuary,600\nJuly \xe9t\xe9,650\n"
+REASON = "its text is not UTF-8 (line 3)"
+SAIL = "sail.svg"
+DRAWN = b"<svg>\n<text>July</text>\n</svg>\n"
+OPEN = b"<svg>\n<text>July\n</svg>\n"
+MARKUP = "its markup is not well formed (line 3, column 3)"
 WRITE_TABLE = Call("t", "write_file", json.dumps({"path": TABLE}))
+DRAW = Call("d", "write_file", json.dumps({"path": "map.png"}))
 
 
 def picture(form: str = "PNG", side: int = 8, noise: bool = False) -> bytes:
@@ -61,16 +69,27 @@ def picture(form: str = "PNG", side: int = 8, noise: bool = False) -> bytes:
     return out.getvalue()
 
 
-# A picture above what the store keeps as a preview, which is its own bytes.
-LARGE = picture(side=640, noise=True)
+# A picture of about 5 MB, above what a page is given as a preview.
+LARGE = picture(side=1300, noise=True)
+
+
+def blank(side: int) -> bytes:
+    """A small file that holds a picture of side x side pixels."""
+    out = io.BytesIO()
+    Image.new("1", (side, side)).save(out, "PNG")
+    return out.getvalue()
+
+
+# Above the pixels the project opens, and above those Pillow itself opens.
+PIXELS, BOMB = blank(7100), blank(13500)
 
 # Files of a turn, with the reason the store gives for refusing each ("": it
 # stores the file).
 SAMPLES: list[tuple[str, bytes, str]] = [
     ("quota.csv", EVEN, ""),
     ("quoted.csv", b'name,note\n"Orla","two\nlines"\n', ""),
-    ("uneven.csv", UNEVEN, "csv_inconsistent_columns"),
-    ("open.csv", b'name,note\nOrla,"never closed\n', "csv_parse_error"),
+    ("uneven.csv", UNEVEN, ""),
+    ("open.csv", b'name,note\nOrla,"never closed\n', ""),
     ("latin.csv", "ville,été\nBrum,3\n".encode("latin-1"), "text_not_utf8"),
     ("notes.md", b"# Notes\n\nThe boathouse opens in May.\n", ""),
     ("notes-latin.md", "# Été\n".encode("latin-1"), "text_not_utf8"),
@@ -86,10 +105,19 @@ SAMPLES: list[tuple[str, bytes, str]] = [
     ("tally-bytes.py", b"# caf\xe9\n", "text_not_utf8"),
     ("data.json", b"{not json}", ""),
     ("map.png", picture(), ""),
-    ("map-large.png", LARGE, "size_limit"),
+    ("map-large.png", LARGE, ""),
+    ("map-pixels.png", PIXELS, "image_pixels_limit"),
+    ("map-bomb.png", BOMB, "image_pixels_limit"),
     ("map-broken.png", b"not a picture", "invalid_image"),
     ("map-other.png", picture("JPEG"), "format_mismatch"),
-    ("Makefile", b"all:\n\ttrue\n", "unsupported_format"),
+    # No known format: kept when they are text by their content.
+    ("Makefile", b"all:\n\ttrue\n", ""),
+    ("LICENSE", b"Use it as you like.\n", ""),
+    (".env.example", b"BOATHOUSE_PORT=8080\n", ""),
+    ("chapter.tex", b"\\section{Oars}\n", ""),
+    ("run.log", b"\x1b[32mok\x1b[0m\n", ""),
+    ("launcher", b"\x7fELF\x00\x01", "unsupported_format"),
+    ("launcher-utf8", b"start\x00\x01", "unsupported_format"),
 ]
 
 
@@ -138,7 +166,11 @@ def published(name: str, content: bytes) -> str:
         patch.object(files, "create_file", side_effect=Accepted),
     ):
         try:
-            files.publish_deliverable(metadata, content, content, mime)
+            # A picture comes without a preview: the store makes what it shows.
+            text = mime == "text/plain"
+            files.publish_deliverable(
+                metadata, content, content if text else None, mime if text else None
+            )
         except store.ArtifactRefused as refusal:
             return refusal.reason
         except Accepted:
@@ -159,19 +191,19 @@ class StoreAgreementTests(unittest.TestCase):
 
     def test_the_answer_of_the_store_is_unchanged(self) -> None:
         with self.assertRaises(ProjectError) as caught:
-            store.stored_preview(TABLE, UNEVEN)
+            store.stored_preview(TABLE, BYTES)
         self.assertEqual(caught.exception.status, 422)
         self.assertEqual(caught.exception.body["error"], "invalid_request")
         self.assertEqual(
             caught.exception.body["message"],
-            "Artifact verification failed: csv_inconsistent_columns",
+            "Artifact verification failed: text_not_utf8",
         )
         with self.assertRaises(ProjectError) as caught:
-            store.stored_preview("map.png", LARGE)
+            store.stored_preview("map.png", LARGE, 1000)
         self.assertEqual(caught.exception.status, 413)
         self.assertEqual(
             caught.exception.body["measurements"],
-            [dict(measured=len(LARGE), limit=store.PREVIEW_LIMIT, unit="bytes")],
+            [dict(measured=len(LARGE), limit=1000, unit="bytes")],
         )
 
     def test_what_is_left_out_without_a_word_stays_so(self) -> None:
@@ -181,6 +213,8 @@ class StoreAgreementTests(unittest.TestCase):
             ("empty.csv", b" \n", "empty"),
             ("package/__init__.py", b"", "empty"),
             ("trace.bin", b"\x00\x01", "type"),
+            (".coverage", b"SQLite\x00", "type"),
+            (".gitkeep", b"", "empty"),
         ):
             with self.subTest(name=name):
                 found = refused_files.verdict(name, name, content)
@@ -206,11 +240,10 @@ class StoreAgreementTests(unittest.TestCase):
 class ReasonTests(unittest.TestCase):
     def test_a_reason_says_where_the_file_is_wrong(self) -> None:
         def said(name: str, content: bytes) -> str:
-            found = refused_files.verdict(name, name, content).refused
-            assert found is not None
-            return found.reason()
+            found = refused_files.verdict(name, name, content)
+            return found.refused.reason() if found.refused else found.warning
 
-        self.assertEqual(said("a.csv", UNEVEN), REASON)
+        self.assertEqual(said("a.csv", UNEVEN), REMARK)
         # Blank lines and quoted fields over several lines count as lines.
         self.assertIn(
             "(line 5: 1 instead of 2)", said("a.csv", b'a,b\n\n1,"x\ny"\n9\n')
@@ -221,8 +254,11 @@ class ReasonTests(unittest.TestCase):
         self.assertIn("(line 2)", said("a.md", b"ok\n\xff\n"))
         self.assertIn("(line 3, column 3)", said("a.svg", b"<svg>\n<g>\n</svg>"))
         self.assertEqual(
-            said("a.png", LARGE),
-            f"it is too large: {len(LARGE)} bytes, the limit is 1048576",
+            said("a.png", b"\0" * (store.UPLOAD_CEILING + 1)),
+            "it is too large: 16777217 bytes, the limit is 16777216",
+        )
+        self.assertEqual(
+            said("a.png", PIXELS), "it has too many pixels: the limit is 50000000"
         )
 
     def test_every_reason_takes_the_same_measures_in_every_language(self) -> None:
@@ -304,7 +340,7 @@ class Desk:
 @patch.dict(os.environ, {"ATLAS_WORK_SAVE": "1"})
 class FileToolTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
-        self.world = World({"old.csv": EVEN})
+        self.world = World({"old.svg": DRAWN})
         self.desk = Desk(self.world)
         execution = Mock(session=self.world.session, request_id="request")
         execution.check = AsyncMock()
@@ -332,29 +368,29 @@ class FileToolTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_a_written_file_is_noted_then_corrected(self) -> None:
-        result = await self.write(TABLE, UNEVEN)
+        result = await self.write(SAIL, OPEN)
         # Written, and said: no failure.
         self.assertNotIn("error", result)
-        self.assertEqual(self.world.workspace[FOLDER + "/" + TABLE], UNEVEN)
-        self.assertIn(REASON, result["note"])
+        self.assertEqual(self.world.workspace[FOLDER + "/" + SAIL], OPEN)
+        self.assertIn(MARKUP, result["note"])
         self.assertEqual(self.tools.validation_failures, {})
-        self.assertEqual([item.name for item in (await self.left()).refused], [TABLE])
+        self.assertEqual([item.name for item in (await self.left()).refused], [SAIL])
         # Said once: the end of the turn does not say it again.
         self.assertIsNone(
             refused_files.hand_back(self.tools, (await self.left()).refused)
         )
-        self.assertNotIn("note", await self.edit(TABLE, ",raised", ""))
+        self.assertNotIn("note", await self.edit(SAIL, "July", "July</text>"))
         found = await self.left()
-        self.assertEqual([name for _, name, _ in found.new], [TABLE])
+        self.assertEqual([name for _, name, _ in found.new], [SAIL])
         self.assertEqual(found.refused, [])
 
     async def test_an_edit_that_breaks_a_file_is_noted(self) -> None:
-        self.assertNotIn("note", await self.write(TABLE, EVEN))
-        result = await self.edit(TABLE, "650", "650,raised")
-        self.assertIn(REASON, result["note"])
+        self.assertNotIn("note", await self.write(SAIL, DRAWN))
+        result = await self.edit(SAIL, "</text>", "")
+        self.assertIn(MARKUP, result["note"])
 
     async def test_a_file_the_project_stores_changes_nothing(self) -> None:
-        for name, content in ((TABLE, EVEN), ("tally.py", b"print(3)\n")):
+        for name, content in ((SAIL, DRAWN), ("tally.py", b"print(3)\n")):
             self.assertEqual(
                 await self.write(name, content), {"diff": "+", "truncated": False}
             )
@@ -364,7 +400,7 @@ class FileToolTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_new_version_of_a_project_file_is_not_noted(self) -> None:
         # The store keeps a new version of a file whatever it holds.
-        self.assertNotIn("note", await self.write("old.csv", UNEVEN))
+        self.assertNotIn("note", await self.write("old.svg", OPEN))
         self.assertEqual((await self.left()).refused, [])
 
     async def test_a_check_that_fails_never_fails_the_tool(self) -> None:
@@ -372,17 +408,17 @@ class FileToolTests(unittest.IsolatedAsyncioTestCase):
             patch.object(refused_files, "verdict", side_effect=RuntimeError),
             self.assertLogs("services.orchestrator.refused_files", "WARNING"),
         ):
-            self.assertNotIn("error", await self.write(TABLE, UNEVEN))
+            self.assertNotIn("error", await self.write(SAIL, OPEN))
 
     async def test_a_turn_without_the_save_says_nothing(self) -> None:
         with patch.dict(os.environ, {"ATLAS_WORK_SAVE": "0"}):
-            self.assertNotIn("note", await self.write(TABLE, UNEVEN))
+            self.assertNotIn("note", await self.write(SAIL, OPEN))
             self.assertEqual(
                 (await refused_files.at_final(self.tools, "", ["x"], 60))[0], None
             )
 
     async def test_the_log_and_the_report_name_the_reason(self) -> None:
-        await self.write(TABLE, UNEVEN)
+        await self.write(SAIL, OPEN)
         publish = AsyncMock()
         with (
             patch.object(terminal_client.ProjectPublisher, "publish", publish),
@@ -392,12 +428,41 @@ class FileToolTests(unittest.IsolatedAsyncioTestCase):
                 self.tools.execution, self.desk, self.tools, [], "done"
             )
         publish.assert_not_awaited()
-        self.assertIn("refused: csv_inconsistent_columns", "\n".join(logs.output))
+        self.assertIn("refused: svg_not_well_formed", "\n".join(logs.output))
         self.assertEqual(
             refused_files.lines(report, self.tools, "fr"),
-            f"\n\nNon enregistré :\n- `{TABLE}`: ses lignes n’ont pas toutes le même "
-            "nombre de colonnes (ligne 3 : 3 au lieu de 2)",
+            f"\n\nNon enregistré :\n- `{SAIL}`: son balisage est mal formé "
+            "(ligne 3, colonne 3)",
         )
+
+    async def test_a_table_that_is_not_regular_is_stored_with_a_remark(self) -> None:
+        for name in (TABLE, "old.svg.csv"):
+            result = await self.write(name, UNEVEN)
+            self.assertIn("will store it as it is; " + REMARK, result["note"])
+        found = await self.left()
+        self.assertEqual(found.refused, [])
+        self.assertIn((FOLDER + "/" + TABLE, TABLE, UNEVEN), found.new)
+        self.assertNotIn("note", await self.edit(TABLE, ",raised", ""))
+
+    async def test_a_binary_file_without_a_type_is_said_not_sent_back(self) -> None:
+        self.world.workspace[FOLDER + "/launcher"] = b"\x7fELF\x00\x01"
+        found = await self.left()
+        self.assertEqual([item.code for item in found.refused], ["unsupported_format"])
+        # Nothing in it can be corrected.
+        self.assertIsNone(refused_files.hand_back(self.tools, found.refused))
+        self.assertIn(
+            "`launcher`: files of this type are not stored",
+            refused_files.lines({"refused": found.refused}, self.tools, "en"),
+        )
+
+    async def test_what_a_tool_keeps_for_itself_stays_out(self) -> None:
+        files = self.world.workspace
+        files[FOLDER + "/target/CACHEDIR.TAG"] = b"Signature: 8a477f597d28d172\n"
+        files[FOLDER + "/target/debug/build.txt"] = b"built\n"
+        files[FOLDER + "/env/pyvenv.cfg"] = b"home = /usr/bin\n"
+        files[FOLDER + "/env/lib/METADATA"] = b"Name: oars\n"
+        files[FOLDER + "/LICENSE"] = b"Use it as you like.\n"
+        self.assertEqual([name for _, name, _ in (await self.left()).new], ["LICENSE"])
 
 
 class TurnTests(unittest.IsolatedAsyncioTestCase):
@@ -415,7 +480,7 @@ class TurnTests(unittest.IsolatedAsyncioTestCase):
                         Turn("Corrected."),
                     ],
                     project={SETTINGS: OLD},
-                    edits=[UNEVEN, EVEN],
+                    edits=[BYTES, EVEN],
                 )
                 handed = last_said(outcome.rounds[2])
                 self.assertIn(f"- {FOLDER}/{TABLE}: {REASON}", handed)
@@ -433,13 +498,12 @@ class TurnTests(unittest.IsolatedAsyncioTestCase):
             "govern",
             [Turn("", (WRITE_TABLE,)), *[Turn("Here is the table.")] * 4],
             project={SETTINGS: OLD},
-            edits=[UNEVEN],
+            edits=[BYTES],
             lang="fr",
         )
         self.assertEqual(outcome.world.published, [])
         self.assertIn(
-            f"- `{TABLE}`: ses lignes n’ont pas toutes le même nombre de colonnes "
-            "(ligne 3 : 3 au lieu de 2)",
+            f"- `{TABLE}`: son texte n’est pas en UTF-8 (ligne 3)",
             outcome.item.reponse,
         )
         # Said once as such, then with the checks that fail because of it.
@@ -462,7 +526,7 @@ class TurnTests(unittest.IsolatedAsyncioTestCase):
             "govern",
             [Turn("", (WRITE_TABLE, note)), *[Turn("Here it is.")] * 4],
             project={SETTINGS: OLD},
-            edits=[UNEVEN, b"# Note\n\nSee the table: 600.\n"],
+            edits=[BYTES, b"# Note\n\nSee the table: 600.\n"],
         )
         observed = outcome.observed()
         self.assertTrue(observed)
@@ -470,7 +534,7 @@ class TurnTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("DELIVERED: 1 file(s): ['note.md']", observation)
             self.assertIn("WRITTEN BUT NOT DELIVERED", observation)
             self.assertIn(f"- {TABLE}: {REASON}", observation)
-            self.assertNotIn("650,raised", observation)
+            self.assertNotIn("January,600", observation)
         # The save meets the same refusal: the examination made still stands.
         self.assertEqual(len(observed), 1)
         self.assertEqual(outcome.item.state, "done")
@@ -484,22 +548,60 @@ class TurnTests(unittest.IsolatedAsyncioTestCase):
             "",
             [Turn("", (WRITE_TABLE,)), Turn("Here is the table."), Turn("As asked.")],
             project={SETTINGS: OLD},
-            edits=[UNEVEN],
+            edits=[BYTES],
         )
         self.assertEqual(len(outcome.rounds), 3)
         self.assertIn(f"Not saved:\n- `{TABLE}`: {REASON}", outcome.item.reponse)
 
-    async def test_a_picture_above_the_limit_is_said_with_its_sizes(self) -> None:
-        drawn = Call("d", "write_file", json.dumps({"path": "map.png"}))
+    async def test_a_picture_of_too_many_pixels_is_said_with_the_limit(self) -> None:
         outcome = await run_turn(
             "",
-            [Turn("", (drawn,)), Turn("Here is the map."), Turn("It stays so.")],
+            [Turn("", (DRAW,)), Turn("Here is the map."), Turn("It stays so.")],
             project={SETTINGS: OLD},
-            edits=[LARGE],
+            edits=[BOMB],
         )
-        sizes = f"it is too large: {len(LARGE)} bytes, the limit is 1048576"
-        self.assertIn(sizes, last_said(outcome.rounds[2]))
-        self.assertIn(f"- `map.png`: {sizes}", outcome.item.reponse)
+        reason = "it has too many pixels: the limit is 50000000"
+        self.assertIn(reason, last_said(outcome.rounds[2]))
+        self.assertIn(f"- `map.png`: {reason}", outcome.item.reponse)
+
+    async def test_a_large_picture_is_put_back_after_a_worse_repair(self) -> None:
+        def judge(observation: str) -> dict[str, str]:
+            large = "1300 x 1300" in observation
+            return {"C1": "failed", "C2": "proven" if large else "failed"}
+
+        outcome = await run_turn(
+            "govern",
+            [
+                Turn("", (DRAW,)),
+                Turn("Here is the map."),
+                Turn("", (DRAW,)),
+                *[Turn("Drawn again.")] * 3,
+            ],
+            project={SETTINGS: OLD},
+            edits=[LARGE, picture()],
+            judge=judge,
+        )
+        # The map drawn again is worse: the first one is what the person gets,
+        # whatever its size, byte for byte.
+        self.assertEqual(outcome.world.published, [("map.png", LARGE, False)])
+        self.assertEqual(outcome.stored[0]["restored"], ["map.png"])
+        self.assertEqual(outcome.stored[0]["not_restored"], [])
+        self.assertNotIn("Not saved", outcome.item.reponse)
+
+    async def test_the_examiner_is_told_what_looks_wrong_in_a_table(self) -> None:
+        outcome = await run_turn(
+            "govern",
+            [Turn("", (WRITE_TABLE,)), Turn("Here is the table.")],
+            project={SETTINGS: OLD},
+            edits=[UNEVEN],
+        )
+        (observation,) = outcome.observed()
+        self.assertIn("DELIVERED: 1 file(s): ['subsidies.csv']", observation)
+        self.assertIn("DELIVERED AS IT IS, WITH A REMARK", observation)
+        self.assertIn(f"- {TABLE}: {REMARK}", observation)
+        # A remark sends nothing back: the examiner found nothing wrong.
+        self.assertEqual(len(outcome.rounds), 2)
+        self.assertEqual(outcome.world.published, [(TABLE, UNEVEN, False)])
 
     async def test_a_turn_that_cannot_pay_a_correction_still_says_why(self) -> None:
         for setting in ("govern", ""):
@@ -514,7 +616,7 @@ class TurnTests(unittest.IsolatedAsyncioTestCase):
                     setting,
                     [Turn("", (WRITE_TABLE,)), Turn("Here is the table.")],
                     project={SETTINGS: OLD},
-                    edits=[UNEVEN],
+                    edits=[BYTES],
                 )
                 self.assertEqual(len(outcome.rounds), 2)
                 self.assertIn(f"- `{TABLE}`: {REASON}", outcome.item.reponse)
@@ -524,7 +626,7 @@ class TurnTests(unittest.IsolatedAsyncioTestCase):
             "",
             [Turn("", (WRITE_TABLE,))],
             project={SETTINGS: OLD},
-            edits=[UNEVEN],
+            edits=[BYTES],
             stop="wall_clock_limit",
         )
         self.assertIn(f"- `{TABLE}`: {REASON}", outcome.item.reponse)
@@ -543,7 +645,7 @@ class TurnTests(unittest.IsolatedAsyncioTestCase):
                 *[Turn("Corrected.")] * 4,
             ],
             project={SETTINGS: OLD},
-            edits=[first, UNEVEN],
+            edits=[first, BYTES],
         )
         self.assertEqual(outcome.world.published, [(TABLE, first, False)])
         self.assertEqual(outcome.stored[0]["restored"], [TABLE])
@@ -560,7 +662,7 @@ class ExaminedTests(unittest.TestCase):
                 0,
             )
 
-        refused = examiner.Delivered(TABLE, UNEVEN, 1, examiner.REFUSED, REASON)
+        refused = examiner.Delivered(TABLE, BYTES, 1, examiner.REFUSED, REASON)
         stored = examiner.Delivered(TABLE, EVEN, 1)
         put_back = examiner_govern.Governed._to_put_back
         self.assertEqual(put_back(examined(refused), examined(stored)), [])
@@ -569,7 +671,7 @@ class ExaminedTests(unittest.TestCase):
         # The same bytes, once refused, are not the version delivered.
         self.assertNotEqual(
             examiner_govern.key_of([refused]),
-            examiner_govern.key_of([examiner.Delivered(TABLE, UNEVEN, 1)]),
+            examiner_govern.key_of([examiner.Delivered(TABLE, BYTES, 1)]),
         )
 
     def test_only_a_failed_check_about_the_file_gets_the_reason(self) -> None:

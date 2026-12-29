@@ -1072,6 +1072,14 @@ async def _one(
     return FileObservation(file.name, kind, text, file.after_message, cut)
 
 
+def _warnings(files: Sequence[Delivered]) -> dict[str, str]:
+    """What looks wrong in the files, by name (refused_files.warning)."""
+    from services.orchestrator.refused_files import warning
+
+    found = {file.name: warning(file.name, file.content) for file in files}
+    return {name: remark for name, remark in found.items() if remark}
+
+
 async def observe(
     files: Sequence[Delivered], instruments: Instruments, seconds: float
 ) -> Observation:
@@ -1089,6 +1097,7 @@ async def observe(
         names=[file.name for file in ordered],
         states={file.name: file.state for file in ordered if file.state},
         refused=refused,
+        warnings=await asyncio.to_thread(_warnings, ordered),
     )
     if len(ordered) > FILES:
         observation.cut = True

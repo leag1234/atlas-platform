@@ -29,6 +29,7 @@ from packages.text_deliverables import (
     TEXT_CHARACTER_LIMIT,
     TEXT_MIMES,
     TextDeliverableError,
+    stored_text,
     validate_text,
     visible_text,
 )
@@ -888,7 +889,8 @@ async def publish_image(
     the format of the path. Code reads and measures it, the deliverable check
     looks at it against the request (one refusal a turn, then the measured
     gaps are said), and it is published like every deliverable (deliver):
-    same names, versions, approvals and receipts, the image as its preview.
+    same names, versions, approvals and receipts; the store shows the image,
+    or the copy it makes of a large one.
     """
     from services.orchestrator import deliverable_check, image_deliverables
     from services.orchestrator import use_evidence, work_pictures
@@ -1046,8 +1048,10 @@ def text_output(value: Any) -> bool:
     )
 
 
-def text_document(text: str, suffix: str) -> Any:
+def text_document(text: str, suffix: str, written: bool = True) -> Any:
     """Verify a text deliverable locally; its bytes are also its preview.
+    written: the text was sent to be written, so a CSV is a regular table; a
+    file the workspace holds is published as the store keeps it.
 
     The file is the text the writer sent: nothing is appended. The excerpts
     of its declared sources (the person's own files) used to be appended as a
@@ -1060,7 +1064,7 @@ def text_document(text: str, suffix: str) -> Any:
 
     failure = "Text deliverable verification failed: "
     try:
-        visible_text(validate_text(text.encode("utf-8"), suffix), suffix)
+        (validate_text if written else stored_text)(text.encode("utf-8"), suffix)
     except UnicodeEncodeError:
         raise ValueError(failure + "text_not_utf8") from None
     except TextDeliverableError as error:
@@ -1313,7 +1317,9 @@ async def publish(
     # A file read from the workspace is already where the agent can use it.
     from_workspace = read_from_workspace
     if path.suffix in TEXT_MIMES:
-        document = text_document(args["content"], path.suffix)
+        document = text_document(
+            args["content"], path.suffix, written=not read_from_workspace
+        )
         content = None
     elif not structured:
         if raw is None:
@@ -1601,6 +1607,14 @@ async def publish(
         note["note"] = " ".join(filter(None, (note.get("note"), calculated)))
     if lacking:
         note["note"] = " ".join(filter(None, (note.get("note"), lacking)))
+    if read_from_workspace:
+        from services.orchestrator import refused_files
+
+        remark = refused_files.warning(str(path), document.content)
+        if remark:
+            note["note"] = " ".join(
+                filter(None, (note.get("note"), f"Published as it is; {remark}."))
+            )
     if ignored:
         note["note"] = " ".join(
             filter(None, (note.get("note"), IGNORED_SOURCES.format(count=ignored)))

@@ -62,7 +62,8 @@ CODE_MIMES = {
     ".html": "text/html",
     ".svg": "image/svg+xml",
 }
-# Extensionless build files are plain text too.
+# Extensionless build files a plan counts as sources (work_plan.py). Any file
+# that is text by its content is kept as text, named here or not (plain_text).
 CODE_BASENAMES = {"dockerfile": "text/plain", "makefile": "text/plain"}
 # Same bound as the model-facing Markdown content of Office deliverables.
 TEXT_CHARACTER_LIMIT = 220000
@@ -91,18 +92,55 @@ def decoded(content: bytes) -> str:
         ) from None
 
 
-def validate_text(content: bytes, suffix: str) -> str:
-    """Return the decoded text, or raise a named TextDeliverableError."""
-    if suffix not in TEXT_MIMES:
-        raise TextDeliverableError("unsupported_text_format")
+# Bytes no text file holds; tab, line ends, form feed and the escape of a
+# terminal's colours are text.
+_CONTROLS = bytes(set(range(32)) - set(b"\t\n\r\f\x1b"))
+
+
+def plain_text(content: bytes) -> bool:
+    """Whether a file is text by what it holds, whatever its name: UTF-8
+    without control characters."""
+    try:
+        content.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return len(content.translate(None, _CONTROLS)) == len(content)
+
+
+def stored_text(content: bytes, suffix: str) -> str:
+    """The text of a file a project keeps as it is, or a named
+    TextDeliverableError: UTF-8, not empty, and an SVG that can be drawn. How
+    regular a table is does not decide (irregular_table): uneven rows may be
+    what the file is for."""
     text = decoded(content)
     if not text.strip():
         raise TextDeliverableError("text_empty")
-    if suffix == ".csv":
-        csv_rows(text)
     if suffix == ".svg":
         svg_root(text)
     return text
+
+
+def validate_text(content: bytes, suffix: str) -> str:
+    """The decoded text of a file Atlas writes, or a named
+    TextDeliverableError: a CSV is then a regular table."""
+    if suffix not in TEXT_MIMES:
+        raise TextDeliverableError("unsupported_text_format")
+    text = stored_text(content, suffix)
+    if suffix == ".csv":
+        csv_rows(text)
+    return text
+
+
+def irregular_table(content: bytes, suffix: str) -> TextDeliverableError | None:
+    """Why a CSV is not a regular table, None for any other file: said as a
+    warning where the file is kept as it is."""
+    if suffix != ".csv":
+        return None
+    try:
+        validate_text(content, suffix)
+    except TextDeliverableError as error:
+        return error if error.code.startswith("csv_") else None
+    return None
 
 
 _NAMED_FILE = re.compile(r"[\w.-]+(\.[A-Za-z0-9]{1,5})\b")
@@ -209,9 +247,12 @@ class _Text(html.parser.HTMLParser):
 
 
 def visible_text(text: str, suffix: str) -> str:
-    """Text a reader sees, used only to check selected source coverage."""
+    """Text a reader sees; a CSV that is no regular table is read as it is."""
     if suffix == ".csv":
-        return "\n".join(cell for row in csv_rows(text) for cell in row)
+        try:
+            return "\n".join(cell for row in csv_rows(text) for cell in row)
+        except TextDeliverableError:
+            return text
     if suffix == ".html":
         parser = _Text()
         parser.feed(text)

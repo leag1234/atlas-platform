@@ -35,6 +35,8 @@ import logging
 import time
 from typing import Any
 
+from packages.picture_copy import MAX_PIXELS
+
 # The image formats a deliverable may have, by suffix, as Pillow names them.
 IMAGE_FORMATS = {
     ".png": "PNG",
@@ -45,8 +47,6 @@ IMAGE_FORMATS = {
 }
 SUFFIX_OF = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp", "GIF": ".gif"}
 MAX_BYTES = 16 * 1024 * 1024
-# Far above any poster or panel, below what decoding could not hold.
-MAX_PIXELS = 50_000_000
 # The picture the check reads: as the documents' first page, small.
 CHECK_SIDE = 768
 # An aspect ratio is said with terms up to this (2:3, 16:9, 4:5).
