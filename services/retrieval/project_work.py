@@ -111,7 +111,8 @@ class Work:
         end-of-turn check answered revision_conflict, and the turn whose file
         was saved was shown failed (production 2026-12-27). A version is this
         session's when one of its deliverables, or its scheduled run, published
-        it; a change by anyone else anywhere in the chain is still a conflict.
+        it, or when it was written with an approval the session asked
+        (approved_here); a change by anyone else anywhere in the chain is still a conflict.
         """
         from services.retrieval.project_schedules import Schedules
 
@@ -130,10 +131,24 @@ class Work:
                 is not None
             )
             parent = self.files.get("version", current)["parent_version_id"]
-            if not own or parent is None:
+            if parent is None or not (own or self.approved_here(session, parent)):
                 return False
             current = parent
         return True
+
+    def approved_here(self, session: str, replaced: str) -> bool:
+        """Whether this session wrote over this version with an approval it
+        asked. The approval names the version it replaces and is consumed by
+        the one write that replaces it, so the version after it is that write.
+        A file changed in the workspace is saved this way, without a
+        deliverable: the turn that saved it was shown cancelled or failed."""
+        return (
+            self.db.execute(
+                "SELECT 1 FROM atlas_projects.file_approvals WHERE org_id=%s AND project_id=%s AND consumed_at IS NOT NULL AND data->>'session_id'=%s AND data->>'action_kind'='overwrite' AND data->'version_refs' @> jsonb_build_array(jsonb_build_object('version_id',%s::text)) LIMIT 1",
+                (self.org, self.project, session, replaced),
+            ).fetchone()
+            is not None
+        )
 
     def folder(self, identifier: str) -> None:
         folder = self.files.get("folder", identifier)
