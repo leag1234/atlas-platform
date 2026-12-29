@@ -877,6 +877,8 @@ class Examination:
             and version.get("version_id")
         ]
         self.shown: Material | None = None
+        # The versions of the files the conversation delivered (file_versions.py).
+        self.versions: Any = None
         # What the turn's own history holds of the person's messages, and the
         # earlier ones it lacks because their turns did not complete (_said).
         self.heard = list(messages)
@@ -1180,6 +1182,7 @@ class Examination:
                 )
                 return
             files = self._delivered(tools)
+            self.versions = getattr(tools, "file_versions", None)
             self.in_turn = self.usage.cost_eur
             if self.in_turn > 0:
                 from packages.provider_calls import add_cost
@@ -1292,6 +1295,7 @@ class Examination:
                             usage=self.usage,
                             judge_seconds=JUDGEMENT_SECONDS - 120,
                             material=await self.material(),
+                            versions=self.versions,
                         )
                     result.seconds = time.monotonic() - self.started
         except TimeoutError:

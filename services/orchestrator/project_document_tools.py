@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from packages.doc_render.calculated import COLUMN, MISSING, ROW, Finding, finding
 from packages.doc_render.renderer import RENDERED_SUFFIXES
 from packages.doc_render.schema import Content
-from services.orchestrator import workspace_copies
+from services.orchestrator import file_versions, workspace_copies
 from services.orchestrator.project_document_input import (
     DocumentInput,
     explained,
@@ -26,6 +26,8 @@ from services.orchestrator.project_document_input import (
 )
 from services.orchestrator.image_deliverables import IMAGE_FORMATS
 from packages.text_deliverables import (
+    CODE_BASENAMES,
+    CODE_MIMES,
     TEXT_CHARACTER_LIMIT,
     TEXT_MIMES,
     TextDeliverableError,
@@ -233,7 +235,8 @@ UNSUPPORTED_FORMAT = (
 UNKNOWN_REFERENCE = (
     "unknown_file_reference: file_id and version must be the two identifiers of "
     "one file of this session: the read_input that publish_document returned in "
-    "this turn, or a file selected for this session. A file name, a path, a link "
+    "this turn, a version listed in file_versions, or a file selected for this "
+    "session. A file name, a path, a link "
     "or a number is not a reference. Do not guess another one: if the file is "
     "not among them (a file delivered in an earlier turn, for example), write "
     "its content again in full from the conversation."
@@ -535,19 +538,39 @@ IGNORED_SOURCES = (
 )
 
 
+def reading_extension(path: str) -> str:
+    """The format a file is read as: its own, or text for a source or markup
+    file, which is read by its lines."""
+    file = PurePosixPath(path)
+    suffix = file.suffix.lower()
+    if suffix in {".txt", ".md", ".csv"}:
+        return suffix
+    text = suffix in CODE_MIMES or file.name.lower() in CODE_BASENAMES
+    return ".txt" if text else suffix
+
+
 async def resolve(
-    execution: Any, value: dict[str, Any], receipts: list[dict[str, Any]] | None = None
+    execution: Any,
+    value: dict[str, Any],
+    receipts: list[dict[str, Any]] | None = None,
+    versions: Any = None,
 ) -> dict[str, Any]:
-    from pathlib import PurePosixPath
+    """The bytes a document input names. versions: the versions of the files
+    this conversation delivered (file_versions.FileVersions), read like the
+    session's own files; the store still decides whether they may be read."""
     from services.retrieval.project_identity import ProjectError
 
     file_id, version = reference(value)
-    if dict(file_id=file_id, version_id=version) not in execution.session[
-        "base_file_versions"
-    ] and not any(
-        receipt.get("file_version_id") == version
-        and receipt.get("turn_id") == execution.request_id
-        for receipt in (receipts or [])
+    listed = versions.find(file_id, version) if versions is not None else None
+    if (
+        listed is None
+        and dict(file_id=file_id, version_id=version)
+        not in execution.session["base_file_versions"]
+        and not any(
+            receipt.get("file_version_id") == version
+            and receipt.get("turn_id") == execution.request_id
+            for receipt in (receipts or [])
+        )
     ):
         raise ProjectError(404, "not_found")
     await execution.check()
@@ -574,19 +597,19 @@ async def resolve(
     status, file = await execution.broker.public("GET", "files/" + file_id)
     if status != 200:
         raise ProjectError(status, str(file.get("error", "not_found")))
+    size, sha256 = file["size_bytes"], file["sha256"]
     if file["version_id"] != version:
-        raise ProjectError(409, "revision_conflict")
+        if listed is None:
+            raise ProjectError(409, "revision_conflict")
+        size, sha256 = listed.size_bytes, listed.sha256
     raw = await execution.broker.content(file_id, version, 16 * 1024 * 1024)
-    if (
-        len(raw) != file["size_bytes"]
-        or hashlib.sha256(raw).hexdigest() != file["sha256"]
-    ):
+    if len(raw) != size or hashlib.sha256(raw).hexdigest() != sha256:
         raise ProjectError(503, "dependency_unavailable")
     return dict(
         value,
         file_id=file_id,
         version=version,
-        extension=PurePosixPath(file["relative_path"]).suffix.lower(),
+        extension=reading_extension(file["relative_path"]),
         content=base64.b64encode(raw).decode(),
     )
 
@@ -624,6 +647,13 @@ async def _execute(
     # a "/workspace/<file>" path was refused seven times until the turn stopped.
     if isinstance(value, dict):
         value = workspace_call(name, value)
+    value = file_versions.named(tools, name, value)
+    if (
+        name == "publish_document"
+        and isinstance(value, dict)
+        and value.get("restore") is not None
+    ):
+        return await file_versions.restore(tools, value, timeout)
     markdown_input = (
         name == "publish_document"
         and isinstance(value, dict)
@@ -693,25 +723,24 @@ async def _execute(
                 "organize", dict(tools.execution.fence(), **args)
             )
         )
-    if name == "compare_documents":
-        payload = dict(
-            left=await resolve(
-                tools.execution,
-                args["left"],
-                tools.deliverables if isinstance(tools.deliverables, list) else [],
-            ),
-            right=await resolve(
-                tools.execution,
-                args["right"],
-                tools.deliverables if isinstance(tools.deliverables, list) else [],
-            ),
-        )
-    else:
-        payload = await resolve(
+    began = time.monotonic()
+
+    async def given(source: dict[str, Any]) -> dict[str, Any]:
+        resolved = await resolve(
             tools.execution,
-            args,
+            source,
             tools.deliverables if isinstance(tools.deliverables, list) else [],
+            file_versions.of(tools),
         )
+        return await file_versions.with_values(
+            tools, resolved, timeout - (time.monotonic() - began)
+        )
+
+    if name == "compare_documents":
+        payload = dict(left=await given(args["left"]), right=await given(args["right"]))
+    else:
+        payload = await given(args)
+    timeout = max(1.0, timeout - (time.monotonic() - began))
     result = await tools.workspace.invoke(name, payload, timeout)
     await tools.execution.check()
     return dict(result)
@@ -924,8 +953,9 @@ async def publish_image(
     receipts = tools.deliverables if isinstance(tools.deliverables, list) else []
     versions = [
         (await resolve(execution, source, receipts))["version"]
-        for source in args["sources"]
-        if file_reference(source)
+        for source in file_versions.undeclared(
+            tools, [s for s in args["sources"] if file_reference(s)]
+        )[0]
     ]
     content = args.get("content")
     from_workspace = content is None
@@ -1291,6 +1321,7 @@ async def publish(
     declared = list(args["sources"])
     sources = [source for source in declared if file_reference(source)]
     ignored = len(declared) - len(sources)
+    sources, kept_sources = file_versions.undeclared(tools, sources)
     for source in sources:
         resolved = await resolve(execution, source, receipts)
         read = await tools.workspace.invoke("read_document", resolved, remaining())
@@ -1605,6 +1636,8 @@ async def publish(
         note["note"] = " ".join(
             filter(None, (note.get("note"), IGNORED_SOURCES.format(count=ignored)))
         )
+    if kept_sources:
+        note["note"] = " ".join(filter(None, (note.get("note"), kept_sources)))
     expectations.document_saved(tools, str(receipt.get("relative_path") or path))
     length = measured_length(tools, path.suffix, document.content)
     # The figures of the file as built: the only ones the answer may give

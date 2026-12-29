@@ -6651,6 +6651,14 @@ components:
           $ref: '#/components/schemas/WorkSession'
         cleanup_required:
           type: boolean
+        file_versions:
+          description: The files this conversation delivered or changed, the most
+            recent first, with their versions, oldest first. Given with a lease
+            (acquire) only, and absent when it delivered none.
+          type: array
+          maxItems: 12
+          items:
+            type: object
       required:
       - session
       - cleanup_required

@@ -561,6 +561,9 @@ class Observation:
     # the text of those shown, and the names of those that are not.
     material: list[FileObservation] = field(default_factory=list)
     material_left_out: list[str] = field(default_factory=list)
+    # The versions of the files the project held before the turn
+    # (file_versions.FileVersions.fact), "" when it delivered none before.
+    versions: str = ""
 
     def text(self) -> str:
         names = sorted(self.names or [item.name for item in self.files])
@@ -597,6 +600,8 @@ class Observation:
                     f"... {len(self.material_left_out)} more provided file(s) are "
                     f"not shown here: {self.material_left_out}"
                 )
+        if self.versions:
+            parts.append(self.versions)
         return "\n\n".join(parts)
 
 
@@ -1352,7 +1357,9 @@ async def _app(
     return describe_app(file.name, outcome, asked=steps[:MAX_STEPS])
 
 
-async def _read(action: dict[str, Any], files: Sequence[Delivered]) -> str:
+async def _read(
+    action: dict[str, Any], files: Sequence[Delivered], versions: Any = None
+) -> str:
     """A part of a delivered text file: only the files of this examination
     exist for it, by the name they are delivered under, and of them those the
     observation shows as text (what a page, a workbook or a document does is
@@ -1362,6 +1369,9 @@ async def _read(action: dict[str, Any], files: Sequence[Delivered]) -> str:
     named = PurePosixPath(str(action.get("file") or "").strip())
     if named.is_absolute() or ".." in named.parts:
         return "[read takes the name of a delivered file, never another path]"
+    if versions is not None and action.get("version") is not None:
+        # An earlier version of a file, of any format (file_versions.py).
+        return str(await versions.described(action))
     file = _find(files, action.get("file"))
     if file is None:
         return "[no such delivered file: name it as the observation does]"
@@ -1539,6 +1549,7 @@ async def judge(
     earlier: Sequence[FileObservation] = (),
     seconds: float = JUDGE_SECONDS,
     rounds: int = ROUNDS,
+    versions: Any = None,
 ) -> tuple[
     list[Verdict], str, list[Round], list[str], tuple[int, int], tuple[int, int]
 ]:
@@ -1740,7 +1751,7 @@ async def judge(
             )
             done.append(Round({"look": step["look"]}, output))
         elif isinstance(step.get("read"), dict):
-            output = await _read(step["read"], files)
+            output = await _read(step["read"], files, versions)
             done.append(Round({"read": step["read"]}, output))
         else:
             output = NOT_UNDERSTOOD
@@ -1909,6 +1920,7 @@ async def examine(
     judge_seconds: float = JUDGE_SECONDS,
     standing: str | None = None,
     material: Material | None = None,
+    versions: Any = None,
 ) -> Result:
     """Examine what was delivered for the person's messages. Never raises.
 
@@ -1920,7 +1932,10 @@ async def examine(
     observations of files delivered after earlier messages and not delivered
     again. usage: the calls already made for this examination. material: the
     files the person provided to the work, already read (given data shown to
-    the judge and the second reader in a section of the observation)."""
+    the judge and the second reader in a section of the observation).
+    versions: the versions the project held of the delivered files
+    (file_versions.FileVersions), listed in the observation and read by the
+    judge's "read" action."""
     from services.orchestrator.examiner_observe import (
         format_of,
         observe,
@@ -1955,6 +1970,8 @@ async def examine(
     if material is not None:
         with_material(observation, material)
         unread = ["material:unreadable" for item in material.files if item.unreadable]
+    if versions is not None:
+        observation.versions = versions.fact()
     judging = time.monotonic()
     verdicts, summary, rounds, could_not_run, completed, closed = await judge(
         exam,
@@ -1966,6 +1983,7 @@ async def examine(
         usage,
         earlier=earlier,
         seconds=judge_seconds,
+        versions=versions,
     )
     with_refusals(exam, verdicts, refused)
     return Result(
