@@ -1854,7 +1854,7 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
   // button: the voice button; note: the small error bubble (failures only); status: the
   // screen reader's live region. All three live in document.body.
   let button = null, note = null, ui = null, status = null, observed = null, resize = null, queued = false, lastPlace = "", config = null, nextConfig = 0;
-  const fresh = () => ({ state: "idle", socket: null, audio: null, stream: null, finals: [], partial: "", closed: [], live: null, transcript: "", started: 0, ticker: 0, finishing: 0, deadline: 0, engine: "", fallback: false, privacy: "standard", audioOut: false, textOut: false, error: "", note: "", cursor: null, ready: false, base: 0, carry: "", send: false, shown: "", at: 0, shownText: "", analyser: null, levels: [], wave: 0, partialAt: 0, liveAt: 0 });
+  const fresh = () => ({ state: "idle", socket: null, audio: null, stream: null, finals: [], partial: "", closed: [], live: null, transcript: "", started: 0, ticker: 0, finishing: 0, deadline: 0, engine: "", fallback: false, privacy: "standard", audioOut: false, textOut: false, error: "", note: "", field: null, place: null, leave: null, writing: false, ready: false, base: 0, carry: "", send: false, shown: false, shownText: "", analyser: null, levels: [], wave: 0, partialAt: 0, liveAt: 0 });
   let s = fresh();
 
   // --- text: stable (cleaned or final) and the open utterance ---
@@ -2020,88 +2020,139 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     schedule();
   };
 
-  // Where the live text shown so far is in the composer: [start, end], or null. Only that text is
-  // ever replaced, at the place it was written or just before the cursor. The editor may have drawn
-  // its content again since, without it: counting characters back then took the person's own words.
-  const plainSpaces = text => text.replace(/\u00a0/g, " ");
-  const placeOf = (content, cursor) => {
-    const text = plainSpaces(content), shown = plainSpaces(s.shown);
-    const start = [s.at, cursor - shown.length].find(at => at >= 0 && text.slice(at, at + shown.length) === shown);
-    return shown && start !== undefined ? [start, start + shown.length] : null;
-  };
-  // The node and offset of a place counted in the text. The cursor is not moved step by step for
-  // it: a step is lost where a line wraps (Firefox), and an emoji is one step but two characters.
+  // The place of the dictation in the composer: s.place, the text from ``from`` to ``to``. It is
+  // known by its position, moved along with every other change of the content, and never found
+  // again by its text: the editor rewrites what it is given (typographic quotes, dashes, lists),
+  // and a text compared with the one sent was then not found, and written twice.
+  //
+  // Open WebUI's editor (Tiptap) is written through its own transactions: it maps the place
+  // through each change itself, and its typing rules, meant for a keyboard, do not run.
+  const richEditor = node => (node.editor && node.editor.view && node.editor.state && !node.editor.isDestroyed ? node.editor : null);
+  const lastPlaceOf = doc => { let end = 0; doc.descendants((node, at) => { if (node.isTextblock) end = at + node.nodeSize - 1; }); return end; };
+  const richField = editor => ({
+    node: editor,
+    begin: () => {
+      const { from, to, $from, $to } = editor.state.selection, end = lastPlaceOf(editor.state.doc);
+      return editor.isFocused && $from.parent.isTextblock && $to.parent.isTextblock ? { from, to } : { from: end, to: end };
+    },
+    spaced: at => { const point = editor.state.doc.resolve(at); return !point.parentOffset || /^\s?$/.test(point.parent.textBetween(point.parentOffset - 1, point.parentOffset, null, " ")); },
+    replace: (place, value) => {
+      const change = editor.state.tr, after = change.doc.content.size - place.to;
+      if (value) change.insertText(value, place.from, place.to); else change.delete(place.from, place.to);
+      editor.view.dispatch(change.scrollIntoView());
+      const to = Math.max(place.from, editor.state.doc.content.size - after);
+      if (!editor.view.hasFocus()) { editor.commands.setTextSelection(to); editor.view.dom.focus({ preventScroll: true }); }
+      return { from: place.from, to };
+    },
+    follow: () => {
+      const moved = ({ transaction }) => {
+        if (s.writing || !s.place || !transaction.docChanged) return;
+        const { from, to } = s.place, before = transaction.before.content.size, size = transaction.doc.content.size;
+        let whole = false;
+        transaction.mapping.maps.forEach(map => map.forEach((start, end) => { if (start <= 0 && end >= before) whole = true; }));
+        // The content drawn again as a whole: the place is what lies between what was before it
+        // and what was after it (nothing, when it was drawn without the text just written).
+        if (whole) { const end = lastPlaceOf(transaction.doc), start = Math.min(from, end); s.place = { from: start, to: Math.max(start, Math.min(size - (before - to), end)) }; return; }
+        // Typed right before or right after it: the person's words, never part of it.
+        const start = transaction.mapping.map(from, 1);
+        s.place = { from: start, to: Math.max(start, transaction.mapping.map(to, from === to ? 1 : -1)) };
+      };
+      editor.on("transaction", moved);
+      return () => editor.off("transaction", moved);
+    },
+  });
+  // A plain field, or an editor that does not say how its content changes: places are counted in
+  // its text, from the start for what is before the dictation and from the end for what is after.
   const nodeAt = (editor, place) => {
     const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT); let left = place, last = null;
     while (walker.nextNode()) { last = walker.currentNode; if (left <= last.length) return [last, left]; left -= last.length; }
     return last ? [last, last.length] : [editor, 0];
   };
-
-  // --- each write into the composer, through its own editing path ---
-  // replace: this text takes the place of the live text shown so far. An empty text removes it.
-  const write = (text, replace = 0) => {
-    const editor = document.getElementById("chat-input");
-    if (!editor) return false;
-    window.dispatchEvent(new CustomEvent("atlas:dictation-insert"));
-    const textarea = editor instanceof HTMLTextAreaElement;
-    // The cursor recorded when dictation started, if the composer still holds it; else the end.
-    const cursor = s.cursor;
-    editor.focus({ preventScroll: true });
-    let before = "", gone = 0;
-    if (textarea) {
-      const end = editor.value.length;
-      const at = cursor && typeof cursor.start === "number" && cursor.start <= end ? cursor : { start: end, end };
-      const place = replace ? placeOf(editor.value, at.start) : null;
-      if (place) { editor.setSelectionRange(place[0], place[1]); gone = place[1] - place[0]; }
-      else editor.setSelectionRange(at.start, Math.min(at.end, end));
-      before = editor.value.slice(0, editor.selectionStart);
-    } else {
+  const plainField = node => {
+    const area = node instanceof HTMLTextAreaElement;
+    const text = () => (area ? node.value : node.textContent);
+    const caret = () => {
+      if (area) return [node.selectionStart, node.selectionEnd];
       const selection = getSelection();
-      const kept = cursor && cursor.range && editor.contains(cursor.range.startContainer) && editor.contains(cursor.range.endContainer);
-      const target = kept ? cursor.range : document.createRange();
-      if (!kept) { target.selectNodeContents(editor); target.collapse(false); }
-      // Drawn again, the editor leaves the cursor on itself, before all the text: back to where the piece was.
-      else if (target.startContainer === editor && s.at) { target.setStart(...nodeAt(editor, s.at)); target.collapse(true); }
-      selection.removeAllRanges(); selection.addRange(target);
-      if (replace) {
-        selection.collapseToEnd();
-        const upto = document.createRange(); upto.selectNodeContents(editor); upto.setEnd(selection.focusNode, selection.focusOffset);
-        const place = placeOf(editor.textContent, upto.toString().length);
-        if (place) { selection.setBaseAndExtent(...nodeAt(editor, place[0]), ...nodeAt(editor, place[1])); gone = place[1] - place[0]; }
-      }
-      const range = selection.getRangeAt(0).cloneRange(); range.collapse(true); range.setStart(editor, 0);
-      before = range.toString();
+      if (!selection.rangeCount || !node.contains(selection.anchorNode)) return null;
+      const range = selection.getRangeAt(0), upto = range.cloneRange();
+      upto.selectNodeContents(node); upto.setEnd(range.startContainer, range.startOffset);
+      const start = upto.toString().length;
+      return [start, start + range.toString().length];
+    };
+    // What the editor changed by itself in the text it was given stays inside the place.
+    const settle = () => {
+      const place = s.place, end = Math.max(0, text().length - place.after);
+      place.from = place.from === place.to ? end : Math.min(place.from, end); place.to = end;
+    };
+    return {
+      node,
+      begin: () => { const at = node.contains(document.activeElement) && caret(), end = text().length; return at ? { from: at[0], to: at[1], after: end - at[1] } : { from: end, to: end, after: 0 }; },
+      spaced: at => /^\s?$/.test(text().slice(Math.max(0, at - 1), at)),
+      settle,
+      replace: (place, value) => {
+        node.focus({ preventScroll: true });
+        if (area) node.setSelectionRange(place.from, place.to);
+        else getSelection().setBaseAndExtent(...nodeAt(node, place.from), ...nodeAt(node, place.to));
+        const before = text();
+        if (!value) { if (place.to > place.from) document.execCommand("delete"); }
+        // Open WebUI's state follows the field's own input handling.
+        else if (!document.execCommand("insertText", false, value) || (text() === before && before.slice(place.from, place.to) !== value)) {
+          if (area) {
+            node.setRangeText(value, place.from, place.to, "end");
+            node.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: value }));
+          } else {
+            const data = new DataTransfer(); data.setData("text/plain", value);
+            node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+          }
+        }
+        return { from: place.from, to: text().length - place.after, after: place.after };
+      },
+      follow: () => {
+        let length = text().length;
+        const moved = () => {
+          const place = s.place, size = text().length, more = size - length; length = size;
+          const at = caret();
+          if (s.writing || !place || !at || !more) return;
+          // The person's own change ends at the caret: before the place, inside it or after it.
+          const start = at[0] - Math.max(0, more), empty = place.from === place.to;
+          if (start < place.from || (empty && start === place.from)) place.from = Math.max(at[0], place.from + more);
+          else if (start >= place.to) place.after = Math.max(0, place.after + more);
+          place.to = Math.max(place.from, size - place.after);
+        };
+        node.addEventListener("input", moved);
+        return () => node.removeEventListener("input", moved);
+      },
+    };
+  };
+  // The composer, with the place of the dictation in it; another composer starts at its end.
+  const field = () => {
+    const node = document.getElementById("chat-input");
+    if (!node) return null;
+    const rich = richEditor(node);
+    if (!s.field || s.field.node !== (rich || node)) {
+      leaveField();
+      s.field = rich ? richField(rich) : plainField(node);
+      s.place = s.field.begin(); s.shown = false; s.leave = s.field.follow();
     }
-    const value = text ? (before && !/\s$/.test(before) ? " " : "") + text : "";
-    const length = textarea ? editor.value.length : editor.textContent.length;
-    if (!value) {
-      // Only the live text goes: the selection holds it.
-      if (gone) document.execCommand("delete");
-      if (textarea) s.cursor = { start: editor.selectionEnd, end: editor.selectionEnd };
-      else { const selection = getSelection(); s.cursor = selection.rangeCount && editor.contains(selection.anchorNode) ? { range: selection.getRangeAt(0).cloneRange() } : null; }
-      s.written = "";
-      return true;
-    }
-    // Open WebUI's state follows the editor's own input handling (Tiptap or the textarea binding).
-    let done = document.execCommand("insertText", false, value);
-    const grew = () => (textarea ? editor.value.length : editor.textContent.length) >= length - gone + value.length;
-    if (!done || !grew()) {
-      if (textarea) {
-        editor.setRangeText(value, editor.selectionStart, editor.selectionEnd, "end");
-        editor.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: value }));
-      } else {
-        const data = new DataTransfer(); data.setData("text/plain", value);
-        editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
-      }
-      done = grew();
-    }
-    // The next piece goes right after this one.
-    s.written = done ? value : ""; s.at = before.length;
-    if (done) {
-      if (textarea) s.cursor = { start: editor.selectionEnd, end: editor.selectionEnd };
-      else { const selection = getSelection(); s.cursor = selection.rangeCount && editor.contains(selection.anchorNode) ? { range: selection.getRangeAt(0).cloneRange() } : null; }
-    }
-    return done;
+    return s.field;
+  };
+  const leaveField = () => { if (s.leave) s.leave(); s.leave = null; s.field = null; s.place = null; };
+
+  // Each write into the composer: this text takes the place of the live text shown so far. An empty
+  // text removes it. ``closed``: the next text goes right after this one.
+  const write = (text, closed = false) => {
+    const target = field();
+    if (!target) return false;
+    window.dispatchEvent(new CustomEvent("atlas:dictation-insert"));
+    if (target.settle) target.settle();
+    s.writing = true;
+    try { s.place = target.replace(s.place, text ? (target.spaced(s.place.from) ? "" : " ") + text : ""); }
+    catch { return false; }
+    finally { s.writing = false; }
+    s.shown = Boolean(text) && !closed;
+    if (!s.shown) s.place = { ...s.place, from: s.place.to };
+    return true;
   };
   // One piece of the dictation (closed at a pause), written once; the session goes on.
   const insertPiece = (text, to) => {
@@ -2110,10 +2161,10 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     const value = clean(text || stable);
     s.base = upto; s.closed = s.closed.filter(range => range.to > s.base);
     if (s.live && s.live.from < s.base) s.live = null;
-    if (!value) { if (s.shown && write("", s.shown.length)) { s.shown = ""; s.shownText = ""; } return; }
+    if (!value) { if (s.shown && write("")) s.shownText = ""; return; }
     // Without a composer the piece is kept, in front of the rest: never dropped.
-    if (s.carry || !write(value, s.shown.length)) s.carry = clean(s.carry + " " + value);
-    else { s.shown = ""; s.shownText = ""; }
+    if (s.carry || !write(value, true)) s.carry = clean(s.carry + " " + value);
+    else s.shownText = "";
     showLive();
   };
   // The open text, shown where the dictation writes and replaced as it grows.
@@ -2126,7 +2177,7 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
       if (s.state !== "live" || s.carry) return;
       const text = liveText();
       if (text === s.shownText) return;
-      if (write(text, s.shown.length)) { s.shown = s.written || ""; s.shownText = text; }
+      if ((text || s.shown) && write(text)) s.shownText = text;
     }), Math.max(0, LIVE_EVERY - (performance.now() - liveAt)));
   };
   // Enter: Open WebUI's own send button, once its state has the text (a few frames later).
@@ -2193,21 +2244,22 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     }).then(() => { draining = null; });
   };
   const stopAll = () => { release(); closeSocket(); clearInterval(s.ticker); clearTimeout(s.finishing); };
-  const reset = () => { stopAll(); s = fresh(); render(); };
+  const reset = () => { stopAll(); leaveField(); s = fresh(); render(); };
   // Escape: the microphone stops and the live text not yet closed is removed. Pieces already in
   // the composer stay (written text is never changed); the server gets no stop, so no final pass.
-  const cancel = () => { if (s.state === "idle") return; stopAll(); if (s.shown) write("", s.shown.length); s = fresh(); render(); announce(t("cancelled")); };
+  const cancel = () => { if (s.state === "idle") return; stopAll(); if (s.shown) write(""); leaveField(); s = fresh(); render(); announce(t("cancelled")); };
   const fail = key => {
     if (s.state === "idle") return;
     stopAll();
-    if (s.shown) { s.finals = []; s.partial = ""; s.closed = []; s.live = null; s.transcript = ""; s.shown = ""; s.shownText = ""; }
+    if (s.shown) { s.finals = []; s.partial = ""; s.closed = []; s.live = null; s.transcript = ""; s.shown = false; s.shownText = ""; }
+    leaveField();
     s.state = "error"; s.error = t(key); render();
   };
   // The rest of the text is written once; without a composer it waits in the bubble.
   const deliver = () => {
     const value = finalText(), send = s.send;
     stopAll();
-    if (!value ? (!s.shown || write("", s.shown.length)) : write(value, s.shown.length)) { s = fresh(); render(); announce(t("stopped")); if (send) submit(); return; }
+    if (!value ? (!s.shown || write("")) : write(value, true)) { leaveField(); s = fresh(); render(); announce(t("stopped")); if (send) submit(); return; }
     s.state = "error"; s.error = t("noComposer"); render();
   };
   const complete = () => {
@@ -2286,14 +2338,10 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     return query.get("org") && query.get("project") ? { org: query.get("org"), project: query.get("project") } : null;
   };
   const begin = async () => {
-    const editor = document.getElementById("chat-input");
+    leaveField();
     s = fresh();
     // Where the user was typing: the text goes there (the button keeps the focus in the editor).
-    s.cursor = null;
-    if (editor && editor.contains(document.activeElement)) {
-      if (editor instanceof HTMLTextAreaElement) s.cursor = { start: editor.selectionStart, end: editor.selectionEnd };
-      else { const selection = getSelection(); if (selection.rangeCount && editor.contains(selection.anchorNode)) s.cursor = { range: selection.getRangeAt(0).cloneRange() }; }
-    }
+    field();
     s.state = "starting"; s.started = performance.now(); render();
     s.ticker = setInterval(tip, 500);
     const current = s;

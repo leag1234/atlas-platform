@@ -5,7 +5,7 @@ the first identification, about 1.5 s into the speech, in the likeliest language
 confirms or corrects it, and a correction recognises the audio again from where the wrong
 language began: a ``revised`` event replaces the text shown since then. The same holds later:
 each sentence is identified on its own speech, so a person may change language, and what was
-said before the change stays. Two languages inside one sentence are not told apart.
+said before the change stays (the evidence asked for is in services/stt/spoken_language.py). Two languages inside one sentence are not told apart.
 
 A turn is not closed for good before the language is settled (``settled``): until then nothing
 is written that a correction could not replace.
@@ -18,7 +18,7 @@ spoken is lost.
 import asyncio
 import contextlib
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from services.stt import spoken_language as policy
@@ -108,6 +108,8 @@ class AutoLanguageStream:
     ) -> None:
         self.engine, self.next_engine = engine, next_engine
         self.known = tuple(known)
+        # The languages the person uses, and those settled in this dictation.
+        self.familiar = set(self.known)
         self.language = language  # the spoken language, once found (or the one chosen)
         self.settled = language is not None
         self.corrections = 0
@@ -255,41 +257,75 @@ class AutoLanguageStream:
     def _due(self) -> bool:
         if not self.sentences or self.sentences[-1].closed:
             return False
+        latest = self.sentences[-1]
+        if self.settled and latest.heard and latest.heard.seconds >= policy.ENOUGH_S:
+            if self._known(latest):
+                return False  # recognised in its language: no second look
         heard = sum(sentence.speech for sentence in self._evidence())
         if any(
             self.identified < mark * SAMPLE_RATE <= heard for mark in policy.MARKS_S
         ):
             return True
-        if not self._paused() or heard - self.identified < LEAST_S * SAMPLE_RATE:
-            return False
-        # A sentence already recognised as the current language needs no second look.
-        return not (self.settled and self._known(self.sentences[-1]))
+        return self._paused() and heard - self.identified >= LEAST_S * SAMPLE_RATE
+
+    async def _hear_language(self, sentences: list[Sentence]) -> Heard:
+        """The language of these sentences, over the speech they hold: the engine counts the
+        silence it keeps around each piece of speech, the voice detector does not."""
+        assert self.listener is not None
+        start = 2 * sentences[0].start
+        following = self.sentences.index(sentences[-1]) + 1
+        end = (
+            2 * self.sentences[following].start
+            if following < len(self.sentences)
+            else len(self.audio)
+        )
+        audio = self.audio[start:end][-2 * SAMPLE_RATE * IDENTIFY_S :]
+        heard = await self.listener.identify(bytes(audio))
+        spoken = sum(sentence.speech for sentence in sentences) / SAMPLE_RATE
+        return replace(heard, seconds=min(heard.seconds, spoken))
 
     async def _identify(self, *, last: bool = False) -> AsyncIterator[SpeechEvent]:
         assert self.listener is not None
         evidence = self._evidence()
         self.identified = sum(sentence.speech for sentence in evidence)
-        audio = self.audio[2 * evidence[0].start :][-2 * SAMPLE_RATE * IDENTIFY_S :]
-        heard = await self.listener.identify(bytes(audio))
+        heard = await self._hear_language(evidence)
         for sentence in evidence:
             sentence.heard = heard
         covered = self.listener.languages
-        elsewhere = policy.not_covered(heard, covered)
         start = next(sentence for sentence in evidence if not sentence.closed)
-        if elsewhere is not None:
-            raise HandOver(elsewhere, start)
-        if self.language is None:
-            found = policy.first_guess(heard, covered, self.known)
-        elif not self.settled:
-            found = policy.correction(heard, self.language, covered)
-        else:
+        if self.settled and self.language is not None:
             found = policy.change(
-                heard, self.language, covered, self.known, whole=last or self._paused()
+                heard, self.language, self.familiar, whole=last or self._paused()
+            )
+            if found is not None:
+                start = await self._first_in(found, evidence)
+                if base_language(found) not in covered:
+                    raise HandOver(base_language(found), start)
+        else:
+            elsewhere = policy.not_covered(heard, covered)
+            if elsewhere is not None:
+                raise HandOver(elsewhere, start)
+            found = (
+                policy.first_guess(heard, covered, self.known)
+                if self.language is None
+                else policy.correction(heard, self.language, covered)
             )
         if found is not None:
             async for event in self._recognise_from(start, found):
                 yield event
-        self.settled = self.settled or policy.settled(heard)
+        self.settled = self.settled or policy.settled(heard, self.familiar)
+        if self.settled and self.language is not None:
+            self.familiar.add(base_language(self.language))
+
+    async def _first_in(self, language: str, evidence: list[Sentence]) -> Sentence:
+        """The first sentence that by itself sounds more like the new language than like the
+        current one: those before it keep their text."""
+        still_open = [sentence for sentence in evidence if not sentence.closed]
+        for sentence in still_open[:-1]:
+            alone = await self._hear_language([sentence])
+            if alone.share(language) > alone.share(self.language):
+                return sentence
+        return still_open[-1]
 
     # --- recognising ---
 
