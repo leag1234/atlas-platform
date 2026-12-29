@@ -18,6 +18,7 @@ import yaml
 
 from packages import addressing
 from packages.ports import atlas_ports
+from services.orchestrator import workspace_copies
 from services.orchestrator.chat_schema import ChatRequest
 from services.orchestrator.code_tools import CodeTools, WorkTools, declarations
 from services.orchestrator.code_verification import annotate, explicit_tests
@@ -1074,6 +1075,7 @@ class WorkExecution:
 
         bases = self.session["base_file_versions"]
         buffer = io.BytesIO()
+        start: dict[str, str] = {}
         remaining = self.session["effective_limits"]["expanded_bytes"]
         with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
             for base in bases:
@@ -1099,14 +1101,23 @@ class WorkExecution:
                 entry.size = len(content)
                 entry.mode = 0o600
                 archive.addfile(entry, io.BytesIO(content))
+                start[entry.name] = str(file["sha256"])
         imported = await workspace.invoke(
             "import", dict(archive=base64.b64encode(buffer.getvalue()).decode()), 120
         )
         if imported.get("error"):
             raise ValueError(str(imported["error"]))
-        workspace.save(dict(baseline=imported["baseline"], plan=[]))
+        data = dict(baseline=imported["baseline"], plan=[])
+        carried: dict[str, str] | None = {}
         if work_carry_enabled():
-            await workspace.restore_carry()
+            carried = await workspace.restore_carry()
+        # What the turn starts with: only what differs from it at the end is
+        # the turn's own change (workspace_copies.py).
+        workspace.save(
+            dict(data, start={**start, **carried}, carried=len(carried))
+            if carried is not None
+            else data
+        )
 
 
 async def cleanup_work(
@@ -1467,6 +1478,8 @@ async def process_work(
                     ),
                 )
                 return
+            # A copy an earlier turn left is worked on in its current version.
+            await workspace_copies.refresh(execution, workspace, tools)
             await tools.emit(
                 "workspace", label="Server workspace", status="completed", output={}
             )

@@ -85,7 +85,8 @@ class CarryScriptTests(unittest.TestCase):
         self.assertIn("target='/workspace/" + self.workspace.key + "'", script)
         # Restored as uid 1000, the owner of the generation: no chown.
         self.assertNotIn("os.chown", script)
-        self.assertIn("print(count)", script)
+        # What the turn starts with, read while the bytes are at hand.
+        self.assertIn("print(json.dumps(restored))", script)
 
     def test_prepare_bootstrap_expires_old_carries(self) -> None:
         captured: list[str] = []
@@ -151,23 +152,29 @@ class CarryScriptTests(unittest.TestCase):
         self.assertIn("carry='" + self.workspace.carry_path() + "'", sources[0])
         self.assertIn("shutil.rmtree(carry)", sources[0])
 
-    def test_restore_carry_returns_file_count(self) -> None:
+    def test_restore_carry_returns_the_digest_of_each_file(self) -> None:
         mounts: list[list[str]] = []
+        printed = [b'{"notes.md": "ab"}\n', b"7\n", b""]
 
         async def fake_docker(
             mount: list[str], source: str, payload: bytes, timeout: float
         ) -> bytes:
             mounts.append(mount)
-            return b"7\n"
+            return printed.pop(0)
 
         self.workspace._docker = fake_docker  # type: ignore[method-assign]
         import asyncio
 
-        self.assertEqual(asyncio.run(self.workspace.restore_carry()), 7)
+        self.assertEqual(
+            asyncio.run(self.workspace.restore_carry()), {"notes.md": "ab"}
+        )
         # Work containers keep no capability: root could not write into the
         # uid 1000 generation directory (staging, 2026-11-09).
         self.assertEqual(mounts[0][:2], ["--user", "1000:1000"])
         self.assertNotIn("--cap-add", mounts[0])
+        # Anything else printed: what the turn starts with is not known.
+        self.assertIsNone(asyncio.run(self.workspace.restore_carry()))
+        self.assertIsNone(asyncio.run(self.workspace.restore_carry()))
 
 
 class SnapshotCarryTests(unittest.IsolatedAsyncioTestCase):
@@ -187,10 +194,14 @@ class SnapshotCarryTests(unittest.IsolatedAsyncioTestCase):
         workspace = MagicMock()
         workspace.invoke = AsyncMock(return_value={"baseline": "b"})
         workspace.save = MagicMock()
-        workspace.restore_carry = AsyncMock(return_value=3)
+        workspace.restore_carry = AsyncMock(return_value={"notes.md": "ab"})
         with patch.dict(os.environ, {"ATLAS_WORK_CARRY": "1"}):
             await execution.snapshot(workspace)
         workspace.restore_carry.assert_awaited_once()
+        self.assertEqual(
+            workspace.save.call_args.args[0],
+            dict(baseline="b", plan=[], start={"notes.md": "ab"}, carried=1),
+        )
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("ATLAS_WORK_CARRY", None)
             workspace.restore_carry.reset_mock()

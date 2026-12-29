@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from packages.doc_render.calculated import COLUMN, MISSING, ROW, Finding, finding
 from packages.doc_render.renderer import RENDERED_SUFFIXES
 from packages.doc_render.schema import Content
+from services.orchestrator import workspace_copies
 from services.orchestrator.project_document_input import (
     DocumentInput,
     explained,
@@ -1699,6 +1700,7 @@ async def deliver(
 
     publisher = ProjectPublisher(execution)
     note: dict[str, str] = {}
+    followed = False
     if getattr(tools, "numbered_copies", False):
         # The hidden chat project: a taken name becomes a numbered copy, and a
         # folder moved by another conversation's publication is retried.
@@ -1773,6 +1775,7 @@ async def deliver(
         folder_id = str(folder["id"])
         from services.orchestrator import examiner_turn
 
+        target = revision_target(tools, path, folder_id, delivered, strategy)
         if examiner_turn.governs():
             # The examiner governs this turn: a new version of a file the
             # person already has is examined, and repaired if need be, before
@@ -1780,7 +1783,7 @@ async def deliver(
             # (examiner_govern.Governed.propose).
             proposed: dict[str, Any] | None = examiner_turn.governing.get().propose(
                 tools,
-                revision_target(tools, path, folder_id, delivered, strategy),
+                target,
                 document,
                 path,
                 folder,
@@ -1788,7 +1791,22 @@ async def deliver(
                 versions,
             )
             if proposed is not None:
+                # The turn goes on from the version it proposed.
+                await workspace_copies.follow(
+                    tools,
+                    folder_id,
+                    str(target),
+                    path,
+                    document.content,
+                    deadline,
+                    held=True,
+                )
                 return proposed
+        # A held version is asked for now: the person approves what the turn
+        # wrote last, once.
+        document, followed = await workspace_copies.latest(
+            tools, folder_id, target, path, document, deadline
+        )
         try:
             revised = await publish_revision(
                 tools,
@@ -1831,6 +1849,16 @@ async def deliver(
                 path,
                 strategy,
             )
+    # The next command, and the next turn, read the version published.
+    if not followed:
+        await workspace_copies.follow(
+            tools,
+            folder_id,
+            str(receipt.get("relative_path") or path),
+            path,
+            document.content,
+            deadline,
+        )
     return receipt, note, revised
 
 

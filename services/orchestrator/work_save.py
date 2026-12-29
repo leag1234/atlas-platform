@@ -4,7 +4,9 @@ At the end of a project Work turn, the files the turn created in the workspace
 become project files without approval (docs/17-project-mode.md 4.5: new
 deliverables within the requested task need no approval). Modified existing
 project files are step A2: each one is saved as a new version only after the
-owner approves the overwrite. Behind ATLAS_WORK_SAVE=1, default off.
+owner approves the overwrite. A project file is modified when this turn
+changed its workspace copy, not when the copy an earlier turn left differs
+from it (workspace_copies.py). Behind ATLAS_WORK_SAVE=1, default off.
 
 Everything the turn made is delivered: no rule guesses which new file is the
 deliverable. Production 385: a code project that asked for a data file kept
@@ -33,6 +35,7 @@ from typing import Any
 from uuid import uuid4
 
 from packages.text_deliverables import CODE_BASENAMES, CODE_MIMES, TEXT_CHARACTER_LIMIT
+from services.orchestrator import workspace_copies
 
 IMAGE_MIMES = {
     ".png": "image/png",
@@ -205,9 +208,12 @@ def skip_reason(path: str, content: bytes) -> str | None:
 
 def published_here(tools: Any, path: str, content: bytes | None) -> bool:
     """Whether this turn published this workspace file with these bytes
-    (project_document_tools.published_from_workspace)."""
+    (project_document_tools.published_from_workspace), or a publication
+    brought it to them (workspace_copies.follow)."""
     from services.orchestrator import use_evidence
 
+    if workspace_copies.placed(tools, path, content):
+        return True
     published = getattr(tools, "published_workspace_files", None)
     if not isinstance(published, dict) or content is None:
         return False
@@ -544,16 +550,38 @@ async def _export_and_save_new_files(
     new_paths, modified, binary = parse_patch(str(exported.get("patch") or ""))
     contents = archive_files(base64.b64decode(exported["archive"], validate=True))
     new_paths = nested_repository_files(new_paths, contents)
+    start = workspace_copies.start_state(workspace)
+    if start is None:
+        # Told apart by the versions of each file instead (modified_targets).
+        report["start_unknown"] = True
+
+    def not_changed(path: str, project_sha256: Any = None) -> str:
+        """Why this copy of a project file is not a change of this turn, or ""."""
+        content = contents.get(path)
+        if content is None or project_sha256 == workspace_copies.digest(content):
+            return ""
+        if workspace_copies.untouched(start, path, content):
+            return "not_changed_by_turn"
+        if workspace_copies.unfollowed(tools, path):
+            return "published_version_stands"
+        return ""
+
     # A project file Atlas wrote over for a publication is that publication's,
     # and the area the harness owns holds no project file (use_evidence.py).
-    report["modified"] = [
-        path
-        for path in modified
-        if not use_evidence.harness_file(path)
-        and not (
+    for path in modified:
+        if use_evidence.harness_file(path) or (
             path in contents and use_evidence.placed_copy(tools, path, contents[path])
+        ):
+            continue
+        reason = (
+            "published"
+            if published_here(tools, path, contents.get(path))
+            else not_changed(path)
         )
-    ]
+        if reason:
+            report["skipped"].append({"path": path, "reason": reason})
+        else:
+            report["modified"].append(path)
     status, folders = await execution.broker.public("GET", "folders")
     if status != 200:
         report["error"] = "folders_unavailable"
@@ -612,25 +640,38 @@ async def _export_and_save_new_files(
             )
             if target is not None:
                 # The same bytes are already there, or this conversation saved
-                # the file: linked as it is, or updated (auto-approved overwrite).
+                # the file: linked as it is, or updated (auto-approved overwrite)
+                # when this turn changed it.
+                reason = not_changed(
+                    path, existing[folder_id + "/" + target].get("sha256")
+                )
+                if reason:
+                    report["skipped"].append({"path": path, "reason": reason})
+                    continue
                 report["modified"].append(path)
                 report.setdefault("targets", {})[path] = folder_id + "/" + target
                 continue
         elif folder_id + "/" + relative in existing:
             # Created by an earlier turn of this session (kept workspace), so
-            # already a project file: saving it is an overwrite, with approval.
+            # already a project file: saving it is an overwrite, with approval,
+            # when this turn changed it. A copy left as it was found says
+            # nothing of the project's file, which may have changed since.
+            reason = not_changed(path, existing[folder_id + "/" + relative]["sha256"])
+            if reason:
+                report["skipped"].append({"path": path, "reason": reason})
+                continue
             report["modified"].append(path)
             continue
         content = contents.get(path)
         if content is None:
             report["skipped"].append({"path": path, "reason": "missing"})
             continue
-        reason = skip_reason(relative, content)
-        if reason == "type" and PurePosixPath(relative).suffix.lower() in IMAGE_MIMES:
+        unsaved = skip_reason(relative, content)
+        if unsaved == "type" and PurePosixPath(relative).suffix.lower() in IMAGE_MIMES:
             report["skipped"].append({"path": path, "reason": "invalid_image"})
             continue
-        if reason is not None:
-            report["skipped"].append({"path": path, "reason": reason})
+        if unsaved is not None:
+            report["skipped"].append({"path": path, "reason": unsaved})
             continue
         kept = len(report["saved"]) + len(report.get("would_save", []))
         if kept >= MAX_SAVED_FILES:
@@ -722,7 +763,11 @@ async def modified_targets(
     execution: Any, report: dict[str, Any], contents: dict[str, bytes]
 ) -> list[tuple[str, dict[str, Any] | None, bytes | None]]:
     """Each modified workspace path of a report with the project file it
-    stands for (None: no such file) and the bytes the turn wants to write."""
+    stands for (None: no such file) and the bytes the turn wants to write.
+
+    When what the turn started with is not known (start_unknown), a file whose
+    bytes are an earlier version of its project file is an old copy, never a
+    change; one whose versions cannot be read is reported not saved."""
     if not report.get("modified"):
         return []
     # Session base versions carry ids only, and files saved by earlier turns of
@@ -737,7 +782,23 @@ async def modified_targets(
     for path in report.get("modified") or []:
         placed = place(path, folder_ids, default)
         key = targets.get(path) or (placed[0] + "/" + placed[1] if placed else None)
-        found.append((path, bases.get(key) if key else None, contents.get(path)))
+        entry, content = bases.get(key) if key else None, contents.get(path)
+        if (
+            report.get("start_unknown")
+            and entry is not None
+            and content is not None
+            and entry.get("sha256") != workspace_copies.digest(content)
+        ):
+            held = await workspace_copies.held_digests(execution, str(entry["file_id"]))
+            if held is None:
+                report["not_saved"].append(
+                    {"path": path, "reason": "versions_unavailable"}
+                )
+                continue
+            if workspace_copies.digest(content) in held:
+                report["skipped"].append({"path": path, "reason": "earlier_version"})
+                continue
+        found.append((path, entry, content))
     return found
 
 
