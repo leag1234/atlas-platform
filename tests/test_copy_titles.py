@@ -43,6 +43,20 @@ class CopyTitleTests(unittest.TestCase):
         given = kept_title(tools, path, content("Short Weeks at Kestrel Lane"))
         self.assertEqual(given.title, "Short Weeks at Kestrel Lane")
 
+    def test_a_current_title_the_content_cannot_hold_is_ignored(self) -> None:
+        # A file built by a script often has no title; one from elsewhere may
+        # hold a title no written document accepts. Neither refuses the call.
+        path = PurePosixPath("orchard_hours.xlsx")
+        for stored in ("", "  ", "Two\nlines", "x" * 5000):
+            with self.subTest(stored=stored[:10]):
+                current = SimpleNamespace(
+                    name="orchard_hours.xlsx", document=SimpleNamespace(title=stored)
+                )
+                tools = SimpleNamespace(built_titles={}, current_file=current)
+                kept = kept_title(tools, path, content("Orchard hours"))
+                self.assertEqual(kept.title, "Orchard hours")
+                self.assertEqual(kept.sections[0].heading, "Summary")
+
 
 if __name__ == "__main__":
     unittest.main()
