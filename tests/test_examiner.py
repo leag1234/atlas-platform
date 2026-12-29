@@ -591,7 +591,7 @@ class JudgementTests(unittest.IsolatedAsyncioTestCase):
         for limits in ({"rounds": 1}, {"seconds": examiner.RETRY_SECONDS}):
             with self.subTest(limits=limits):
                 model = FakeModel(judge=[verdicts(C2="proven")])
-                found, _, _, _, completed = await examiner.judge(
+                found, _, _, _, completed, _ = await examiner.judge(
                     EXAM,
                     MESSAGES,
                     self.files(),
@@ -614,6 +614,134 @@ class JudgementTests(unittest.IsolatedAsyncioTestCase):
         result = await self.examine(model)
         self.assertEqual(result.state, "not_proven")
         self.assertEqual(len(result.rounds), examiner.ROUNDS)
+        # Its last call asked for the verdicts alone, and nothing came.
+        self.assertEqual(
+            {verdict.evidence for verdict in result.verdicts},
+            {"the judge did not conclude"},
+        )
+        self.assertEqual(
+            (result.final_verdicts_asked, result.final_verdicts_given), (2, 0)
+        )
+
+    WHAT_IF = {
+        "what_if": {
+            "file": "dues.xlsx",
+            "set": [{"sheet": "Dues", "cell": "B2", "value": 145}],
+            "read": ["Dues!B4"],
+        }
+    }
+
+    def acting(self) -> FakeInstruments:
+        return FakeInstruments(
+            computed={("Dues", "B4"): 95},
+            what_if={"changed": [], "changed_count": 0, "unchanged_count": 1},
+        )
+
+    async def test_the_last_round_asks_for_the_verdicts_alone(self) -> None:
+        # The judge acts round after round and settles one check on its way.
+        settled = dict(verdicts(C2="proven"), **self.WHAT_IF)
+        acts = [settled] + [self.WHAT_IF] * (examiner.ROUNDS - 2)
+        model = FakeModel(judge=[*acts, verdicts(C1="proven")])
+        instruments = self.acting()
+        result = await self.examine(model, instruments)
+        self.assertEqual(result.state, "proven")
+        # Inside the rounds it always had, in the conversation it was in.
+        self.assertEqual(model.roles(), ["judge"] * examiner.ROUNDS)
+        self.assertIs(model.seen[0][1], model.seen[-1][1])
+        requests = [
+            message["content"]
+            for message in model.seen[-1][1]
+            if message["role"] == "user"
+        ]
+        asked = examiner.FINAL_VERDICTS.format(ids='["C1"]')
+        self.assertTrue(requests[-1].endswith(asked))
+        self.assertIn("unchanged", requests[-1])
+        self.assertEqual(sum("your last call" in text for text in requests), 1)
+        numbers = examiner.counts(result)
+        self.assertEqual(
+            (numbers["final_verdicts_asked"], numbers["final_verdicts_given"]), (1, 1)
+        )
+
+    async def test_an_action_sent_in_the_last_call_is_not_run(self) -> None:
+        model = FakeModel(judge=[self.WHAT_IF] * examiner.ROUNDS)
+        instruments = self.acting()
+        result = await self.examine(model, instruments)
+        self.assertEqual(result.state, "not_proven")
+        used = [name for name, _ in instruments.used if name == "what_if"]
+        self.assertEqual(len(used), examiner.ROUNDS - 1)
+        # One that comes with the verdicts does not hold them back either.
+        both = dict(verdicts(C1="proven", C2="not_proven"), **self.WHAT_IF)
+        acts = [self.WHAT_IF] * (examiner.ROUNDS - 1)
+        instruments = self.acting()
+        result = await self.examine(FakeModel(judge=[*acts, both]), instruments)
+        self.assertEqual(
+            [(verdict.status, verdict.evidence) for verdict in result.verdicts],
+            [("proven", "read for C1"), ("not_proven", "read for C2")],
+        )
+
+    async def test_no_last_call_is_made_once_every_check_is_settled(self) -> None:
+        settled = dict(verdicts(C1="proven", C2="proven"), **self.WHAT_IF)
+        model = FakeModel(judge=[settled] * (examiner.ROUNDS - 1))
+        result = await self.examine(model, self.acting())
+        self.assertEqual(result.state, "proven")
+        self.assertEqual(len(model.seen), examiner.ROUNDS - 1)
+        self.assertEqual(result.final_verdicts_asked, 0)
+
+    async def test_a_conclusion_with_a_gap_is_completed_by_the_last_call(self) -> None:
+        # The conclusion comes one round before the end and leaves C1 open:
+        # one request only, the last call's own.
+        acts = [self.WHAT_IF] * (examiner.ROUNDS - 2)
+        model = FakeModel(judge=[*acts, verdicts(C2="proven"), verdicts(C1="proven")])
+        result = await self.examine(model, self.acting())
+        self.assertEqual(result.state, "proven")
+        self.assertNotIn(
+            "Your conclusion gives no verdict", model.seen[-1][1][-2]["content"]
+        )
+        self.assertEqual(
+            (result.missing_verdicts_asked, result.final_verdicts_asked), (0, 1)
+        )
+
+    async def test_the_last_call_the_time_affords_asks_for_the_verdicts(self) -> None:
+        clock = [0.0]
+
+        class Slow(FakeModel):
+            """Each call takes 40 s of the examiner's clock."""
+
+            async def complete(self, *args: Any, **kwargs: Any) -> Reply:
+                clock[0] += 40.0
+                return await super().complete(*args, **kwargs)
+
+        async def judged(seconds: float, *replies: Any) -> tuple[Any, FakeModel]:
+            clock[0] = 0.0
+            model = Slow(judge=list(replies))
+            with patch.object(examiner, "time", Mock(monotonic=lambda: clock[0])):
+                found = await examiner.judge(
+                    EXAM,
+                    MESSAGES,
+                    self.files(),
+                    Observation(names=["dues.xlsx"]),
+                    model,
+                    self.acting(),
+                    Usage(),
+                    seconds=seconds,
+                )
+            return found, model
+
+        # 180 s, 30 of them for the second reading: two calls of 40 s leave
+        # 70 s, where one more round and a last call do not both fit.
+        given = verdicts(C1="proven", C2="proven")
+        found, model = await judged(180.0, self.WHAT_IF, self.WHAT_IF, given)
+        self.assertEqual({verdict.status for verdict in found[0]}, {"proven"})
+        self.assertIn("[1 round(s) left", model.seen[-1][1][-2]["content"])
+        self.assertIn("your last call", model.seen[-1][1][-2]["content"])
+        self.assertEqual(found[5], (2, 2))
+        # With the time, the same answers leave the judge its rounds.
+        found, model = await judged(900.0, self.WHAT_IF, self.WHAT_IF, given)
+        self.assertEqual((found[5], model.roles()), ((0, 0), ["judge"] * 3))
+        # Without the time of one more call, nothing more is asked than before.
+        found, model = await judged(50.0, self.WHAT_IF, TimeoutError())
+        self.assertEqual({verdict.status for verdict in found[0]}, {"not_proven"})
+        self.assertIn("the judge's call failed", found[0][0].evidence)
 
     async def test_an_overturned_failure_is_disputed_and_never_proven(self) -> None:
         model = FakeModel(
@@ -760,6 +888,131 @@ class JudgementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("not available here (privacy_level)", result.rounds[0].output)
         self.assertIn("look:privacy_level", result.could_not_run)
         self.assertEqual(result.state, "not_proven")
+
+    async def read(self, *actions: dict[str, Any]) -> list[str]:
+        """What the judge gets for each read of an invented source file whose
+        end the observation does not show."""
+        source = [f"def bed_{n}():\n    return {n}\n" for n in range(1, 401)]
+        source.append("def water_beds(rain):\n    return max(0, 30 - rain)\n")
+        files = [
+            Delivered("garden/beds.py", "".join(source).encode(), 1),
+            Delivered("garden/map.png", flag_image(), 1),
+            Delivered("garden/plan.html", b"<p>Leeks, then beans</p>", 1),
+            Delivered("garden/seeds.bin", bytes(range(256)), 1),
+        ]
+        model = FakeModel(
+            judge=[
+                *({"read": action} for action in actions),
+                verdicts(C1="proven", C2="proven"),
+            ]
+        )
+        result = await examiner.examine(
+            MESSAGES, files, model, FakeInstruments(), exam=EXAM
+        )
+        self.assertEqual(result.state, "proven")
+        self.assertEqual(examiner.counts(result)["reads"], len(actions))
+        # The observation says how long the file is and how to read its end.
+        self.assertIn("of 803: the rest of this file", result.observation)
+        self.assertIn('the "read" action', result.observation)
+        self.assertNotIn("water_beds", result.observation)
+        return [item.output for item in result.rounds]
+
+    async def test_reading_is_offered_only_when_a_text_file_is_cut(self) -> None:
+        async def told(*files: Delivered) -> str:
+            model = FakeModel(judge=[verdicts(C1="proven", C2="proven")])
+            await examiner.examine(
+                MESSAGES, list(files), model, FakeInstruments(), exam=EXAM
+            )
+            return str(model.seen[0][1][0]["content"])
+
+        page = Delivered("plan.html", b"<p>Leeks, then beans</p>" * 900)
+        short = Delivered("beds.py", b"BEDS = 12\n")
+        long = Delivered("beds.py", b"BEDS = 12\n" * 900)
+        self.assertEqual(await told(page, short), examiner.GRADE_SYS)
+        self.assertNotIn('{"read"', examiner.GRADE_SYS)
+        offered = await told(page, long)
+        self.assertEqual(offered.replace(examiner.READ_ACTION, ""), examiner.GRADE_SYS)
+        # Described with the other actions, before what ends the rounds.
+        self.assertLess(offered.index('{"look"'), offered.index('{"read"'))
+        self.assertLess(offered.index('{"read"'), offered.index('{"verdicts"'))
+
+    async def test_a_part_of_a_long_source_file_is_read(self) -> None:
+        name = "garden/beds.py"
+        found, part, end = await self.read(
+            {"file": name, "find": "water_beds"},
+            {"file": name, "from": 799, "to": 802},
+            {"file": "beds.py", "from": 802},
+        )
+        self.assertIn("the text is in 1 line(s)", found)
+        self.assertIn("\n801: def water_beds(rain):", found)
+        self.assertIn("lines 799 to 802 of 803", part)
+        self.assertIn("\n802:     return max(0, 30 - rain)", part)
+        self.assertIn("lines 803 to 803 are not shown here", part)
+        self.assertNotIn("798:", part)
+        self.assertIn("(end of the file)", end)
+
+    async def test_a_read_outside_the_file_is_said(self) -> None:
+        name = "garden/beds.py"
+        past, turned, wrong, nowhere = await self.read(
+            {"file": name, "from": 5000},
+            {"file": name, "from": 40, "to": 20},
+            {"file": name, "from": "line 3"},
+            {"file": name, "find": "prune_roses"},
+        )
+        self.assertIn("has 803 lines: there is no line 5000", past)
+        self.assertIn("comes before", turned)
+        self.assertIn("line numbers", wrong)
+        self.assertIn("nowhere in the file", nowhere)
+
+    async def test_only_delivered_text_files_are_read(self) -> None:
+        picture, page, packed, unknown, *paths = await self.read(
+            {"file": "garden/map.png", "from": 1},
+            {"file": "garden/plan.html", "from": 1},
+            {"file": "garden/seeds.bin", "from": 1},
+            {"file": "garden/tools.py", "from": 1},
+            {"file": "../garden/beds.py", "from": 1},
+            {"file": "garden/../../beds.py", "from": 1},
+            {"file": "/etc/hostname", "from": 1},
+            {"file": "/garden/beds.py", "from": 1},
+        )
+        # A page is judged by using it, not by its source.
+        for output in (picture, page):
+            self.assertIn("text and source files only", output)
+        self.assertNotIn("Leeks", page)
+        self.assertIn("not a text file", packed)
+        self.assertIn("no such delivered file", unknown)
+        for output in paths:
+            self.assertIn("never another path", output)
+            self.assertNotIn("def bed_1", output)
+
+    async def test_what_a_read_returns_is_bounded_and_says_what_remains(self) -> None:
+        name = "garden/beds.py"
+        whole, many = await self.read({"file": name}, {"file": name, "find": "return"})
+        for output in (whole, many):
+            self.assertLessEqual(len(output), examiner.OUTPUT_CHARACTERS)
+            self.assertNotIn("[output truncated]", output)
+        last = int(whole.splitlines()[-2].split(":", 1)[0])
+        self.assertIn(f"lines 1 to {last} of 803", whole)
+        self.assertTrue(
+            whole.endswith(f"... lines {last + 1} to 803 are not shown here")
+        )
+        self.assertIn("the text is in 401 line(s)", many)
+        self.assertIn("more line(s) not shown", many)
+        # One line longer than the answer: its beginning, or the part around
+        # the text looked for.
+        packed = ("plot;" * 4000 + "scarecrow;" + "plot;" * 4000).encode()
+        start = examiner_observe.read_text("packed.js", packed)
+        around = examiner_observe.read_text("packed.js", packed, find="scarecrow")
+        self.assertLessEqual(len(start), examiner.OUTPUT_CHARACTERS)
+        self.assertIn("more characters in this line", start)
+        self.assertIn("scarecrow;plot;", around)
+        self.assertLess(len(around), 800)
+
+    async def test_a_provided_file_that_is_cut_offers_no_read(self) -> None:
+        # No action reaches what the person provided.
+        given = await examiner_observe.provided("seeds.txt", b"a bed of leeks\n" * 900)
+        self.assertTrue(given.cut)
+        self.assertNotIn('"read" action', given.text)
 
     async def test_a_web_page_is_operated_by_steps(self) -> None:
         def state(text: str, stored: dict[str, str]) -> dict[str, Any]:

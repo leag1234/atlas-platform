@@ -11,8 +11,10 @@
 3. A model of another family than the writer judges each check of the exam by
    reading the observation; it may use the files through instruments, by
    structured actions only (a workbook what-if, steps on a web page, a look at
-   one picture or rendered page), and gives per check proven, failed or
-   not_proven with its evidence (judge).
+   one picture or rendered page, a part of a text file), and gives per check
+   proven, failed or not_proven with its evidence (judge). A judge that
+   reaches its last round, or the last call its time affords, without having
+   concluded is asked for its verdicts alone, on what it has gathered.
 4. Every failure is read again by a second reader, who can confirm it or cast
    doubt on it and can never turn it into a proof: confirmed, the check is
    failed; overturned or unclear (or a second reading that could not be
@@ -77,8 +79,11 @@ Status = Literal["proven", "failed", "not_proven"]
 State = Literal["proven", "partial", "failed", "not_proven", "not_applicable"]
 Role = Literal["exam", "audit", "judge", "confirm", "look"]
 Decision = Literal["confirmed", "overturned", "unclear"]
+# The actions a judge may make, one per round.
+Action = Literal["what_if", "app", "look", "read"]
 STATUSES = get_args(Status)
 DECISIONS = get_args(Decision)
+ACTIONS = get_args(Action)
 
 # Rounds of the judge: each action and the final verdicts take one.
 ROUNDS = 12
@@ -92,6 +97,8 @@ CONFIRM_TOKENS = 3000
 LOOK_TOKENS = 900
 # One model call never waits longer; the whole judgement has its own deadline.
 CALL_SECONDS = 120.0
+# The time an exam has to be written and audited, its second attempts included.
+EXAM_SECONDS = CALL_SECONDS * 2
 # A call that failed is made once more when the caller still has this long,
 # and as long as the failed attempt took (less when the second attempt has
 # less to do): an attempt that used most of its caller's time is not followed
@@ -176,7 +183,12 @@ For each check decide: keep it, reword it, or drop it.
 
 Reply with one JSON object {"checks": [...]} holding the final checks, same fields as the draft, ids kept."""
 
-GRADE_SYS = """You grade delivered files against an exam, as a careful human tester would: you open the \
+# The instructions of the judge, in two parts: the action that reads a text
+# file (READ_ACTION) is described between them, with the other actions, only
+# when such a file is delivered that the observation does not show whole. A
+# judge told of it without anything to read spends its rounds on the source
+# of files it must use.
+_GRADE_ACTIONS = """You grade delivered files against an exam, as a careful human tester would: you open the \
 files, read what is really in them, use them, and only then judge. The exam was written from the person's request \
 before the work existed. You first receive an OBSERVATION: a faithful description of every delivered file (all \
 cells with formulas and results recomputed by an office engine, slide and document text, what a web page shows in \
@@ -199,7 +211,14 @@ a real browser, test runs). Read it in full before anything else. Then you work 
 {"look": {"file": "<delivered file>", "page": 1, "question": "..."}}  a vision model looks at one delivered image, or
    at one rendered page of a delivered document, deck, workbook or PDF ("page" counts from 1), and answers a precise
    question. One aspect per question.
-{"verdicts": [{"id": "C1", "status": "proven|failed|not_proven", "evidence": "..."}], "summary": "..."}  ends.
+"""
+READ_ACTION = """{"read": {"file": "<delivered text or source file>", "from": 120, "to": 240}}  returns these lines (counted from 1) of
+   a delivered text or source file that the observation shows only in part, with their numbers.
+   {"read": {"file": "...", "find": "<exact text>"}} returns the lines that hold this text, to know where to read. Use
+   it when a check depends on a part of such a file that is not shown. It never opens a web page, a workbook, a
+   document or an image: these are judged by using them, with the actions above.
+"""
+_GRADE_VERDICTS = """{"verdicts": [{"id": "C1", "status": "proven|failed|not_proven", "evidence": "..."}], "summary": "..."}  ends.
 A round that makes an action may also carry "verdicts" for the checks you have already settled: they are kept if a
 later round cannot be made.
 
@@ -221,6 +240,8 @@ How to judge:
   work: given data to compare the delivered files with, never a deliverable and never graded.
 - You do not have the assistant's written reply: grade the files only. One verdict per exam check.
 - Rounds are limited: use actions only for what the observation does not already show."""
+GRADE_SYS = _GRADE_ACTIONS + _GRADE_VERDICTS
+GRADE_AND_READ_SYS = _GRADE_ACTIONS + READ_ACTION + _GRADE_VERDICTS
 
 CONFIRM_SYS = """A grader concluded that a delivered result FAILS one requirement of an exam. You are the second \
 reader, from another team. You receive the person's messages, the requirement, the grader's evidence, and the full \
@@ -285,6 +306,15 @@ MISSING_VERDICTS = (
     "action that settles one of them, or send the verdicts of these checks with "
     'their evidence ("not_proven" with the reason when a check cannot be established '
     "either way). The verdicts you already gave are kept."
+)
+# Ends the last message to a judge that has not concluded when only one call
+# is left to it: the step is finished on what was gathered.
+FINAL_VERDICTS = (
+    "This is your last call. No action can be made any more: one you send is not run. "
+    "From the observation and from what your actions returned, send now one JSON object "
+    '{{"verdicts": [...], "summary": "..."}} with one verdict for each of these checks: '
+    '{ids}. A check the evidence gathered so far does not settle is "not_proven", with '
+    "the reason in its evidence."
 )
 
 
@@ -579,6 +609,10 @@ class Result:
     # it was asked once more, and how many of them then received one.
     missing_verdicts_asked: int = 0
     missing_verdicts_given: int = 0
+    # The checks still open when the judge was asked, in its last call, for
+    # its verdicts alone, and how many of them then received one.
+    final_verdicts_asked: int = 0
+    final_verdicts_given: int = 0
 
     def record(self) -> dict[str, Any]:
         """The whole result as JSON data (the store's body)."""
@@ -633,6 +667,9 @@ def counts(result: Result) -> dict[str, Any]:
         "rounds": len(result.rounds),
         "missing_verdicts_asked": result.missing_verdicts_asked,
         "missing_verdicts_given": result.missing_verdicts_given,
+        "final_verdicts_asked": result.final_verdicts_asked,
+        "final_verdicts_given": result.final_verdicts_given,
+        "reads": sum(1 for item in result.rounds if "read" in item.action),
         "calls": result.calls,
         "failed_calls": len(result.failed_calls),
         "failed_call_causes": sorted(
@@ -801,7 +838,7 @@ async def write_exam(
     model: ModelCaller,
     usage: Usage,
     *,
-    seconds: float = CALL_SECONDS * 2,
+    seconds: float = EXAM_SECONDS,
     provided: Sequence[str] = (),
 ) -> Exam | None:
     """The exam, written from the person's messages alone and audited against
@@ -1236,6 +1273,40 @@ async def _app(
     return describe_app(file.name, outcome, asked=steps[:MAX_STEPS])
 
 
+async def _read(action: dict[str, Any], files: Sequence[Delivered]) -> str:
+    """A part of a delivered text file: only the files of this examination
+    exist for it, by the name they are delivered under, and of them those the
+    observation shows as text (what a page, a workbook or a document does is
+    judged by using it, never by its source)."""
+    from services.orchestrator.examiner_observe import kind_of, read_text
+
+    named = PurePosixPath(str(action.get("file") or "").strip())
+    if named.is_absolute() or ".." in named.parts:
+        return "[read takes the name of a delivered file, never another path]"
+    file = _find(files, action.get("file"))
+    if file is None:
+        return "[no such delivered file: name it as the observation does]"
+    if kind_of(file.name) != "file":
+        return (
+            "[read shows text and source files only and never opens this file: "
+            "use it with the other actions]"
+        )
+    found = action.get("find")
+    if found is not None and (not isinstance(found, str) or not found.strip()):
+        return '[read "find" is the exact text to look for]'
+    bounds: list[int | None] = []
+    for key in ("from", "to"):
+        value = action.get(key)
+        if value is not None and (
+            not isinstance(value, int) or isinstance(value, bool) or value < 1
+        ):
+            return '[read "from" and "to" are line numbers, counted from 1]'
+        bounds.append(value)
+    return await asyncio.to_thread(
+        read_text, file.name, file.content, bounds[0], bounds[1], found
+    )
+
+
 def _picture(raw: bytes) -> bytes:
     """The picture the vision role reads: PNG, at most LOOK_SIDE on a side."""
     from PIL import Image
@@ -1389,20 +1460,32 @@ async def judge(
     earlier: Sequence[FileObservation] = (),
     seconds: float = JUDGE_SECONDS,
     rounds: int = ROUNDS,
-) -> tuple[list[Verdict], str, list[Round], list[str], tuple[int, int]]:
+) -> tuple[
+    list[Verdict], str, list[Round], list[str], tuple[int, int], tuple[int, int]
+]:
     """The verdicts of the exam's file checks on the delivered files, the
-    judge's summary, its rounds, what could not run, and the checks a
+    judge's summary, its rounds, what could not run, the checks a
     conclusion left without a verdict (how many were asked for once more,
-    how many then received one). A conclusion that leaves checks without a
-    verdict is completed once, within the same rounds and time: the judge is
-    told which ones, and only what is still missing after that is not
-    proven. Every failure is read again by the second reader. Never raises."""
+    how many then received one), and those asked for in the last call (the
+    same two numbers). A conclusion that leaves checks without a verdict is
+    completed once, within the same rounds and time: the judge is told which
+    ones, and only what is still missing after that is not proven. The last
+    call the rounds or the time afford asks for the verdicts alone, when the
+    judge has not concluded by then. Every failure is read again by the
+    second reader. Never raises."""
+    from services.orchestrator.examiner_observe import unread_text
+
     said = person_messages(messages)
     checks = exam.file_checks()
     started = time.monotonic()
 
     def left() -> float:
         return seconds - (time.monotonic() - started)
+
+    def spare() -> float:
+        """The time the judge itself still has: the second reading of the
+        failures keeps its own."""
+        return left() - min(CONFIRM_RESERVE_SECONDS, seconds / 4)
 
     text = observation.text()
     shown = text + _earlier_text(earlier)
@@ -1415,8 +1498,9 @@ async def judge(
         ],
         "rounds_allowed": rounds,
     }
+    grading = GRADE_AND_READ_SYS if unread_text(files, observation) else GRADE_SYS
     conversation = _system(
-        GRADE_SYS, json.dumps(first, ensure_ascii=False) + "\n\nOBSERVATION\n" + shown
+        grading, json.dumps(first, ensure_ascii=False) + "\n\nOBSERVATION\n" + shown
     )
     done: list[Round] = []
     could_not_run: list[str] = []
@@ -1425,16 +1509,42 @@ async def judge(
     given: dict[str, dict[str, Any]] = {}
     # The checks the judge was asked for once more (one request a judgement).
     requested: list[str] = []
+    # The checks still open when the last call asked for the verdicts alone.
+    ending: list[str] = []
     concluded = False
     summary = ""
     stopped = ""
+    # What the round before took, its action included, and its call alone.
+    took = called = 0.0
+
+    def closes(index: int) -> bool:
+        """Whether this round is the last call: no round follows it, or
+        another round like the one before would leave no time for one."""
+        return index > 0 and (
+            index == rounds - 1 or spare() - took < max(RETRY_SECONDS, called)
+        )
+
+    def after(index: int) -> int:
+        """The rounds the judge still has once this one is over."""
+        return 1 if closes(index + 1) else rounds - index - 1
+
     for index in range(rounds):
         before = len(usage.failed)
-        # The second reading of the failures keeps its own time.
-        room = left() - min(CONFIRM_RESERVE_SECONDS, seconds / 4)
+        room = spare()
+        last = ""
+        if closes(index):
+            ending = [check.id for check in checks if check.id not in given]
+            if not ending:
+                # Every check was settled on the way: nothing is left to ask.
+                concluded = True
+                break
+            last = FINAL_VERDICTS.format(ids=json.dumps(ending))
+            conversation[-1]["content"] += "\n" + last
         resumed: list[list[dict[str, Any]]] = []
 
-        def from_settled(remaining: int = rounds - index) -> list[dict[str, Any]]:
+        def from_settled(
+            remaining: int = 1 if last else rounds - index, last: str = last
+        ) -> list[dict[str, Any]]:
             """The round asked again once checks are settled: the observation,
             the checks still open and what the actions made so far returned,
             without the conversation of the rounds or the settled checks."""
@@ -1450,12 +1560,16 @@ async def judge(
             }
             resumed.append(
                 _system(
-                    GRADE_SYS,
-                    json.dumps(still, ensure_ascii=False) + "\n\nOBSERVATION\n" + shown,
+                    grading,
+                    json.dumps(still, ensure_ascii=False)
+                    + "\n\nOBSERVATION\n"
+                    + shown
+                    + ("\n\n" + last if last else ""),
                 )
             )
             return resumed[-1]
 
+        asked = time.monotonic()
         reply = await _ask(
             model,
             usage,
@@ -1475,11 +1589,11 @@ async def judge(
             cause = usage.failed[-1].cause if len(usage.failed) > before else "failed"
             stopped = "the judge's call failed: " + cause
             break
+        called = time.monotonic() - asked
         step = json_object(reply) or {}
         conversation.append({"role": "assistant", "content": reply})
-        acts = any(
-            isinstance(step.get(key), dict) for key in ("what_if", "app", "look")
-        )
+        # In the last call an action is not run: only its verdicts count.
+        acts = not last and any(isinstance(step.get(key), dict) for key in ACTIONS)
         if isinstance(step.get("verdicts"), list):
             given.update(
                 {
@@ -1493,21 +1607,38 @@ async def judge(
                 concluded = True
                 missing = [check.id for check in checks if check.id not in given]
                 remaining = rounds - index - 1
-                spare = left() - min(CONFIRM_RESERVE_SECONDS, seconds / 4)
-                if not missing or requested or remaining < 1 or spare < RETRY_SECONDS:
+                if (
+                    not missing
+                    or requested
+                    or last
+                    or remaining < 1
+                    or spare() < RETRY_SECONDS
+                ):
                     break
                 # The step is completed, not accepted as it is: the same
-                # conversation and tools go on, for the checks left open.
-                requested = missing
+                # conversation and tools go on, for the checks left open. When
+                # only the last call is left, its own request asks for them.
+                took = called
+                told = ""
+                if not closes(index + 1):
+                    requested = missing
+                    told = MISSING_VERDICTS.format(ids=json.dumps(missing))
                 conversation.append(
-                    {
-                        "role": "user",
-                        "content": MISSING_VERDICTS.format(ids=json.dumps(missing))
-                        + _rounds_left(remaining),
-                    }
+                    {"role": "user", "content": told + _rounds_left(after(index))}
                 )
                 continue
-        time_left = min(ACTION_SECONDS, left())
+        if last:
+            if not concluded:
+                # Nothing usable came: kept as what the last call answered.
+                done.append(Round({"invalid": reply[:300]}, NOT_UNDERSTOOD))
+            break
+        # An action leaves the time of the last call, as long as the call
+        # just made, whenever there is some.
+        time_left = min(
+            ACTION_SECONDS,
+            left(),
+            max(RETRY_SECONDS, spare() - max(RETRY_SECONDS, called)),
+        )
         if isinstance(step.get("what_if"), dict):
             output = await _what_if(
                 step["what_if"], files, instruments, time_left, could_not_run
@@ -1529,13 +1660,17 @@ async def judge(
                 could_not_run,
             )
             done.append(Round({"look": step["look"]}, output))
+        elif isinstance(step.get("read"), dict):
+            output = await _read(step["read"], files)
+            done.append(Round({"read": step["read"]}, output))
         else:
             output = NOT_UNDERSTOOD
             done.append(Round({"invalid": reply[:300]}, output))
+        took = time.monotonic() - asked
         conversation.append(
             {
                 "role": "user",
-                "content": _bounded(output) + _rounds_left(rounds - index - 1),
+                "content": _bounded(output) + _rounds_left(after(index)),
             }
         )
     if not concluded and not stopped:
@@ -1577,7 +1712,8 @@ async def judge(
             verdict.status = "not_proven"
             verdict.disputed = True
     completed = (len(requested), sum(name in given for name in requested))
-    return verdicts, summary or stopped, done, could_not_run, completed
+    closed = (len(ending), sum(name in given for name in ending))
+    return verdicts, summary or stopped, done, could_not_run, completed, closed
 
 
 def conclude(
@@ -1705,7 +1841,7 @@ async def examine(
         with_material(observation, material)
         unread = ["material:unreadable" for item in material.files if item.unreadable]
     judging = time.monotonic()
-    verdicts, summary, rounds, could_not_run, completed = await judge(
+    verdicts, summary, rounds, could_not_run, completed, closed = await judge(
         exam,
         messages,
         files,
@@ -1737,6 +1873,8 @@ async def examine(
         provided=len(observation.material),
         missing_verdicts_asked=completed[0],
         missing_verdicts_given=completed[1],
+        final_verdicts_asked=closed[0],
+        final_verdicts_given=closed[1],
     )
 
 

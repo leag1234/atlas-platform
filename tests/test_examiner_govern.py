@@ -160,6 +160,7 @@ def gateway(
     checks: list[dict[str, Any]],
     refuse: bool = False,
     exam_gate: asyncio.Event | None = None,
+    exam_seconds: float = 0.0,
     reply: str = "Evidence reply.",
     answer: dict[str, str] | None = None,
     judge_timeouts: int = 0,
@@ -173,7 +174,8 @@ def gateway(
     each of actions in a round of its own before its verdicts. awaits is
     what the exam writer says of the last message (nothing when None).
     second is what the second reader answers of every failure (it confirms
-    when None); the first reply_fails calls that write the reply fail."""
+    when None); the first reply_fails calls that write the reply fail. The
+    exam takes exam_seconds to write."""
     timeouts = [judge_timeouts]
     failing = [reply_fails]
     planned = list(actions or [])
@@ -194,6 +196,8 @@ def gateway(
         if instructions in (examiner.EXAM_SYS, examiner.AUDIT_SYS):
             if exam_gate is not None:
                 await exam_gate.wait()
+            if exam_seconds and instructions == examiner.EXAM_SYS:
+                await asyncio.sleep(exam_seconds)
             written: dict[str, Any] = {"checks": checks}
             if awaits is not None:
                 written["awaits_file"] = awaits
@@ -248,6 +252,7 @@ async def run_turn(
     folder: str | None = None,
     refuse: bool = False,
     late_exam: bool = False,
+    exam_seconds: float = 0.0,
     answer: dict[str, str] | None = None,
     wall_seconds: float = 600,
     restore: Any = None,
@@ -470,6 +475,7 @@ async def run_turn(
                 checks=checks or CHECKS,
                 refuse=refuse,
                 exam_gate=exam_gate,
+                exam_seconds=exam_seconds,
                 answer=answer,
                 judge_timeouts=judge_timeouts,
                 actions=actions,
@@ -1180,6 +1186,85 @@ class GovernedLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(outcome.rounds), 3)
         self.assertEqual((outcome.item.state, outcome.terminal), ("done", "completed"))
         self.assertIn("3 of 3 proven", outcome.item.reponse)
+
+    TALLY = (
+        "A tally of the allotment committee's votes: Lindqvist 12, Abara 9, with the "
+        "sum"
+    )
+
+    async def test_an_exam_slower_than_the_answer_is_waited_for(self) -> None:
+        # The writer answers before the exam exists: the exam is waited for,
+        # and the file is asked for and delivered.
+        outcome = await run_turn(
+            "govern",
+            script=[done("The sum is 21."), publication(), done()],
+            asked=self.TALLY,
+            exam_seconds=0.4,
+        )
+        self.assertIn("definition of done expects one", outcome.said_to_writer())
+        self.assertEqual((outcome.item.state, outcome.terminal), ("done", "completed"))
+        self.assertIn("3 of 3 proven", outcome.item.reponse)
+        (stored,) = outcome.stored
+        self.assertEqual(stored["missing_stop"], "")
+        self.assertGreater(stored["phase_seconds"]["exam_wait"], 0.1)
+
+    async def test_an_exam_that_never_comes_ends_the_turn_with_its_reason(
+        self,
+    ) -> None:
+        with (
+            patch.object(examiner, "EXAM_SECONDS", 0.2),
+            patch.object(examiner_govern, "EXAM_WAIT_SECONDS", 0.2),
+        ):
+            outcome = await run_turn(
+                "govern",
+                script=[done("The sum is 21.")],
+                asked=self.TALLY,
+                exam_seconds=60,
+            )
+        # Nothing is asked of the writer, as before; the record says why.
+        self.assertEqual(len(outcome.rounds), 1)
+        (stored,) = outcome.stored
+        self.assertEqual((stored["state"], stored["reason"]), ("not_proven", "no_exam"))
+        self.assertEqual(stored["missing_stop"], "exam_not_ready")
+        self.assertEqual(outcome.events[-1]["missing_stop"], "exam_not_ready")
+        self.assertIn(
+            "examiner_missing_not_asked", [event["event"] for event in outcome.events]
+        )
+
+    async def test_no_exam_is_waited_for_beyond_what_the_turn_affords(self) -> None:
+        # 100 s of the turn are the loop's 75: a writing round, a publication
+        # and an examination do not fit after any wait.
+        with patch.object(examiner_govern, "EXAM_WAIT_SECONDS", 0.2):
+            outcome = await run_turn(
+                "govern",
+                script=[done("The sum is 21.")],
+                asked=self.TALLY,
+                exam_seconds=60,
+                wall_seconds=100,
+            )
+        self.assertEqual(len(outcome.rounds), 1)
+        (stored,) = outcome.stored
+        self.assertEqual(stored["missing_stop"], "exam_not_ready")
+        self.assertLess(stored["phase_seconds"]["exam_wait"], 1)
+
+    async def test_a_question_that_needs_no_file_is_answered_after_the_exam(
+        self,
+    ) -> None:
+        checks = [{"id": "A1", "statement": "The reply gives the sum", "on": "answer"}]
+        outcome = await run_turn(
+            "govern",
+            script=[done("The sum is 21.")],
+            asked="What is the sum of the votes in the tally?",
+            checks=checks,
+            awaits=False,
+            exam_seconds=0.4,
+        )
+        self.assertEqual(len(outcome.rounds), 1)
+        self.assertEqual((outcome.item.state, outcome.terminal), ("done", "completed"))
+        (stored,) = outcome.stored
+        self.assertEqual(
+            (stored["state"], stored["missing_stop"]), ("not_applicable", "")
+        )
 
     async def test_an_examiner_that_cannot_be_called_proves_nothing(self) -> None:
         plain = await run_turn("off", script=[publication(), done()])
@@ -2432,6 +2517,21 @@ class PartsTests(unittest.IsolatedAsyncioTestCase):
                 own = examiner_store.latest("session-b", "talk-7")
                 assert own is not None
                 self.assertEqual(own["state"], "proven")
+
+    def test_the_wait_for_the_exam_leaves_the_turn_its_work(self) -> None:
+        import time
+
+        now = time.monotonic()
+        spare = examiner_govern.Governed._spare
+        # 680 s left after a writing round of 12 s: an exam of 38 s, or of
+        # two minutes, is waited for.
+        tools = Mock(turn_deadline=now + 680, writing_seconds=12.0)
+        self.assertGreater(spare(tools, 680.0), examiner.CALL_SECONDS)
+        # What is kept is a writing round, a publication, an examination and
+        # the answer after it; the nearer of the two ends decides.
+        self.assertAlmostEqual(spare(tools, 680.0), 680 - 12 - 25 - 15 - 30 - 30, 0)
+        self.assertAlmostEqual(spare(tools, 200.0), 200 - 112, 0)
+        self.assertLess(spare(tools, 100.0), 0)
 
     async def test_a_repair_must_fit_the_envelope(self) -> None:
         import time
