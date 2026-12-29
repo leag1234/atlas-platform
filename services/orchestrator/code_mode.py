@@ -18,7 +18,7 @@ import yaml
 
 from packages import addressing
 from packages.ports import atlas_ports
-from services.orchestrator import refused_files, workspace_copies
+from services.orchestrator import kept_work, refused_files, workspace_copies
 from services.orchestrator.chat_schema import ChatRequest
 from services.orchestrator.code_tools import CodeTools, WorkTools, declarations
 from services.orchestrator.code_verification import annotate, explicit_tests
@@ -1401,6 +1401,8 @@ async def process_work(
     result: CodeResult | None = None
     nearby_usage: dict[str, Any] | None = None
     terminal = "failed"
+    # Whether the turn reached its end: its files saved, or nothing to save.
+    ended = False
     owner = asyncio.current_task()
     assert owner is not None
 
@@ -1426,6 +1428,9 @@ async def process_work(
             )
             await workspace.prepare()
             await execution.snapshot(workspace)
+            # What an earlier turn of the conversation did and could not have
+            # applied: this turn starts from it (kept_work.py).
+            await kept_work.begin(execution, workspace, tools, acquired.get("earlier"))
             if saved_reply is not None:
                 item.reponse, item.state, terminal = saved_reply, "done", "completed"
                 nearby_usage = dict(
@@ -1644,13 +1649,16 @@ async def process_work(
                     save_turn_files,
                 )
 
+                kept_work.worked(tools, engine_result.tool_calls)
                 saved = await save_turn_files(
                     execution,
                     workspace,
                     tools,
                     execution.session["base_file_versions"],
                     engine_result.state,
+                    left(WORK_CLOSING_SECONDS).wall_clock,
                 )
+                ended = True
                 engine_closing: Any = None
                 if governed is not None:
                     # The engine's result is examined on what it delivered and
@@ -1667,7 +1675,7 @@ async def process_work(
                         cost_left=limits.cost - Decimal(str(item.cout_eur)),
                     )
                     item.steps.append(governed.step())
-                    if engine_closing.decides:
+                    if engine_closing.decides or engine_closing.stands:
                         item.reponse = engine_closing.text or ""
                         terminal = (
                             "failed" if engine_closing.nothing_usable else "completed"
@@ -1698,6 +1706,7 @@ async def process_work(
                 if denied and not tools.approvals_unattended:
                     item.reponse += not_saved_line(request.lang) + ", ".join(denied)
                 item.reponse += refused_files.lines(saved, tools, request.lang)
+                item.reponse += kept_work.lines(saved, request.lang)
                 if engine_closing is not None:
                     if engine_closing.block:
                         item.reponse = (
@@ -1962,6 +1971,8 @@ async def process_work(
                         else {}
                     ),
                     **({"page_budget": page_budget} if page_budget else {}),
+                    # What an earlier turn did and the project does not hold.
+                    **kept_work.context(tools),
                     # Today's date in the person's zone, and a scheduled run's
                     # deliverable note: trusted context, never the user's words.
                     **work_context(request),
@@ -1975,6 +1986,7 @@ async def process_work(
 
             saved_first: dict[str, Any] | None = None
             closing: Any = None
+            kept_work.worked(tools, result.tool_calls)
             if governed is not None:
                 # The best examined version is the one saved, and the person
                 # is asked to approve a changed file once, for its final bytes.
@@ -1982,6 +1994,8 @@ async def process_work(
                     tools,
                     left(WORK_CLOSING_SECONDS).wall_clock,
                     result.state == "done",
+                    model=model,
+                    cost_left=limits.cost - model.spent,
                 )
                 # The files the turn made are saved first: the last examination
                 # reads everything that is delivered. Then the evidence decides
@@ -1993,6 +2007,7 @@ async def process_work(
                     tools,
                     execution.session["base_file_versions"],
                     result.state,
+                    governed.approvals_time(left(WORK_CLOSING_SECONDS).wall_clock),
                 )
                 # The save, with the approvals it waits for (the event).
                 governed.spent("save", time.monotonic() - saving)
@@ -2018,7 +2033,7 @@ async def process_work(
             # rewrites its prose.
             item.reponse = (
                 closing.text or ""
-                if closing is not None and closing.decides
+                if closing is not None and (closing.decides or closing.stands)
                 else answer_content(result.text)
             )
             if request.lang == "fr" and "\n\nVerification:" in item.reponse:
@@ -2091,6 +2106,10 @@ async def process_work(
                     examined_failed = closing.nothing_usable
                     terminal = "failed" if examined_failed else "completed"
                     reason = FAILED_RESULT if examined_failed else ""
+                elif closing.stands:
+                    # Nobody could judge what a stopped turn delivered: it is
+                    # delivered, not verified, and said so.
+                    terminal, reason = "completed", ""
                 if closing.block:
                     item.reponse = (
                         item.reponse.rstrip() + "\n\n" + closing.block
@@ -2158,10 +2177,13 @@ async def process_work(
                     tools,
                     execution.session["base_file_versions"],
                     result.state,
+                    left(WORK_CLOSING_SECONDS).wall_clock,
                 )
             )
             from services.orchestrator.file_results import deliverable_image
 
+            ended = True
+            answered = str(item.reponse)
             for receipt in saved.get("receipts", []):
                 item.reponse = append_deliverable_links(
                     item.reponse, receipt, broker.org, broker.project, request.lang
@@ -2182,6 +2204,19 @@ async def process_work(
             if denied and not tools.approvals_unattended:
                 item.reponse += not_saved_line(request.lang) + ", ".join(denied)
             item.reponse += refused_files.lines(saved, tools, request.lang)
+            item.reponse += kept_work.lines(saved, request.lang)
+            if item.work_failure and str(item.reponse).startswith(answered):
+                # The answer of a turn that failed is written from its parts
+                # (work_failure_reply): what was saved, and what was not, is
+                # one of them. It was written in a text nobody read.
+                item.work_failure["answer"] = "\n\n".join(
+                    part
+                    for part in (
+                        str(item.work_failure.get("answer", "")).strip(),
+                        str(item.reponse)[len(answered) :].strip(),
+                    )
+                    if part
+                )
             await tools.emit(
                 "recap",
                 label="Work turn complete"
@@ -2237,6 +2272,18 @@ async def process_work(
             # No waiting here: the judgement is handed to its own task. A turn
             # that failed or stopped is examined too.
             examination.finish(tools, model, terminal)
+        if not ended and terminal == "failed" and not interrupted:
+            # An exception ended the turn before its files were saved.
+            try:
+                await kept_work.rescue(
+                    execution,
+                    workspace,
+                    tools,
+                    execution.session["base_file_versions"],
+                    governed.held_versions() if governed is not None else {},
+                )
+            except asyncio.CancelledError:
+                interrupted = True
         item.verification = tools.verification.status().model_dump()
         renewal.cancel()
         await asyncio.gather(renewal, return_exceptions=True)

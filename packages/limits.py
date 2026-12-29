@@ -45,6 +45,12 @@ class ProviderFailure(RuntimeError):
         super().__init__(self.detail)
 
 
+def output_cut(detail: str) -> bool:
+    """Whether the detail of a ProviderFailure, as the gateway passes it on, says
+    that the answer reached its output limit."""
+    return "; finish_reason=length; " in detail
+
+
 class MalformedToolCall(ProviderFailure):
     """Provider output diagnostics retain only a size, never the invalid name."""
 

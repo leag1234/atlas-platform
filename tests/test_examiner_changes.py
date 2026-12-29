@@ -24,6 +24,7 @@ import unittest
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
+from packages.limits import ProviderFailure
 from services.orchestrator import (
     code_mode,
     code_tools,
@@ -36,7 +37,13 @@ from services.orchestrator import (
 from services.orchestrator import project_document_tools as documents
 from services.orchestrator.chat_schema import ChatRequest
 from services.orchestrator.interactions import Interaction
-from services.orchestrator.loop import Call, CodeResult, Reservation, Turn
+from services.orchestrator.loop import (
+    Call,
+    CodeResult,
+    GatewayError,
+    Reservation,
+    Turn,
+)
 from services.orchestrator.terminal_client import ProjectPublisher, VerifiedDocument
 from services.retrieval.project_files import PREVIEW_LIMIT, reopen_artifact
 from services.retrieval.project_identity import ProjectError
@@ -140,6 +147,10 @@ class World:
     terminal: str = ""
     # The project's files as the workspace received them when the turn began.
     baseline: dict[str, bytes] = field(default_factory=dict)
+    # The turn before this one, under another session of the conversation, and
+    # what the workspace says of this turn's start (code_workspace.metadata).
+    earlier: World | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.baseline = dict(self.project)
@@ -147,6 +158,11 @@ class World:
             FOLDER + "/" + name: data for name, data in self.project.items()
         }
         self.versions = {name: 1 for name in self.project}
+        self.metadata = {
+            "baseline": "b" * 40,
+            "start": {path: digest(data) for path, data in self.workspace.items()},
+            "carried": 0,
+        }
         self.session.update(
             id=SESSION,
             conversation_id=CONVERSATION,
@@ -226,6 +242,9 @@ class World:
             return 200, self.file(tail.split("/")[1].removeprefix("file-"))
         return 200, {"items": []}
 
+    async def content(self, file_id: str, version_id: str, limit: int) -> bytes:
+        return self.baseline[file_id.removeprefix("file-")]
+
     async def call(self, operation: str, data: Any = None, *more: Any) -> Any:
         await asyncio.sleep(0)
         if operation == "events" and isinstance(data, dict):
@@ -242,7 +261,12 @@ class World:
             self.approvals.append(dict(approval, effects=dict(data["effects"])))
             self.session["pending_approvals"].append(approval)
             return dict(approval)
-        return dict(session=self.session, events=[])
+        place = {"session": SESSION, "workspace": SESSION}
+        return dict(
+            session=self.session,
+            events=[],
+            earlier=[place] if self.earlier is not None else [],
+        )
 
 
 def space(world: World) -> Any:
@@ -256,12 +280,25 @@ def space(world: World) -> Any:
     async def invoke(action: str, *arguments: Any) -> dict[str, Any]:
         if action == "export":
             return {"patch": world.patch(), "archive": archive(world.workspace)}
+        if action == "read_file_bytes":
+            content = world.workspace[arguments[0]["path"]]
+            return {"content": base64.b64encode(content).decode()}
         return {"entries": []}
+
+    async def restore_area(carries: list[str], area: str) -> bool:
+        """The area as the earlier session of the conversation left it."""
+        assert world.earlier is not None
+        left = world.earlier.workspace.items()
+        kept = {path: data for path, data in left if path.startswith(area)}
+        world.workspace.update(kept)
+        return bool(kept)
 
     made = MagicMock()
     made.prepare = AsyncMock()
     made.cleanup = AsyncMock()
-    made.metadata = Mock(return_value={"baseline": "b" * 40})
+    made.metadata = Mock(side_effect=lambda: dict(world.metadata))
+    made.save = Mock(side_effect=world.metadata.update)
+    made.restore_area = AsyncMock(side_effect=restore_area)
     made.write_bytes = AsyncMock(side_effect=write_bytes)
     made.invoke = AsyncMock(side_effect=invoke)
     return made
@@ -295,10 +332,25 @@ class Outcome:
         return given
 
 
-def gateway(outcome: Outcome, judge: Callable[[str], dict[str, str]]) -> Any:
+def gateway(
+    outcome: Outcome, judge: Callable[[str], dict[str, str]], cut: int = 0
+) -> Any:
+    """The examiner's models; the first cut calls of the judge reach their
+    output limit before the first word, as the gateway says it."""
+    left = [cut]
+
     async def complete(payload: dict[str, Any], seconds: float) -> dict[str, Any]:
         outcome.payloads.append(payload)
         instructions = payload["messages"][0]["content"]
+        if instructions == examiner.GRADE_SYS and left[0]:
+            left[0] -= 1
+            detail = ProviderFailure("incomplete_provider_answer", "length", 0).detail
+            raise GatewayError(
+                "provider_error",
+                502,
+                detail,
+                measurements={"reserved_eur": Decimal("0.004")},
+            )
         said = payload["messages"][1]["content"]
         if instructions in (examiner.EXAM_SYS, examiner.AUDIT_SYS):
             text = json.dumps({"checks": CHECKS})
@@ -330,6 +382,13 @@ async def run_turn(
     asked: str = ASKED,
     stop: str = "",
     folder: str | None = None,
+    cut: int = 0,
+    round_cost: str = "0.001",
+    tool_calls: int = 20,
+    wall_seconds: int = 900,
+    unattended: bool = False,
+    earlier: World | None = None,
+    stored: bool = False,
 ) -> Outcome:
     """One Work turn of a project through process_work, with the real loop
     and the real save of the turn's files. Each edit_file call writes the
@@ -337,13 +396,22 @@ async def run_turn(
     publish_document call on the workbook publishes the next of revisions
     over it, through the real delivery; another publish_document call
     publishes a new note. Each write_file call writes the next of edits as a
-    new file of the workspace, and a remove_file call takes one out again."""
-    world = World(dict(project), list(answers or []))
+    new file of the workspace, and a remove_file call takes one out again.
+    round_cost is what each model call costs of the turn's EUR 1; earlier, the
+    turn before this one, under another session of the same conversation.
+    stored: the project serves the content of its files (the examiner then
+    reads them as what the person provided)."""
+    world = World(dict(project), list(answers or []), earlier=earlier)
+    world.session["effective_limits"].update(
+        tool_calls=tool_calls, wall_seconds=wall_seconds
+    )
     outcome = Outcome(Interaction(), world)
     pending_edits, pending_revisions = list(edits or []), list(revisions or [])
     broker = MagicMock(org=ORG, project=PROJECT)
     broker.public = AsyncMock(side_effect=world.public)
     broker.call = AsyncMock(side_effect=world.call)
+    if stored:
+        broker.content = AsyncMock(side_effect=world.content)
     execution = MagicMock(session=world.session, request_id="request")
     execution.broker = broker
     execution.fence = MagicMock(
@@ -368,6 +436,7 @@ async def run_turn(
             lang=lang,
         )
     )
+    request.__dict__["approvals_unattended"] = unattended
 
     def receipt(name: str, content: bytes) -> dict[str, Any]:
         identifier = "123e4567-e89b-12d3-a456-4266141740" + f"{len(name):02d}"
@@ -459,6 +528,9 @@ async def run_turn(
         await asyncio.sleep(0.05)
         for call in script[0].calls:
             await execute(tools, call, 60)
+        if stop == "cancelled":
+            # The person stopped the turn.
+            raise asyncio.CancelledError
         return CodeResult(text="Explicit stop.", state="stopped", reason=stop)
 
     async def unanswered(*arguments: Any) -> str:
@@ -474,7 +546,7 @@ async def run_turn(
         work_unknown_eur=Decimal(0),
         work_unknown=False,
     )
-    model.estimate = Mock(return_value=Reservation(100, Decimal("0.001")))
+    model.estimate = Mock(return_value=Reservation(100, Decimal(round_cost)))
     model.complete = AsyncMock(side_effect=complete)
     made = tempfile.TemporaryDirectory()
     environment = {
@@ -482,6 +554,7 @@ async def run_turn(
         "ATLAS_STABLE": "0",
         "ATLAS_WORK_ENGINE": "",
         "ATLAS_WORK_SAVE": "1",
+        "ATLAS_WORK_CARRY": "1",
         "ATLAS_HIDDEN_PROFILES": "",
         "ATLAS_PROVIDER": "",
         "ATLAS_EXAMINER_PROFILE": "",
@@ -496,7 +569,7 @@ async def run_turn(
         patch.dict(os.environ, environment),
         patch.object(code_mode, "execution_broker", return_value=broker),
         patch.object(code_mode, "WorkExecution", return_value=execution),
-        patch.object(examiner_turn, "_complete", gateway(outcome, judge)),
+        patch.object(examiner_turn, "_complete", gateway(outcome, judge, cut)),
         patch.object(code_mode.CodeModel, "connect", AsyncMock(return_value=model)),
         patch.object(code_tools.WorkTools, "execute", execute),
         patch.object(ProjectPublisher, "publish", publish),
@@ -508,14 +581,18 @@ async def run_turn(
         for entered in patches:
             entered.start()
         try:
-            await code_mode.process_work(
-                request,
-                outcome.item,
-                subject="editor",
-                org_id=ORG,
-                project_id=PROJECT,
-                session_id=SESSION,
-            )
+            try:
+                await code_mode.process_work(
+                    request,
+                    outcome.item,
+                    subject="editor",
+                    org_id=ORG,
+                    project_id=PROJECT,
+                    session_id=SESSION,
+                )
+            except asyncio.CancelledError:
+                if stop != "cancelled":
+                    raise
             await examiner_turn.idle()
             outcome.stored = examiner_store.results()
         finally:
@@ -617,7 +694,8 @@ class WorkbookTests(unittest.IsolatedAsyncioTestCase):
         )
         # The first version was held, examined and handed back; nobody was
         # asked to approve it.
-        held = json.loads(outcome.rounds[1][-1]["content"])
+        answered = [m for m in outcome.rounds[1] if m["role"] == "tool"]
+        held = json.loads(answered[-1]["content"])
         self.assertEqual(held["proposed"], {"path": BOOK})
         self.assertIn("awaits their approval", held["note"])
         first, second = outcome.observed()
@@ -870,9 +948,7 @@ class InPlaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome.stored[0]["regressions_sent_back"], ["C2"])
         self.assertEqual(len(outcome.calls(examiner.GRADE_SYS)), 3)
 
-    async def test_a_stopped_turn_is_examined_on_the_change_it_did_not_apply(
-        self,
-    ) -> None:
+    async def test_a_stopped_turn_is_examined_then_asks_for_its_change(self) -> None:
         outcome = await run_turn(
             "govern",
             [Turn("", (EDIT,))],
@@ -880,21 +956,23 @@ class InPlaceTests(unittest.IsolatedAsyncioTestCase):
             edits=[RIGHT],
             stop="tool_calls",
         )
-        # A stopped turn asks nothing and overwrites nothing; its change is
-        # examined all the same, and said as not applied.
-        self.assertEqual(outcome.world.approvals, [])
-        self.assertEqual(outcome.world.project[SETTINGS], OLD)
+        # What a limit stopped is examined on the bytes the turn leaves, then
+        # the person is asked for them, once, as at the end of a finished turn.
         self.assertIn("july: 650", outcome.observed()[0])
+        (approval,) = outcome.world.approvals
+        self.assertEqual(approval["effects"]["sha256"], digest(RIGHT))
+        self.assertEqual(outcome.world.posted, [(SETTINGS, RIGHT)])
+        self.assertEqual(len(outcome.calls(examiner.GRADE_SYS)), 1)
         self.assertEqual(
             (outcome.item.state, outcome.world.terminal), ("done", "completed")
         )
         self.assertIn(
-            "Not applied to the project: subsidy.yaml. The project file is unchanged.",
+            "The work stopped before its end: the step limit was reached.",
             outcome.item.reponse,
         )
         self.assertEqual(
             outcome.stored[0]["delivered"],
-            [{"name": SETTINGS, "state": "not_applied", "reason": "turn_stopped"}],
+            [{"name": SETTINGS, "state": "applied", "reason": ""}],
         )
 
 

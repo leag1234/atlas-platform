@@ -14,12 +14,21 @@ its sources back as "working files" and the person received no code. A file
 the turn published is not saved a second time, and the copies of pictures
 the harness itself placed in the workspace (picture_copy) are delivered only
 when the turn made nothing else, so a turn never ends with nothing although
-something exists. A turn that stopped delivers its new files the same way,
-with its honest status.
+something exists.
+
+A turn that one of its own limits stopped, or a failure of its checks, saves
+what it did in the same way: its new files, and each project file it changed,
+which the person is asked to approve once, as at the end of a finished turn.
+The answer says that the work stopped, why, and what was verified. Two things
+are not proposed there: a file the turn left in a state that does not open in
+its own format (left_unreadable), and what there is no time left to ask. What
+the project does not hold in the end is kept for the next turn (kept_work.py).
+A turn the person stopped saves nothing: it does not come here.
 """
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import base64
 import hashlib
@@ -30,13 +39,14 @@ import os
 import re
 import tarfile
 import time
+import tomllib
 from collections.abc import Iterable
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple
 from uuid import uuid4
 
 from packages.text_deliverables import CODE_BASENAMES, CODE_MIMES, TEXT_CHARACTER_LIMIT
-from services.orchestrator import refused_files, workspace_copies
+from services.orchestrator import kept_work, refused_files, workspace_copies
 
 IMAGE_MIMES = {
     ".png": "image/png",
@@ -47,6 +57,10 @@ IMAGE_MIMES = {
 }
 
 MAX_SAVED_FILES = 50
+# The approvals of one turn, together, at most; and the least time a person is
+# given to answer one.
+APPROVALS_SECONDS = 300.0
+LEAST_APPROVAL_SECONDS = 40.0
 # The largest page of the project listing, and the pages read at most (a
 # bound far above any project the policy quotas allow).
 LISTING_PAGE = 100
@@ -615,6 +629,8 @@ async def _export_and_save_new_files(
     def not_changed(path: str, project_sha256: Any = None) -> str:
         """Why this copy of a project file is not a change of this turn, or ""."""
         content = contents.get(path)
+        if kept_work.waits(tools, path, content):
+            return "kept_from_an_earlier_turn"
         if content is None or project_sha256 == workspace_copies.digest(content):
             return ""
         if workspace_copies.untouched(start, path, content):
@@ -716,6 +732,9 @@ async def _export_and_save_new_files(
         content = contents.get(path)
         if content is None:
             report["skipped"].append({"path": path, "reason": "missing"})
+            continue
+        if kept_work.waits(tools, path, content):
+            report["skipped"].append({"path": path, "reason": not_changed(path)})
             continue
         found = await asyncio.to_thread(refused_files.verdict, path, relative, content)
         if found.skip is not None:
@@ -872,10 +891,13 @@ def note_change(
     content: bytes,
     reason: str,
     approval: dict[str, Any] | None = None,
+    path: str = "",
 ) -> None:
     """Record what became of a project file the turn changed: applied (no
     reason), or not applied and why. The bytes the turn wants to write go to
-    the examiner when one runs on this turn (examiner_turn.changed)."""
+    the examiner when one runs on this turn (examiner_turn.changed), and are
+    kept for the next one when they are not applied (kept_work.py); path is
+    where the workspace holds them."""
     from services.orchestrator import examiner_turn
 
     code = reason.split(":", 1)[0].strip()
@@ -895,6 +917,9 @@ def note_change(
             "state": state,
             "reason": code,
             "approval_id": identifier,
+            "workspace_path": path,
+            "base": str(entry.get("sha256") or ""),
+            "content": content,
         }
     )
     examiner_turn.changed(name, content, state, code, identifier)
@@ -956,21 +981,75 @@ async def changed_files(
     return (await workspace_files(execution, workspace, tools, base))[0]
 
 
+def opens(name: str, content: bytes) -> bool:
+    """Whether a file opens in the format its name says, as far as code can
+    tell: an office file or a picture is read, a text is decoded, and a format
+    with a parser at hand is parsed. A format without one always opens."""
+    suffix = PurePosixPath(name).suffix.lower()
+    if suffix in IMAGE_MIMES:
+        return valid_image(name, content)
+    if not allowed_type(name):
+        return office_preview(name, content) is not None
+    try:
+        text = content.decode("utf-8")
+        if suffix == ".py":
+            ast.parse(text)
+        elif suffix == ".json":
+            json.loads(text)
+        elif suffix == ".toml":
+            tomllib.loads(text)
+    except (ValueError, SyntaxError, RecursionError, MemoryError):
+        return False
+    return True
+
+
+async def left_unreadable(
+    execution: Any, entry: dict[str, Any], name: str, content: bytes
+) -> bool:
+    """Whether a turn stopped in the middle left this project file in a state
+    that does not open, while the version it started from does. A file that did
+    not open before is not the turn's doing; one whose earlier version cannot
+    be read now is not proposed as it is."""
+    from services.retrieval.project_identity import ProjectError
+
+    if await asyncio.to_thread(opens, name, content):
+        return False
+    try:
+        earlier = await execution.broker.content(
+            str(entry["file_id"]),
+            str(entry["version_id"]),
+            execution.session["effective_limits"]["expanded_bytes"],
+        )
+    except (ProjectError, OSError, ValueError):
+        return True
+    return await asyncio.to_thread(opens, name, bytes(earlier))
+
+
 async def save_modified_files(
-    execution: Any, tools: Any, report: dict[str, Any], contents: dict[str, bytes]
+    execution: Any,
+    tools: Any,
+    report: dict[str, Any],
+    contents: dict[str, bytes],
+    *,
+    seconds: float = APPROVALS_SECONDS,
+    stopped: bool = False,
 ) -> None:
     """Save modified base files as new versions, each behind an overwrite approval.
 
     Project mode 4.5: overwriting existing content requires the owner's
     approval, so every modified file gets one scoped approval (same broker
     call and wait loop as request_approval) before its version is posted.
-    Never fails the turn: every outcome is recorded in the report.
+    Never fails the turn: every outcome is recorded in the report. seconds is
+    what the turn has left for it; a person is not asked what they have no
+    time to answer. stopped: a file the turn left in the middle of a change
+    (left_unreadable) is not proposed.
     """
     from services.retrieval.project_identity import ProjectError
 
     if not report.get("modified"):
         return
-    deadline = time.monotonic() + 300
+    deadline = time.monotonic() + min(APPROVALS_SECONDS, seconds)
+    unattended = getattr(tools, "approvals_unattended", False) is True
     for path, entry, content in await modified_targets(execution, report, contents):
         if entry is None:
             report.setdefault("not_saved", []).append(
@@ -999,7 +1078,18 @@ async def save_modified_files(
             continue
         if not allowed_type(str(entry.get("relative_path"))):
             report.setdefault("not_saved", []).append({"path": path, "reason": "type"})
-            note_change(report, entry, content, "type")
+            note_change(report, entry, content, "type", path=path)
+            continue
+        cause = ""
+        if stopped and await left_unreadable(
+            execution, entry, str(entry.get("relative_path")), content
+        ):
+            cause = kept_work.UNREADABLE
+        elif not unattended and deadline - time.monotonic() < LEAST_APPROVAL_SECONDS:
+            cause = kept_work.TURN_TIME
+        if cause:
+            report.setdefault("not_saved", []).append({"path": path, "reason": cause})
+            note_change(report, entry, content, cause, path=path)
             continue
         status, file = await execution.broker.public(
             "GET", "files/" + str(entry["file_id"])
@@ -1008,7 +1098,7 @@ async def save_modified_files(
             report.setdefault("not_saved", []).append(
                 {"path": path, "reason": "file_unavailable"}
             )
-            note_change(report, entry, content, "file_unavailable")
+            note_change(report, entry, content, "file_unavailable", path=path)
             continue
         effect = overwrite_effects(file, content)
         issued: list[dict[str, Any]] = []
@@ -1017,7 +1107,9 @@ async def save_modified_files(
         )
         if approval is None:
             report.setdefault("not_saved", []).append({"path": path, "reason": reason})
-            note_change(report, entry, content, reason, issued[0] if issued else None)
+            note_change(
+                report, entry, content, reason, issued[0] if issued else None, path
+            )
             continue
         boundary = "atlas-" + uuid4().hex
         body = b"".join(
@@ -1059,7 +1151,7 @@ async def save_modified_files(
                     + str(error.args[-1] if error.args else error)[:80],
                 }
             )
-            note_change(report, entry, content, "post_failed")
+            note_change(report, entry, content, "post_failed", path=path)
             continue
         if status != 201:
             report.setdefault("not_saved", []).append(
@@ -1069,9 +1161,9 @@ async def save_modified_files(
                     + str(version.get("error", "unknown"))[:80],
                 }
             )
-            note_change(report, entry, content, "post_failed")
+            note_change(report, entry, content, "post_failed", path=path)
             continue
-        note_change(report, entry, content, "")
+        note_change(report, entry, content, "", path=path)
         # A new version is not a publication receipt: it is reported on its own.
         report.setdefault("saved_modified", []).append(
             {
@@ -1084,11 +1176,18 @@ async def save_modified_files(
 
 
 async def save_turn_files(
-    execution: Any, workspace: Any, tools: Any, base: Any, state: str
+    execution: Any,
+    workspace: Any,
+    tools: Any,
+    base: Any,
+    state: str,
+    seconds: float = APPROVALS_SECONDS,
 ) -> dict[str, Any]:
-    """Save new files when the setting is on: every new file the turn made,
-    of a stopped turn too; modified project files only after a finished turn
-    (their overwrite asks the person)."""
+    """Save what the turn made when the setting is on: every new file, and the
+    project files it changed, each behind the person's approval. A turn one of
+    its limits stopped saves the same way (save_stopped_turn_files). seconds is
+    what the turn has left to wait for the approvals. What was not applied is
+    kept for the next turn."""
     empty: dict[str, Any] = {
         "saved": [],
         "skipped": [],
@@ -1098,25 +1197,32 @@ async def save_turn_files(
     if not enabled():
         return empty
     if state != "done":
-        return await save_stopped_turn_files(execution, workspace, tools, base, state)
+        return await save_stopped_turn_files(
+            execution, workspace, tools, base, state, seconds
+        )
     report, contents = await _export_and_save_new_files(
         execution, workspace, tools, base
     )
     if report.get("modified") and contents:
-        await save_modified_files(execution, tools, report, contents)
+        await save_modified_files(execution, tools, report, contents, seconds=seconds)
+    await kept_work.record(execution, workspace, tools, report, contents)
     log_report(report)
     return report
 
 
 async def save_stopped_turn_files(
-    execution: Any, workspace: Any, tools: Any, base: Any, state: str
+    execution: Any,
+    workspace: Any,
+    tools: Any,
+    base: Any,
+    state: str,
+    seconds: float = APPROVALS_SECONDS,
 ) -> dict[str, Any]:
-    """A stopped turn delivers the new files it made, like a finished one.
-
-    The person gets what exists, with the turn's status said as it is (the
-    answer keeps "Work failed"), instead of nothing. Nothing is overwritten: a
-    modified project file needs an approval a stopped turn does not ask. Never
-    raises."""
+    """A turn that stopped before its end saves what it did, like a finished
+    one: production 405 threw away a correction made and tested because the
+    cost limit fell after it. The person gets what exists, with the turn's
+    status said as it is. A file left in the middle of a change is not
+    proposed. Never raises."""
     empty: dict[str, Any] = {
         "saved": [],
         "skipped": [],
@@ -1132,30 +1238,59 @@ async def save_stopped_turn_files(
             "work_save stopped_turn error=%s", type(error).__name__
         )
         return empty
-    from services.orchestrator import examiner_turn
-
     try:
-        # What the turn changed in project files stays in its workspace: when
-        # an examination runs on this turn, it is recorded as not applied,
-        # with the bytes, to be examined.
-        examined = examiner_turn.current.get() is not None
-        for _, entry, content in (
-            await modified_targets(execution, report, contents) if examined else []
-        ):
-            if (
-                entry is not None
-                and content is not None
-                and entry.get("sha256") != hashlib.sha256(content).hexdigest()
-            ):
-                note_change(report, entry, content, "turn_stopped")
+        if report.get("modified") and contents:
+            await save_modified_files(
+                execution, tools, report, contents, seconds=seconds, stopped=True
+            )
     except Exception as error:  # noqa: BLE001 - the new files are saved all the same
         logging.getLogger(__name__).warning(
             "work_save stopped_turn_changes error=%s", type(error).__name__
         )
-    report["modified"] = []
+        try:
+            await note_unasked(execution, report, contents, kept_work.TURN_FAILED)
+        except Exception as unread:  # noqa: BLE001 - said in the log
+            logging.getLogger(__name__).warning(
+                "work_save stopped_turn_changes_unread error=%s",
+                type(unread).__name__,
+            )
+    await kept_work.record(execution, workspace, tools, report, contents)
     report["turn_state"] = state
     log_report(report)
     return report
+
+
+async def note_unasked(
+    execution: Any, report: dict[str, Any], contents: dict[str, bytes], reason: str
+) -> None:
+    """Record as not applied, for this reason, each changed project file of the
+    report that nothing was recorded of."""
+    noted = {change["workspace_path"] for change in report.get("changes", [])}
+    for path, entry, content in await modified_targets(execution, report, contents):
+        if (
+            path not in noted
+            and entry is not None
+            and content is not None
+            and entry.get("sha256") != hashlib.sha256(content).hexdigest()
+        ):
+            note_change(report, entry, content, reason, path=path)
+
+
+async def unsaved(
+    execution: Any, workspace: Any, tools: Any, base: Any, reason: str
+) -> tuple[dict[str, Any], dict[str, bytes]]:
+    """What a turn changed and made that nobody was asked about, read only: a
+    report whose changes are not applied for this reason."""
+    report, contents = await _export_and_save_new_files(
+        execution, workspace, tools, base, dry=True
+    )
+    await note_unasked(execution, report, contents, reason)
+    for item in report.get("would_save", []):
+        path = str(item["path"])
+        if path in contents:
+            entry = {"relative_path": str(item["name"])}
+            note_change(report, entry, contents[path], reason, path=path)
+    return report, contents
 
 
 def log_report(report: dict[str, Any]) -> None:
@@ -1225,6 +1360,7 @@ def not_saved_paths(report: dict[str, Any], tools: Any) -> list[str]:
         str(entry.get("path", ""))
         for entry in report.get("not_saved", [])
         if isinstance(entry, dict)
+        and not kept_work.said_apart(str(entry.get("reason")))
     ] + list(getattr(tools, "not_published", None) or [])
 
 

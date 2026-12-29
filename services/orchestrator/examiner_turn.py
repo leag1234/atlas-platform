@@ -351,8 +351,13 @@ class GatewayCaller:
         *,
         max_tokens: int,
         seconds: float,
+        whole: bool = False,
     ) -> Reply:
+        """whole: the answer without the model's own reasoning, after one that
+        reached its output limit (examiner.OutputCut)."""
+        from packages.limits import output_cut
         from packages.profiles import chat_seconds
+        from services.orchestrator.model import GatewayError
 
         if privacy.owned_only():
             # Owned servers answer every profile with one model: no independent
@@ -382,7 +387,16 @@ class GatewayCaller:
             payload["has_attachments"] = True
         if longest > limit + 1:
             payload["progress_timeout"] = round(longest, 1)
-        reply = await self.call(payload, max(limit, longest) + 5)
+        if whole:
+            payload["reasoning_disabled"] = True
+        try:
+            reply = await self.call(payload, max(limit, longest) + 5)
+        except GatewayError as error:
+            if output_cut(error.detail):
+                raise examiner.OutputCut(
+                    error.measurements.get("reserved_eur")
+                ) from None
+            raise
         return Reply(
             str(reply.get("text") or ""), examiner.cost_of(reply.get("cost_eur"))
         )

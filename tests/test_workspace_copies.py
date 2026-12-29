@@ -27,6 +27,7 @@ from services.orchestrator import (
     code_worker,
     examiner_govern,
     examiner_turn,
+    kept_work,
     work_save,
     workspace_copies,
 )
@@ -216,6 +217,7 @@ class SessionCase(unittest.IsolatedAsyncioTestCase):
             request_text="",
         )
         await self.execution.snapshot(self.workspace)
+        await kept_work.begin(self.execution, self.workspace, self.tools)
         await workspace_copies.refresh(self.execution, self.workspace, self.tools)
         self.report: dict[str, Any] = {}
         yield
@@ -360,8 +362,9 @@ class ProjectTurnTests(SessionCase):
         self.assertEqual(len(self.project.approvals), 1)
 
     async def test_an_old_copy_the_turn_does_not_touch_is_not_written(self) -> None:
-        """A copy whose bytes the project never held (the person declined
-        them) stays in the workspace, and is not asked for again."""
+        """A copy whose bytes the project never held, because the person
+        declined them, gives its place back to the project's version: it is
+        kept aside, and not asked for again."""
         await self.first_turn()
         self.project.answer = "denied"
         async with self.turn():
@@ -370,8 +373,11 @@ class ProjectTurnTests(SessionCase):
         self.project.answer = "allowed"
         self.project.write(TABLE, FIVE)
         async with self.turn():
-            self.assertEqual(self.copy(TABLE), SIX)
-        self.assertEqual(self.reasons(), {TABLE: "not_changed_by_turn"})
+            self.assertEqual(self.copy(TABLE), FIVE)
+            (kept,) = kept_work.context(self.tools)["kept_work"]["files"]
+            self.assertEqual(kept["state"], kept_work.ASIDE["denied"])
+            self.assertEqual(self.copy(kept["path"]), SIX)
+        self.assertNotIn("saved_modified", self.report)
         self.assertEqual(self.project.files[TABLE], [FOUR, FIVE])
         self.assertEqual(len(self.project.approvals), 1)
 

@@ -424,6 +424,11 @@ async def run(
     # was told that its next call closes the turn (see closing.py).
     closes_on_limit = bool(limits.profile) and not limits.code_mode
     last_call_started = 0.0
+    # Work: what the last round cost and the calls it made, and whether the
+    # writer was told that a limit is near (turn_end.py). An examination made
+    # since the last call is no part of a round's time.
+    round_cost, round_calls, told_to_conclude = Decimal(0), 0, False
+    examining = 0.0
     # Once research has started, a chat turn keeps this much time for writing
     # its answer; never more than a third of a short turn. An endpoint that
     # writes more slowly (the owned server, packages/profiles.chat_seconds)
@@ -763,6 +768,47 @@ async def run(
                             }
                         )
                     )
+                if limits.code_mode and result.tool_calls and not told_to_conclude:
+                    from services.orchestrator import turn_end
+
+                    conclude = turn_end.told(
+                        [
+                            turn_end.cost(
+                                result.cost,
+                                model.estimate(messages).cost,
+                                limits.cost,
+                                round_cost,
+                            ),
+                            turn_end.Meter(
+                                "time",
+                                limits.wall_clock - remaining(),
+                                limits.wall_clock,
+                                cycle - examining,
+                            ),
+                            turn_end.Meter(
+                                "step",
+                                result.tool_calls,
+                                limits.tool_calls,
+                                round_calls,
+                            ),
+                            *(
+                                [
+                                    turn_end.Meter(
+                                        "step",
+                                        result.model_calls,
+                                        limits.model_calls,
+                                        1,
+                                    )
+                                ]
+                                if limits.model_calls is not None
+                                and isinstance(result, CodeResult)
+                                else []
+                            ),
+                        ]
+                    )
+                    if conclude is not None:
+                        told_to_conclude = True
+                        messages.append({"role": "user", "content": conclude})
                 prepare_context = getattr(type(model), "prepare_context", None)
                 if prepare_context is not None:
                     await prepare_context(model, messages)
@@ -773,6 +819,7 @@ async def run(
                 if isinstance(result, CodeResult):
                     result.model_calls += 1
                 call_started = last_call_started = clock()
+                examining = 0.0
                 answer_limit = (
                     answer_share(remaining(), recovery_seconds())
                     if not limits.code_mode and result.tool_calls
@@ -861,6 +908,10 @@ async def run(
                     result.tokens -= reserved.tokens - turn.usage.tokens
                     result.cost -= reserved.cost - turn.usage.cost
                 if limits.code_mode:
+                    round_cost = (
+                        reserved.cost if turn.usage is None else turn.usage.cost
+                    )
+                    round_calls = len(turn.calls)
                     turn_budget(
                         tools,
                         limits.cost - result.cost,
@@ -955,12 +1006,14 @@ async def run(
                             else None
                         )
                         if step is None:
+                            examination_started = clock()
                             step, examination_cost = await examine(
                                 complete_text,
                                 list(counts.elements()),
                                 deadline - clock(),
                             )
                             result.cost += examination_cost
+                            examining += clock() - examination_started
                         if step is not None:
                             messages.append(
                                 {"role": "assistant", "content": complete_text}
