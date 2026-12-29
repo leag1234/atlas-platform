@@ -13,8 +13,13 @@
    structured actions only (a workbook what-if, steps on a web page, a look at
    one picture or rendered page), and gives per check proven, failed or
    not_proven with its evidence (judge).
-4. Every failure is read again by a second reader: confirmed, overturned (the
-   check is proven) or unclear (not proven).
+4. Every failure is read again by a second reader, who can confirm it or cast
+   doubt on it and can never turn it into a proof: confirmed, the check is
+   failed; overturned or unclear (or a second reading that could not be
+   made), the check is not_proven and disputed (Verdict.disputed), with the
+   judge's evidence and the second reader's reason both kept. Measured on the
+   product's first governed turns: the second reader confirmed 13 failures
+   and overturned 2, both real failures.
 5. A check that could not run is not_proven, never proven: a refused or failed
    model call, an instrument that is not available, a privacy level that
    allows no independent model. A call that failed is made once more when
@@ -25,7 +30,8 @@
 
 Overall (overall): failed when a critical check failed or nothing was
 delivered although a deliverable was asked; partial when a non-critical check
-failed or a critical one is not proven; proven otherwise. Two more states say
+failed, a critical one is not proven or any check is disputed; proven
+otherwise. Two more states say
 that nothing was judged: not_proven (no exam could be written) and
 not_applicable (no file was asked and none delivered: lot 1 examines files).
 The exam's checks about the written reply are judged apart, on the reply's
@@ -518,6 +524,10 @@ class Verdict:
     # The judge's own status when the second reader changed it.
     first_status: Status | None = None
     second_reader: SecondReading | None = None
+    # True when the judge found a failure that the second reader did not
+    # confirm: the check is not proven, never proven, and both readings are
+    # kept (evidence: the judge's; second_reader.reason: the second reader's).
+    disputed: bool = False
 
 
 @dataclass
@@ -592,6 +602,7 @@ def counts(result: Result) -> dict[str, Any]:
             else 0
         ),
         "audited": bool(result.exam is not None and result.exam.audited),
+        "disputed": sum(1 for verdict in result.verdicts if verdict.disputed),
         "second_reader_confirmed": sum(
             1 for reading in readings if reading.decision == "confirmed"
         ),
@@ -866,17 +877,23 @@ def judged(result: Result) -> bool:
 
 
 def overall(exam: Exam | None, verdicts: Sequence[Verdict]) -> State:
-    """failed: a critical check failed; partial: a non-critical check failed
-    or a critical one is not proven; proven otherwise. When no check could be
-    established either way (no verdict, or every one not proven), nothing is
+    """failed: a critical check failed; partial: a non-critical check failed,
+    a critical one is not proven, or a check is disputed (a failure was found
+    and not confirmed: an open check, critical or not, never a proof);
+    proven otherwise. When no check could be established either way (no
+    verdict, or every one not proven without any failure found), nothing is
     proven: not_proven."""
-    if exam is None or all(v.status == "not_proven" for v in verdicts):
+    if exam is None or all(
+        v.status == "not_proven" and not v.disputed for v in verdicts
+    ):
         return "not_proven"
     critical = {check.id for check in exam.checks if check.critical}
     if any(v.status == "failed" and v.id in critical for v in verdicts):
         return "failed"
-    if any(v.status == "failed" for v in verdicts) or any(
-        v.status == "not_proven" and v.id in critical for v in verdicts
+    if (
+        any(v.status == "failed" for v in verdicts)
+        or any(v.disputed for v in verdicts)
+        or any(v.status == "not_proven" and v.id in critical for v in verdicts)
     ):
         return "partial"
     return "proven"
@@ -939,6 +956,42 @@ def failures(result: Result) -> list[dict[str, Any]]:
     return found
 
 
+# Why a disputed check is open, as the reply's writer and the next turn read it.
+DISPUTED = (
+    "a first reading found that this check fails, a second reading did not "
+    "confirm it: the examination could not settle it"
+)
+
+
+def disputed(result: Result) -> list[dict[str, Any]]:
+    """The disputed checks of a result, each with its two readings: what the
+    judge observed when it found the failure and what the second reader
+    answered. What goes back to the writer as a check the examination could
+    not settle."""
+    if result.exam is None:
+        return []
+    by_id = {check.id: check for check in result.exam.checks}
+    found: list[dict[str, Any]] = []
+    for verdict in result.verdicts:
+        check = by_id.get(verdict.id)
+        if not verdict.disputed or check is None:
+            continue
+        reading = verdict.second_reader
+        found.append(
+            {
+                "id": check.id,
+                "must_be_true": check.statement,
+                "expected": check.expected,
+                "first_reading_found_a_failure": verdict.evidence,
+                "second_reading_did_not_confirm_it": reading.reason
+                if reading is not None
+                else "",
+                "critical": check.critical,
+            }
+        )
+    return found
+
+
 def proven(result: Result) -> list[dict[str, Any]]:
     """The proven checks of a result, as the writer of a repair is given
     them: what must remain true while the failed ones are repaired."""
@@ -969,6 +1022,17 @@ def evidence(result: Result) -> list[dict[str, Any]]:
             "critical": by_id[verdict.id].critical,
             "status": verdict.status,
             "evidence": verdict.evidence,
+            # A disputed check is an open point: both readings are given.
+            **(
+                {
+                    "open_because": DISPUTED,
+                    "second_reading": verdict.second_reader.reason
+                    if verdict.second_reader is not None
+                    else "",
+                }
+                if verdict.disputed
+                else {}
+            ),
         }
         for verdict in result.verdicts
         if verdict.id in by_id
@@ -1457,10 +1521,12 @@ async def judge(
     for verdict, reading in zip(failed, readings):
         verdict.second_reader = reading
         verdict.first_status = "failed"
-        if reading.decision == "overturned":
-            verdict.status = "proven"
-        elif reading.decision != "confirmed":
+        if reading.decision != "confirmed":
+            # The second reader confirms a failure or casts doubt on it; it
+            # never turns one into a proof (its own reading may be the wrong
+            # one). The judge's evidence stays with the verdict.
             verdict.status = "not_proven"
+            verdict.disputed = True
     return verdicts, summary or stopped, done, could_not_run
 
 

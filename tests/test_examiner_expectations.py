@@ -115,7 +115,7 @@ class SecondReadingTests(unittest.IsolatedAsyncioTestCase):
             exam=exam(NAIVE),
         )
 
-    async def test_a_failure_that_rests_on_the_expectation_is_overturned(self) -> None:
+    async def test_a_failure_the_second_reader_overturns_is_disputed(self) -> None:
         reason = "The person asks how many coaches to book: B3 gives 3, 2.4 cannot be"
         model = FakeModel(
             judge=[verdicts(C1="failed")],
@@ -123,12 +123,21 @@ class SecondReadingTests(unittest.IsolatedAsyncioTestCase):
         )
         result = await self.examine(model, 3, "=ROUNDUP(B1/B2,0)")
         (verdict,) = result.verdicts
-        self.assertEqual((verdict.status, verdict.first_status), ("proven", "failed"))
+        # The second reader casts doubt on the failure; it never proves the
+        # check: its own reading may be the wrong one.
+        self.assertEqual(
+            (verdict.status, verdict.first_status, verdict.disputed),
+            ("not_proven", "failed", True),
+        )
         assert verdict.second_reader is not None
         self.assertEqual(verdict.second_reader.reason, reason)
-        self.assertEqual(result.state, "proven")
-        # Nothing goes back to the writer: a right file is not sent to repair.
+        self.assertEqual(result.state, "partial")
+        # It does not go back as a failure, but as a check nobody settled,
+        # with both readings: the writer verifies it against the request.
         self.assertEqual(examiner.failures(result), [])
+        (doubt,) = examiner.disputed(result)
+        self.assertEqual(doubt["first_reading_found_a_failure"], "read for C1")
+        self.assertEqual(doubt["second_reading_did_not_confirm_it"], reason)
         self.assertEqual(examiner.counts(result)["second_reader_overturned"], 1)
 
     async def test_the_second_reader_has_what_it_needs_to_judge_the_expectation(
@@ -172,8 +181,9 @@ class SecondReadingTests(unittest.IsolatedAsyncioTestCase):
         )
         result = await self.examine(model, 3, "=ROUNDUP(B1/B2,0)")
         self.assertEqual(result.verdicts[0].status, "not_proven")
+        self.assertTrue(result.verdicts[0].disputed)
         self.assertEqual(examiner.failures(result), [])
-        self.assertNotEqual(result.state, "proven")
+        self.assertEqual(result.state, "partial")
 
 
 if __name__ == "__main__":

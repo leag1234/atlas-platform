@@ -19,9 +19,15 @@ turn's time and budget allow; the state of the work survives a failed turn.
   repair, another examination and the reply (affordable). The request also
   lists the checks the same examination proved, as conditions that must
   remain true: a writer told only what failed repairs that check alone, and
-  made a guide fit its page by breaking the order of its parts. After a
-  repair the result is examined again in full. A check that was proven in
-  the examination a repair answered and fails after it is a regression: it
+  made a guide fit its page by breaking the order of its parts. A disputed
+  check (a failure the judge found and the second reader did not confirm:
+  not proven, never proven) goes back once too, said as a check the
+  examination could not settle, with both readings quoted: the writer
+  verifies it against the request and repairs it when the failure is real.
+  It counts as not proven for the best version and for every stop rule.
+  After a repair the result is examined again in full. A check that was
+  proven in the examination a repair answered and fails after it is a
+  regression: it
   goes back once, named as broken by the last change, with the checks still
   failed that may go back. Repairs stop when a round proves no more
   critical check than the examination it answers and broke nothing that was
@@ -62,7 +68,11 @@ turn's time and budget allow; the state of the work survives a failed turn.
   was asked, or files nobody can open) ends failed. not_proven,
   not_applicable and a result that only restates what earlier turns left
   leave the turn's own outcome as it was. The examiner's own state is kept
-  as it is in the event and the store, beside the outcome reported.
+  as it is in the event and the store, beside the outcome reported. A turn
+  whose work stopped by itself (a repeated failure, a limit, a provider
+  error) is never reported proven unless the examination read the bytes
+  that are delivered and proved every critical check of the files with no
+  disputed one (_proof_withheld; the record says why in proof_withheld).
 - A turn that delivered nothing new while an earlier examined result of the
   session exists says what is true of the files that exist (Standing): first
   that the request was not carried out and that the project files are as
@@ -79,7 +89,11 @@ turn's time and budget allow; the state of the work survives a failed turn.
   block made of counts and of the statements of the checks that failed or
   could not be verified (the examined_ entries of work_progress.PLAN_LABELS). The exam's checks
   about the reply are given to that call as requirements, judged once on its
-  text, and a failure allows one rewrite.
+  text, and a failure allows one rewrite. A reply is never cut: a call that
+  failed (its answer ran out of room, or anything else) is made once more
+  with the whole room for the reply, and when no complete reply exists the
+  writer's own complete draft is kept if the evidence proves the result;
+  otherwise the status block speaks alone.
 - What the turn leaves is stored for the session whatever its outcome
   (settle): the exam, the evidence, the state, the delivered files and why
   the turn stopped. The next turn of the session, or the same turn run again
@@ -160,7 +174,13 @@ MIN_EXAMINE_EUR = Decimal("0.02")
 ANSWER_SECONDS = 30.0
 # The reply written from the evidence.
 REPLY_SECONDS = 60.0
-REPLY_TOKENS = 3000
+# Room for the reply: the most the gateway gives a call that writes no file.
+# The model's own reasoning counts against the same limit; the second
+# attempt of a call that failed is made without it, the whole room for the
+# reply.
+REPLY_TOKENS = 6000
+# The least time a second attempt of the reply is started with.
+REPLY_AGAIN_SECONDS = 20.0
 DRAFT_CHARACTERS = 12000
 # What the next turn is told of each check's evidence.
 STATE_EVIDENCE_CHARACTERS = 300
@@ -200,12 +220,26 @@ DEFINITION = (
 )
 REPAIR = (
     "The delivered result was examined against the definition of done before "
-    "your answer was accepted, and it does not pass. Each check below failed: "
-    "what must be true, what was expected, and what the examiner observed in "
-    "the delivered files.\n{failures}\n{regressed}{kept}Repair the files so "
+    "your answer was accepted, and it does not pass.{failed}\n{regressed}"
+    "{disputed}{kept}Repair the files so "
     "that every check holds, each one where it is:\n{files}\nThen answer. "
     "Change only what the failed checks need: what already holds must stay as "
     "it is. The result will be examined again in full."
+)
+# Said with the checks that failed.
+REPAIR_FAILED = (
+    " Each check below failed: "
+    "what must be true, what was expected, and what the examiner observed in "
+    "the delivered files.\n{failures}"
+)
+# Said with the disputed checks: a failure found and not confirmed.
+REPAIR_DISPUTED = (
+    "The examination could not settle the checks below: a first reading found "
+    "a failure in the delivered files and a second reading did not confirm "
+    "it. Both readings are quoted. Verify each of these checks yourself "
+    "against the person's request and the files (open, recompute, run): when "
+    "the failure is real, repair it like a failed check; when it is not, "
+    "change nothing for it.\n{checks}\n"
 )
 # Said with the failed checks that the last repair broke.
 REPAIR_REGRESSED = (
@@ -351,6 +385,9 @@ class Closing:
     # (nothing delivered in this turn, the files an earlier turn left stand
     # as they were examined), or "own" when the turn's own outcome stands.
     reported: str = "own"
+    # Why a result the examiner states proven is not reported proven ("" when
+    # it is, or when the state is another): Governed._proof_withheld.
+    withheld: str = ""
 
 
 @dataclass
@@ -406,18 +443,34 @@ def repair_request(
     regressed: Sequence[str] = (),
 ) -> str:
     """What the writer is told with a result that failed checks: the failed
-    checks, then the checks the same examination proved, as conditions that
-    must remain true. files says, for each examined file, how it is repaired;
-    only names the failed checks that go back (all of them when None);
+    checks, the disputed ones (a failure found and not confirmed, said as
+    checks the examination could not settle, with both readings), then the
+    checks the same examination proved, as conditions that must remain true.
+    files says, for each examined file, how it is repaired; only names the
+    failed and disputed checks that go back (all of them when None);
     regressed, those the last repair broke, said as such."""
     failures = [
         {**failure, "regression": REGRESSION} if failure["id"] in regressed else failure
         for failure in examiner.failures(result)
         if only is None or failure["id"] in only
     ]
+    doubts = [
+        doubt
+        for doubt in examiner.disputed(result)
+        if only is None or doubt["id"] in only
+    ]
     proven = examiner.proven(result)
     return REPAIR.format(
-        failures=json.dumps(failures, ensure_ascii=False, indent=1),
+        failed=REPAIR_FAILED.format(
+            failures=json.dumps(failures, ensure_ascii=False, indent=1)
+        )
+        if failures
+        else "",
+        disputed=REPAIR_DISPUTED.format(
+            checks=json.dumps(doubts, ensure_ascii=False, indent=1)
+        )
+        if doubts
+        else "",
         regressed=REPAIR_REGRESSED
         if any("regression" in failure for failure in failures)
         else "",
@@ -551,6 +604,13 @@ def state_of_work(previous: dict[str, Any] | None) -> str:
             "expected": str(check.get("expected") or ""),
             "observed": str(verdict.get("evidence") or "")[:STATE_EVIDENCE_CHARACTERS],
         }
+        if verdict.get("disputed"):
+            # A failure found and not confirmed: both readings, as stored.
+            reading = verdict.get("second_reader")
+            entry["not_settled"] = examiner.DISPUTED
+            entry["second_reading"] = str(
+                (reading.get("reason") if isinstance(reading, dict) else "") or ""
+            )[:STATE_EVIDENCE_CHARACTERS]
         if verdict.get("status") == "proven":
             proven.append(statement)
         elif verdict.get("status") == "failed":
@@ -649,8 +709,11 @@ def status_block(
             for verdict in counted[status]:
                 check = by_id.get(verdict.id)
                 if check is not None:
+                    # A disputed check is named among the unverified ones,
+                    # and said as such: the two readings disagree.
+                    said = "examined_disputed_item" if verdict.disputed else key
                     lines.append(
-                        "- " + words[key].format(statement=check.statement.strip())
+                        "- " + words[said].format(statement=check.statement.strip())
                     )
     # unkept: what the later version no longer met, when that is why the
     # earlier one is the better (it proved as many critical checks).
@@ -741,6 +804,10 @@ class Governed(Examination):
         self.not_restored: list[str] = []
         self.answer_verdicts: list[Verdict] = []
         self.answer_rewritten = False
+        # Where the reply's text comes from once the evidence decides:
+        # "evidence" (written from it), "draft" (the writer's own, kept when
+        # no reply could be written and the result is proven) or "none".
+        self.reply_source = ""
         self.stop_reason = ""
         # New versions of files the person already has, held until the turn
         # ends (propose), by project path, with every version held so far.
@@ -1071,17 +1138,24 @@ class Governed(Examination):
 
     def _repair(self, tools: Any, model: Any, examined: Examined) -> str | None:
         """The repair request for an examined result, or None: nothing
-        failed, the last repair gained no critical check, every failed check
-        already went back REPAIR_SENDS times, repairs took their share of
-        the loop, or the turn cannot afford a repair and its examination.
-        Only the checks that may still go back are in the request."""
+        failed and nothing is disputed, the last repair gained no critical
+        check, every failed check already went back REPAIR_SENDS times and
+        every disputed one once, repairs took their share of the loop, or
+        the turn cannot afford a repair and its examination. Only the checks
+        that may still go back are in the request."""
         failures = examiner.failures(examined.result)
-        if not failures:
+        doubts = examiner.disputed(examined.result)
+        if not failures and not doubts:
             return None
         again = [
             str(failure["id"])
             for failure in failures
             if self.sent.get(str(failure["id"]), 0) < REPAIR_SENDS
+        ] + [
+            # A disputed check goes back once: nobody established it failed.
+            str(doubt["id"])
+            for doubt in doubts
+            if not self.sent.get(str(doubt["id"]))
         ]
         # What the last repair broke, and of it what never went back: a
         # repair that traded one failure for another is not over.
@@ -1125,6 +1199,7 @@ class Governed(Examination):
                     "event": "examiner_repair_asked",
                     "repairs": self.repairs,
                     "failed": len(failures),
+                    "disputed": len(doubts),
                     "sent": len(again),
                     "regressions": len(fresh),
                     "proven_critical": examined.proven_critical,
@@ -1665,6 +1740,30 @@ class Governed(Examination):
             self._reply(final, draft, stopped_words, left, received, standing)
         )
         self.spent("reply", time.monotonic() - writing_started)
+        self.reply_source = "evidence" if text else "none"
+        if not text and draft.strip() and state == "proven":
+            # No complete reply could be written from the evidence: the
+            # writer's own draft is complete, and what it says is done is
+            # proven. In any other state the status block speaks alone:
+            # a cut or unproven text is never shown.
+            from services.orchestrator.project_transcript import answer_content
+
+            text = answer_content(draft)
+            self.reply_source = "draft"
+        if self.reply_source != "evidence":
+            log.warning(
+                json.dumps(
+                    {"event": "examiner_reply_not_written", "kept": self.reply_source}
+                )
+            )
+        # Computed from structure, never from words: a turn whose work
+        # stopped by itself is reported proven only on a full proof of the
+        # bytes that are delivered.
+        withheld = self._proof_withheld(tools, final) if state == "proven" else ""
+        if withheld:
+            log.warning(
+                json.dumps({"event": "examiner_proof_withheld", "reason": withheld})
+            )
         return Closing(
             state,
             decides=True,
@@ -1672,14 +1771,39 @@ class Governed(Examination):
             block=block,
             restored=list(self.restored),
             nothing_usable=not received and state != "proven",
+            withheld=withheld,
             reported="proven"
-            if state == "proven"
+            if state == "proven" and not withheld
             else "delivered_with_open_checks"
             if received
             else "nothing_new"
             if standing is not None
             else "nothing_usable",
         )
+
+    def _proof_withheld(self, tools: Any, final: Examined) -> str:
+        """Why a result may not be reported proven although the examiner's
+        state says so, or "". Only a turn whose work stopped by itself (a
+        stop reason is set: a repeated failure, a limit, a provider error)
+        is held to it: the examination must have read the bytes that are
+        delivered now, and proved every critical check about the files with
+        no disputed check."""
+        if not self.stop_reason:
+            return ""
+        if final.key != key_of(self.delivered_now(tools)):
+            return "final_bytes_not_examined"
+        result = final.result
+        if any(verdict.disputed for verdict in result.verdicts):
+            return "disputed_check"
+        proven = {
+            verdict.id for verdict in result.verdicts if verdict.status == "proven"
+        }
+        checks = result.exam.file_checks() if result.exam is not None else []
+        if not checks or any(
+            check.critical and check.id not in proven for check in checks
+        ):
+            return "critical_check_not_proven"
+        return ""
 
     async def _last(
         self, tools: Any, model: Any, seconds: float, cost_left: Decimal
@@ -1974,10 +2098,31 @@ class Governed(Examination):
         receipt, _, revised = delivery
         documents.record_delivery(tools, receipt, path, revised)
 
-    async def _write(
+    async def _written(
         self, system: str, content: dict[str, Any], seconds: float
     ) -> str | None:
-        """One call of the turn's own model without tools; None when it fails."""
+        """A complete reply, or None: a call that failed (the gateway never
+        returns an answer that ended on its length limit, it fails the call)
+        is made once more when the time left allows, without the model's own
+        reasoning: the whole room is the reply's."""
+        started = time.monotonic()
+        text = await self._write(system, content, seconds)
+        if text is not None:
+            return text
+        left = seconds - (time.monotonic() - started)
+        if left < REPLY_AGAIN_SECONDS or not self.caller.writer:
+            return None
+        return await self._write(system, content, left, whole=True)
+
+    async def _write(
+        self,
+        system: str,
+        content: dict[str, Any],
+        seconds: float,
+        whole: bool = False,
+    ) -> str | None:
+        """One call of the turn's own model without tools; None when it fails.
+        whole: the call is made without reasoning."""
         from packages.profiles import chat_seconds
 
         messages = [
@@ -1996,6 +2141,8 @@ class Governed(Examination):
             "budget_eur": budget(messages, REPLY_TOKENS, False),
             "local_enabled": False,
         }
+        if whole:
+            payload["reasoning_disabled"] = True
         if privacy.owned_only():
             payload["privacy"] = "strict"
         self.usage.calls += 1
@@ -2098,7 +2245,7 @@ class Governed(Examination):
             "draft": draft[:DRAFT_CHARACTERS],
         }
         system = REPLY_SYS + "\n" + answer_instruction(self.prose)
-        text = await self._write(system, content, seconds)
+        text = await self._written(system, content, seconds)
         if text is None or exam is None or not required:
             return text
         left = seconds - (time.monotonic() - started)
@@ -2223,8 +2370,11 @@ class Governed(Examination):
             "stop_reason": self.stop_reason,
             "conversation": self.conversation,
             "decides": bool(self.closing is not None and self.closing.decides),
-            # What the person was told, beside the examiner's own state.
+            # What the person was told, beside the examiner's own state, and
+            # why a stopped turn's result was not reported proven ("": it
+            # was, or the state is another).
             "reported": self.closing.reported if self.closing is not None else "own",
+            "proof_withheld": self.closing.withheld if self.closing is not None else "",
             "examinations": len(self.examined),
             "repairs": self.repairs,
             "repair_stop": self.repair_stop,
@@ -2235,6 +2385,7 @@ class Governed(Examination):
             "restored_for_what_was_proven": list(self.unkept),
             "answer_verdicts": [asdict(verdict) for verdict in self.answer_verdicts],
             "answer_rewritten": self.answer_rewritten,
+            "reply_source": self.reply_source,
         }
         if (
             not files

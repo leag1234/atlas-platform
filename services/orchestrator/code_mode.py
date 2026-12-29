@@ -1399,6 +1399,15 @@ async def process_work(
     renewal = asyncio.create_task(heartbeat())
     try:
         async with asyncio.timeout(limits.wall_clock):
+            # A first status is stored as soon as the turn holds its session,
+            # before its workspace is prepared (a cold one takes up to two
+            # minutes) and before any model call: the conversation shows that
+            # the turn runs and can be stopped. The person's message is stored
+            # earlier still, before the session is acquired and before any
+            # wait for a free slot (project_transcript: begin).
+            await tools.emit(
+                "workspace", label="Server workspace", status="running", output={}
+            )
             await workspace.prepare()
             await execution.snapshot(workspace)
             if saved_reply is not None:

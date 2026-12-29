@@ -165,12 +165,17 @@ def gateway(
     judge_timeouts: int = 0,
     actions: list[dict[str, Any]] | None = None,
     awaits: bool | None = None,
+    second: dict[str, Any] | None = None,
+    reply_fails: int = 0,
 ) -> Any:
     """The gateway of a test: answers each call by its instructions. The
     first judge_timeouts calls of the judge time out; the judge then makes
     each of actions in a round of its own before its verdicts. awaits is
-    what the exam writer says of the last message (nothing when None)."""
+    what the exam writer says of the last message (nothing when None).
+    second is what the second reader answers of every failure (it confirms
+    when None); the first reply_fails calls that write the reply fail."""
     timeouts = [judge_timeouts]
+    failing = [reply_fails]
     planned = list(actions or [])
 
     async def complete(payload: dict[str, Any], seconds: float) -> dict[str, Any]:
@@ -205,7 +210,9 @@ def gateway(
                 }
             )
         elif instructions == examiner.CONFIRM_SYS:
-            text = json.dumps({"decision": "confirmed", "reason": "Second reading"})
+            text = json.dumps(
+                second or {"decision": "confirmed", "reason": "Second reading"}
+            )
         elif instructions == examiner.ANSWER_SYS:
             text = json.dumps(
                 {
@@ -216,6 +223,9 @@ def gateway(
                 }
             )
         else:
+            if failing[0] > 0:
+                failing[0] -= 1
+                raise RuntimeError("gateway_error")
             again = "reply_already_written" in said
             text = reply + (" Rewritten." if again else "")
         return {"text": text, "cost_eur": "0.002"}
@@ -249,6 +259,8 @@ async def run_turn(
     kept: bool = True,
     awaits: bool | None = None,
     provided: dict[str, bytes | None] | None = None,
+    second: dict[str, Any] | None = None,
+    reply_fails: int = 0,
 ) -> Outcome:
     """One Work turn through process_work, the examiner set as given.
 
@@ -462,6 +474,8 @@ async def run_turn(
                 judge_timeouts=judge_timeouts,
                 actions=actions,
                 awaits=awaits,
+                second=second,
+                reply_fails=reply_fails,
             ),
         ),
         patch.object(code_mode.CodeModel, "connect", AsyncMock(return_value=model)),
@@ -2463,6 +2477,308 @@ class PartsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((kept.tool_calls, kept.model_calls), (20, 20))
             governed.available = False
             self.assertIs(governed.loop_limits(limits), limits)
+
+
+OVERTURNED = {"decision": "overturned", "reason": "Row 4 reads 21"}
+DISPUTED_LINE = (
+    "- Not verified, two readings disagree (one finds a failure, the other "
+    "does not confirm it): " + SUM
+)
+
+
+class DisputedTests(unittest.IsolatedAsyncioTestCase):
+    """A failure the second reader does not confirm is never a proof: the
+    check is open, said as disputed, and goes back to the writer once."""
+
+    async def test_an_overturned_failure_is_open_and_goes_back_once(self) -> None:
+        outcome = await run_turn(
+            "govern",
+            script=[publication(), done(), done("Checked: the file stays.")],
+            versions=[WRONG],
+            second=OVERTURNED,
+        )
+        # The writer received the check once, as one nobody settled, with
+        # both readings; it was not asked again when nothing changed.
+        self.assertEqual(len(outcome.rounds), 3)
+        handed = str(outcome.rounds[2][-1]["content"])
+        self.assertIn("could not settle", handed)
+        self.assertNotIn("Each check below failed", handed)
+        doubts = json.loads(
+            handed.split("change nothing for it.\n", 1)[1].split(
+                "\nThese checks are proven", 1
+            )[0]
+        )
+        self.assertEqual(
+            doubts,
+            [
+                {
+                    "id": "C1",
+                    "must_be_true": SUM,
+                    "expected": "12 + 9 = 21",
+                    "first_reading_found_a_failure": "Seen for C1",
+                    "second_reading_did_not_confirm_it": "Row 4 reads 21",
+                    "critical": True,
+                }
+            ],
+        )
+        self.assertIn("examined again in full", handed)
+        # The file is delivered, and nothing says the check is proven.
+        self.assertEqual((outcome.item.state, outcome.terminal), ("done", "completed"))
+        self.assertIn("2 of 3 proven, 0 failed, 1 not verified", outcome.item.reponse)
+        self.assertIn(DISPUTED_LINE, outcome.item.reponse)
+        (stored,) = outcome.stored
+        self.assertEqual(
+            (
+                stored["state"],
+                stored["reported"],
+                stored["repairs"],
+                stored["checks_sent_back"],
+            ),
+            ("partial", "delivered_with_open_checks", 1, {"C1": 1}),
+        )
+        verdict = stored["verdicts"][0]
+        self.assertEqual(
+            (
+                verdict["status"],
+                verdict["first_status"],
+                verdict["disputed"],
+                verdict["evidence"],
+                verdict["second_reader"],
+            ),
+            ("not_proven", "failed", True, "Seen for C1", OVERTURNED),
+        )
+        # The reply is written with it as an open point.
+        open_point = outcome.replies()[-1]["examination"]["checks"][0]
+        self.assertEqual(
+            (
+                open_point["status"],
+                open_point["open_because"],
+                open_point["second_reading"],
+            ),
+            ("not_proven", examiner.DISPUTED, "Row 4 reads 21"),
+        )
+        self.assertEqual(outcome.replies()[-1]["examination"]["state"], "partial")
+        event = [e for e in outcome.events if e["event"] == "examiner"][-1]
+        self.assertEqual((event["disputed"], event["proven"]), (1, 2))
+        asked = [e for e in outcome.events if e["event"] == "examiner_repair_asked"]
+        self.assertEqual(
+            [(e["failed"], e["disputed"], e["sent"]) for e in asked], [(0, 1, 1)]
+        )
+
+    async def test_a_disputed_failure_that_is_real_is_repaired(self) -> None:
+        outcome = await run_turn(
+            "govern",
+            script=[publication(), done(), publication(), done("Repaired.")],
+            versions=[WRONG, RIGHT],
+            second=OVERTURNED,
+        )
+        self.assertIn("3 of 3 proven", outcome.item.reponse)
+        self.assertNotIn("two readings disagree", outcome.item.reponse)
+        (stored,) = outcome.stored
+        self.assertEqual(
+            (stored["state"], stored["reported"], stored["repairs"]),
+            ("proven", "proven", 1),
+        )
+
+    async def test_a_second_reader_that_cannot_tell_leaves_the_check_open(self) -> None:
+        outcome = await run_turn(
+            "govern",
+            versions=[WRONG],
+            second={"decision": "unclear", "reason": "The sum row is not shown"},
+        )
+        self.assertIn(DISPUTED_LINE, outcome.item.reponse)
+        (stored,) = outcome.stored
+        self.assertEqual(
+            (stored["state"], stored["reported"]),
+            ("partial", "delivered_with_open_checks"),
+        )
+
+    async def test_the_status_says_it_in_the_persons_language(self) -> None:
+        outcome = await run_turn(
+            "govern", versions=[WRONG], second=OVERTURNED, lang="fr", asked=ASKED_FR
+        )
+        self.assertIn(
+            "- Non vérifié, deux lectures en désaccord (l’une relève un échec, "
+            "l’autre ne le confirme pas) : " + SUM,
+            outcome.item.reponse,
+        )
+        self.assertIn(
+            "2 sur 3 prouvés, 0 en échec, 1 non vérifiés", outcome.item.reponse
+        )
+
+    async def test_shadow_records_the_same_statuses(self) -> None:
+        outcome = await run_turn("shadow", versions=[WRONG], second=OVERTURNED)
+        (stored,) = outcome.stored
+        self.assertEqual(stored["state"], "partial")
+        verdict = stored["verdicts"][0]
+        self.assertEqual(
+            (verdict["status"], verdict["first_status"], verdict["disputed"]),
+            ("not_proven", "failed", True),
+        )
+        # Nothing of the turn changes in shadow mode.
+        self.assertEqual(outcome.item.reponse.count("two readings"), 0)
+
+    async def test_the_next_turn_is_told_both_readings(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            await run_turn("govern", versions=[WRONG], second=OVERTURNED, folder=folder)
+            (stored,) = examiner_store_results(folder)
+        work = state_in(examiner_govern.state_of_work(stored))
+        self.assertEqual(work["checks_failed"], [])
+        (entry,) = work["checks_not_proven"]
+        self.assertEqual(
+            (
+                entry["must_be_true"],
+                entry["observed"],
+                entry["not_settled"],
+                entry["second_reading"],
+            ),
+            (SUM, "Seen for C1", examiner.DISPUTED, "Row 4 reads 21"),
+        )
+
+    async def test_a_stopped_turn_with_a_disputed_check_is_never_reported_proven(
+        self,
+    ) -> None:
+        outcome = await run_turn(
+            "govern", versions=[WRONG], stopped="tool_calls", second=OVERTURNED
+        )
+        (stored,) = outcome.stored
+        self.assertTrue(stored["stop_reason"])
+        self.assertEqual(
+            (stored["state"], stored["reported"]),
+            ("partial", "delivered_with_open_checks"),
+        )
+        self.assertNotIn("3 of 3 proven", outcome.item.reponse)
+        self.assertIn(DISPUTED_LINE, outcome.item.reponse)
+
+    def test_a_stopped_turn_is_proven_only_on_a_full_proof_of_its_bytes(self) -> None:
+        exam = examiner.Exam(
+            [
+                examiner.Check("C1", SUM, critical=True),
+                examiner.Check("C2", ROWS),
+                examiner.Check("A1", "The reply names the file", on="answer"),
+            ]
+        )
+        files = [examiner.Delivered(NAME, RIGHT, 1)]
+
+        def withheld(
+            stop: str,
+            verdicts: list[examiner.Verdict],
+            delivered: list[examiner.Delivered] = files,
+        ) -> str:
+            turn = Mock(stop_reason=stop, delivered_now=Mock(return_value=delivered))
+            final = examiner_govern.Examined(
+                examiner.Result("proven", exam=exam, verdicts=verdicts),
+                files,
+                examiner_govern.key_of(files),
+                1,
+            )
+            return examiner_govern.Governed._proof_withheld(turn, Mock(), final)
+
+        full = [examiner.Verdict("C1", "proven"), examiner.Verdict("C2", "not_proven")]
+        doubted = [
+            examiner.Verdict("C1", "proven"),
+            examiner.Verdict("C2", "not_proven", disputed=True),
+        ]
+        # A turn that ended by itself is held to its state alone.
+        self.assertEqual(withheld("", doubted), "")
+        self.assertEqual(withheld("limit", full), "")
+        self.assertEqual(
+            withheld("limit", full, [examiner.Delivered(NAME, WRONG, 1)]),
+            "final_bytes_not_examined",
+        )
+        self.assertEqual(withheld("limit", doubted), "disputed_check")
+        self.assertEqual(
+            withheld("limit", [examiner.Verdict("C2", "proven")]),
+            "critical_check_not_proven",
+        )
+        self.assertEqual(withheld("limit", []), "critical_check_not_proven")
+
+    async def test_a_withheld_proof_is_reported_as_a_delivery_with_open_checks(
+        self,
+    ) -> None:
+        proven = await run_turn("govern", stopped="tool_calls")
+        (stored,) = proven.stored
+        # The final bytes were examined and every check holds: it is proven.
+        self.assertEqual(
+            (stored["state"], stored["reported"], stored["proof_withheld"]),
+            ("proven", "proven", ""),
+        )
+        with patch.object(
+            examiner_govern.Governed,
+            "_proof_withheld",
+            return_value="final_bytes_not_examined",
+        ):
+            outcome = await run_turn("govern", stopped="tool_calls")
+        (stored,) = outcome.stored
+        self.assertEqual(
+            (stored["state"], stored["reported"], stored["proof_withheld"]),
+            ("proven", "delivered_with_open_checks", "final_bytes_not_examined"),
+        )
+        self.assertTrue(stored["stop_reason"])
+        self.assertEqual((outcome.item.state, outcome.terminal), ("done", "completed"))
+
+
+class ReplyNeverCutTests(unittest.IsolatedAsyncioTestCase):
+    """The reply written from the evidence is complete or absent, never cut."""
+
+    async def test_a_reply_call_that_failed_is_made_again_for_the_reply_alone(
+        self,
+    ) -> None:
+        outcome = await run_turn("govern", reply_fails=1)
+        written = outcome.calls(examiner_govern.REPLY_SYS)
+        self.assertEqual(
+            [
+                (payload["max_tokens"], payload.get("reasoning_disabled", False))
+                for payload in written
+            ],
+            [(6000, False), (6000, True)],
+        )
+        self.assertTrue(outcome.item.reponse.startswith("Evidence reply."))
+        (stored,) = outcome.stored
+        self.assertEqual(stored["reply_source"], "evidence")
+
+    async def test_without_a_reply_the_complete_draft_of_a_proven_result_is_kept(
+        self,
+    ) -> None:
+        outcome = await run_turn("govern", reply_fails=2)
+        self.assertEqual(len(outcome.calls(examiner_govern.REPLY_SYS)), 2)
+        self.assertTrue(outcome.item.reponse.startswith("The tally is ready."))
+        self.assertIn("3 of 3 proven", outcome.item.reponse)
+        (stored,) = outcome.stored
+        self.assertEqual((stored["state"], stored["reply_source"]), ("proven", "draft"))
+        self.assertEqual((outcome.item.state, outcome.terminal), ("done", "completed"))
+
+    async def test_without_a_reply_an_unproven_result_is_said_by_its_status_alone(
+        self,
+    ) -> None:
+        outcome = await run_turn("govern", versions=[BARE], reply_fails=2)
+        # The draft says the work is ready and the evidence does not: only
+        # the status code wrote is shown, whole.
+        self.assertNotIn("The tally is ready.", outcome.item.reponse)
+        self.assertIn("2 of 3 proven, 1 failed", outcome.item.reponse)
+        self.assertIn("- Failed: " + HEADER, outcome.item.reponse)
+        (stored,) = outcome.stored
+        self.assertEqual((stored["state"], stored["reply_source"]), ("partial", "none"))
+
+
+class FirstStatusTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_first_status_is_stored_before_the_workspace_is_prepared(
+        self,
+    ) -> None:
+        for setting in (None, "govern"):
+            with self.subTest(setting=setting):
+                outcome = await run_turn(setting)
+                first, second = outcome.progress[:2]
+                self.assertEqual(
+                    [(event["type"], event["status"]) for event in (first, second)],
+                    [("workspace", "running"), ("workspace", "completed")],
+                )
+
+
+def examiner_store_results(folder: str) -> list[dict[str, Any]]:
+    """What the store of a test's folder holds."""
+    with patch.dict(os.environ, {"ATLAS_DATA_DIR": folder}):
+        return examiner_store.results()
 
 
 if __name__ == "__main__":

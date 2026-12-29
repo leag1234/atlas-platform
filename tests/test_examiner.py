@@ -227,6 +227,24 @@ class OverallTests(unittest.TestCase):
         self.assertEqual(self.state(C1="proven", C2="proven"), "proven")
         self.assertEqual(self.state(C1="proven", C2="not_proven"), "proven")
 
+    def test_a_disputed_check_is_open_whatever_its_weight(self) -> None:
+        # A failure found and not confirmed is never part of a proof: the
+        # secondary check as the critical one, and alone as with others.
+        def state(*disputed: str, **statuses: str) -> str:
+            return examiner.overall(
+                EXAM,
+                [
+                    Verdict(name, status, disputed=name in disputed)  # type: ignore[arg-type]
+                    for name, status in statuses.items()
+                ],
+            )
+
+        self.assertEqual(state("C2", C1="proven", C2="not_proven"), "partial")
+        self.assertEqual(state("C1", C1="not_proven", C2="proven"), "partial")
+        self.assertEqual(state("C1", C1="not_proven", C2="not_proven"), "partial")
+        self.assertEqual(state("C1", "C2", C1="not_proven", C2="not_proven"), "partial")
+        self.assertEqual(state(C1="proven", C2="not_proven"), "proven")
+
     def test_nothing_established_is_never_proven(self) -> None:
         self.assertEqual(self.state(C1="not_proven", C2="not_proven"), "not_proven")
         self.assertEqual(examiner.overall(EXAM, []), "not_proven")
@@ -505,18 +523,62 @@ class JudgementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.state, "not_proven")
         self.assertEqual(len(result.rounds), examiner.ROUNDS)
 
-    async def test_the_second_reader_overturns_a_failure(self) -> None:
+    async def test_an_overturned_failure_is_disputed_and_never_proven(self) -> None:
         model = FakeModel(
             judge=[verdicts(C1="failed", C2="proven")],
             confirm=[{"decision": "overturned", "reason": "B4 shows 95"}],
         )
         result = await self.examine(model)
         first = result.verdicts[0]
-        self.assertEqual((first.status, first.first_status), ("proven", "failed"))
+        # The second reader cast doubt on the failure: it proves nothing.
+        self.assertEqual(
+            (first.status, first.first_status, first.disputed),
+            ("not_proven", "failed", True),
+        )
         assert first.second_reader is not None
         self.assertEqual(first.second_reader.decision, "overturned")
-        self.assertEqual(result.state, "proven")
-        self.assertEqual(examiner.counts(result)["second_reader_overturned"], 1)
+        # Both readings are kept: the judge's evidence and the other's reason.
+        self.assertEqual(first.evidence, "read for C1")
+        self.assertEqual(first.second_reader.reason, "B4 shows 95")
+        self.assertEqual(result.state, "partial")
+        counted = examiner.counts(result)
+        self.assertEqual(
+            (
+                counted["second_reader_overturned"],
+                counted["disputed"],
+                counted["proven"],
+                counted["not_proven"],
+                counted["failed"],
+            ),
+            (1, 1, 1, 1, 0),
+        )
+        self.assertEqual(examiner.failures(result), [])
+        self.assertEqual(
+            examiner.disputed(result),
+            [
+                {
+                    "id": "C1",
+                    "must_be_true": "The total of the fees is 95",
+                    "expected": "40 + 55",
+                    "first_reading_found_a_failure": "read for C1",
+                    "second_reading_did_not_confirm_it": "B4 shows 95",
+                    "critical": True,
+                }
+            ],
+        )
+        (open_point,) = [
+            entry for entry in examiner.evidence(result) if "open_because" in entry
+        ]
+        self.assertEqual(
+            (
+                open_point["status"],
+                open_point["evidence"],
+                open_point["second_reading"],
+            ),
+            ("not_proven", "read for C1", "B4 shows 95"),
+        )
+        self.assertEqual(examiner.proven_critical(result), 0)
+        self.assertTrue(result.record()["verdicts"][0]["disputed"])
         # The second reader receives the requirement, the evidence and the observation.
         sent = json.loads(model.seen[1][1][1]["content"])
         self.assertEqual(sent["requirement"]["id"], "C1")
@@ -536,6 +598,9 @@ class JudgementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [verdict.status for verdict in result.verdicts], ["failed", "not_proven"]
         )
+        self.assertEqual(
+            [verdict.disputed for verdict in result.verdicts], [False, True]
+        )
         self.assertEqual(result.state, "failed")
 
     async def test_a_second_reader_that_cannot_answer_confirms_nothing(self) -> None:
@@ -544,6 +609,9 @@ class JudgementTests(unittest.IsolatedAsyncioTestCase):
         )
         result = await self.examine(model)
         self.assertEqual(result.verdicts[0].status, "not_proven")
+        # The failure the judge found stands unconfirmed: an open check.
+        self.assertTrue(result.verdicts[0].disputed)
+        self.assertEqual(result.verdicts[0].evidence, "read for C1")
         self.assertEqual(result.state, "partial")
 
     async def test_a_what_if_runs_through_the_instrument_and_returns_text(self) -> None:
