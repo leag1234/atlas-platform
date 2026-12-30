@@ -34,6 +34,27 @@ class Scores(BaseModel):
     scores: list[Score]
 
 
+# What the embedding service takes in one request (gateway_cpu.validate_texts).
+BATCH_TEXTS = 32
+BATCH_CHARS = 128_000
+
+
+def batches(texts: list[str]) -> list[list[str]]:
+    """The texts in order, in requests the service accepts. A text over the
+    limit on its own goes alone: the service says what is wrong with it."""
+    found: list[list[str]] = [[]]
+    size = 0
+    for text in texts:
+        if found[-1] and (
+            len(found[-1]) == BATCH_TEXTS or size + len(text) > BATCH_CHARS
+        ):
+            found.append([])
+            size = 0
+        found[-1].append(text)
+        size += len(text)
+    return found
+
+
 class Gateway:
     def __init__(self, url: str) -> None:
         self.url = url.rstrip("/")
@@ -73,22 +94,33 @@ class Gateway:
             raise ValueError("gateway_unavailable") from exc
 
     def embed(self, texts: list[str], kind: str) -> tuple[list[list[float]], str]:
-        result = Vectors.model_validate(
-            self.post("embeddings", {"texts": texts, "kind": kind})
-        )
-        dimensions = {len(v) for v in result.vectors}
+        """The vectors of these texts, however many: the service takes them in
+        batches, and a caller holds a document of any length."""
+        vectors: list[list[float]] = []
+        revision = ""
+        for batch in batches(texts):
+            result = Vectors.model_validate(
+                self.post("embeddings", {"texts": batch, "kind": kind})
+            )
+            if len(result.vectors) != len(batch):
+                raise ValueError("invalid_provider_vector")
+            if revision and result.revision != revision:
+                raise ValueError("index_revision")
+            revision = result.revision
+            vectors += result.vectors
+        dimensions = {len(v) for v in vectors}
         if (
-            len(result.vectors) != len(texts)
+            len(vectors) != len(texts)
             or len(dimensions) != 1
             or any(
                 not 1 <= len(v) <= 1024
                 or not any(v)
                 or not all(math.isfinite(x) for x in v)
-                for v in result.vectors
+                for v in vectors
             )
         ):
             raise ValueError("invalid_provider_vector")
-        return result.vectors, result.revision
+        return vectors, revision
 
     def scores(self, question: str, chunks: list[Chunk]) -> dict[str, float]:
         result = Scores.model_validate(
