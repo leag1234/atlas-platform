@@ -605,9 +605,13 @@ async def stream_quality(
             # turn that fitted before, and only while the bounded 3000-token
             # recovery stays affordable: a widened attempt can end empty with
             # finish_reason=length after spending all of it on reasoning.
+            # Nor beyond what the model may write in one call, when that is known:
+            # the provider refuses the whole request (HTTP 400).
+            capability = policy.config[role]["capabilities"][model]
             widened = min(
                 current.max_tokens + REASONING_OUTPUT_TOKENS[current.reasoning_effort],
-                policy.config[role]["capabilities"][model]["context"] - incoming,
+                capability["context"] - incoming,
+                capability.get("output", capability["context"]),
             )
             if (
                 widened > current.max_tokens

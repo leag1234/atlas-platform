@@ -3,6 +3,7 @@
 from collections.abc import AsyncGenerator
 from decimal import Decimal
 import json
+from typing import Any
 import os
 import tempfile
 import unittest
@@ -356,6 +357,34 @@ class QualityTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(final["reasoning_retried"])
         self.assertEqual(final["reasoning_effort"], "none")
         self.assertEqual(final["text"], "Recovered answer.")
+
+    def limited(self, model: str, output: int) -> Any:
+        """The routing with another output limit for a model."""
+        import yaml
+
+        read = yaml.safe_load
+
+        def changed(text: Any) -> Any:
+            value = read(text)
+            for role in (value.get("serverless") or {}).values():
+                if model in role.get("capabilities", {}):
+                    self.assertEqual(role["capabilities"][model]["output"], 16384)
+                    role["capabilities"][model]["output"] = output
+            return value
+
+        return patch.object(yaml, "safe_load", changed)
+
+    async def test_the_extra_room_stays_within_what_the_model_may_write(self) -> None:
+        for asked, sent in ((5500, 6000), (3000, 5000)):
+            with self.subTest(asked=asked):
+                with self.limited("qwen3.5-397b-a17b", 6000):
+                    attempts, _ = await self.run_quality(
+                        configured({"qwen3.5-397b-a17b": "low"}),
+                        [result("Answer.", 10)],
+                        profile="atlas-qwen",
+                        max_tokens=asked,
+                    )
+                self.assertEqual(attempts[0].max_tokens, sent)
 
     async def test_recovered_answer_keeps_later_turns_off(self) -> None:
         attempts, final = await self.run_quality(
