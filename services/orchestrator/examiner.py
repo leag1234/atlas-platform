@@ -6,8 +6,8 @@
 2. When the turn ends, code describes every delivered file without judging it
    (examiner_observe.observe: the observation). The files the person provided
    to the work are read too, as given data in a section of their own
-   (Material): the exam writer knows them by name only, the judge and the
-   second reader read their text, bounded, and nobody judges them.
+   (Material): the exam writer knows them by name only, the judge reads
+   their text, bounded, and nobody judges them.
 3. A model of another family than the writer judges each check of the exam by
    reading the observation; it may use the files through instruments, by
    structured actions only (a workbook what-if, steps on a web page, a look at
@@ -15,13 +15,9 @@
    proven, failed or not_proven with its evidence (judge). A judge that
    reaches its last round, or the last call its time affords, without having
    concluded is asked for its verdicts alone, on what it has gathered.
-4. Every failure is read again by a second reader, who can confirm it or cast
-   doubt on it and can never turn it into a proof: confirmed, the check is
-   failed; overturned or unclear (or a second reading that could not be
-   made), the check is not_proven and disputed (Verdict.disputed), with the
-   judge's evidence and the second reader's reason both kept. Measured on the
-   product's first governed turns: the second reader confirmed 13 failures
-   and overturned 2, both real failures.
+4. A failure the judge finds is a failure: it is sent back for a repair like any
+   other. A second reading of each failure was measured over 186 examinations: it
+   avoided no false alarm and contested real failures, so none is made.
 5. A check that could not run is not_proven, never proven: a refused or failed
    model call, an instrument that is not available, a privacy level that
    allows no independent model. A call that failed is made once more when
@@ -34,8 +30,7 @@
 
 Overall (overall): failed when a critical check failed or nothing was
 delivered although a deliverable was asked; partial when a non-critical check
-failed, a critical one is not proven or any check is disputed; proven
-otherwise. Two more states say
+failed or a critical one is not proven; proven otherwise. Two more states say
 that nothing was judged: not_proven (no exam could be written) and
 not_applicable (no file was asked and none delivered: lot 1 examines files).
 The exam's checks about the written reply are judged apart, on the reply's
@@ -59,9 +54,7 @@ messages, with your own implementations of the two interfaces:
 Sources of the method: an exam fixed before the work is seen follows the
 separation of test writing from implementation (test-first acceptance
 criteria); judging on tool output rather than on the writer's own belief
-follows CRITIC (Gou et al. 2024); the second reader of a failure follows the
-screen-then-confirm cascade already used for source faithfulness
-(source_faithfulness.py).
+follows CRITIC (Gou et al. 2024).
 """
 
 from __future__ import annotations
@@ -79,12 +72,10 @@ from typing import Any, Literal, Protocol, cast, get_args
 
 Status = Literal["proven", "failed", "not_proven"]
 State = Literal["proven", "partial", "failed", "not_proven", "not_applicable"]
-Role = Literal["exam", "audit", "judge", "confirm", "look"]
-Decision = Literal["confirmed", "overturned", "unclear"]
+Role = Literal["exam", "audit", "judge", "look"]
 # The actions a judge may make, one per round.
 Action = Literal["what_if", "app", "look", "read"]
 STATUSES = get_args(Status)
-DECISIONS = get_args(Decision)
 ACTIONS = get_args(Action)
 
 # Rounds of the judge: each action and the final verdicts take one.
@@ -95,7 +86,7 @@ MAX_MESSAGES = 30
 MESSAGE_CHARACTERS = 8000
 EXAM_TOKENS = 6000
 JUDGE_TOKENS = 6000
-CONFIRM_TOKENS = 3000
+ANSWER_TOKENS = 3000
 LOOK_TOKENS = 900
 # One model call never waits longer; the whole judgement has its own deadline.
 CALL_SECONDS = 120.0
@@ -114,17 +105,13 @@ WHOLE_TOKENS = 6000
 STANDING_RESULT = "standing_result"
 # The reason of a result when nothing exists to examine and no file is asked.
 NOTHING_TO_EXAMINE = "nothing_to_examine"
-# Kept of the judgement's time for the second reading of its failures.
-CONFIRM_RESERVE_SECONDS = 30.0
 ACTION_SECONDS = 90.0
 JUDGE_SECONDS = 900.0
 OBSERVE_SECONDS = 120.0
 # What an action returns to the judge, and what is kept of texts in the record.
 OUTPUT_CHARACTERS = 6000
 EVIDENCE_CHARACTERS = 500
-REASON_CHARACTERS = 400
 SUMMARY_CHARACTERS = 600
-CONFIRM_OUTPUT_CHARACTERS = 6000
 MAX_EDITS = 50
 MAX_READS = 50
 MAX_STEPS = 30
@@ -251,21 +238,6 @@ How to judge:
 GRADE_SYS = _GRADE_ACTIONS + _GRADE_VERDICTS
 GRADE_AND_READ_SYS = _GRADE_ACTIONS + READ_ACTION + _GRADE_VERDICTS
 
-CONFIRM_SYS = """A grader concluded that a delivered result FAILS one requirement of an exam. You are the second \
-reader, from another team. You receive the person's messages, the requirement, the grader's evidence, and the full \
-observation of the delivered files. Decide whether a careful human tester would report this failure to the person.
-Judge the result against the person's request: the requirement's "expected" is a guide, not the reference.
-
-Reply with one JSON object: {"decision": "confirmed|overturned|unclear", "reason": "..."}
-- "confirmed": the observation positively shows the requirement is not met (wrong value, missing part after reading
-  everything, behaviour that does not follow). Quote what shows it.
-- "overturned": the requirement is in fact met in the observation, or the failure rests only on form the person
-  never asked for (a label, a name, an accent, a layout, a language, an element type), or on a search that missed
-  what the observation shows. Quote what meets it. Also when the expectation itself is wrong or stricter than the
-  person's words (a value the situation makes impossible, a rounding the situation requires, an equivalent form of
-  the same result) and the file gives what the person asked: quote the person's words and the file's value.
-- "unclear": the observation does not let you decide."""
-
 ANSWER_SYS = """You grade the written reply an assistant sent to a person against the requirements an exam \
 holds for that reply. The exam was written from the person's messages before the work existed. You receive the \
 person's messages, the requirements, the names of the delivered files and the reply.
@@ -283,7 +255,7 @@ EARLIER_NOTE = (
     "delivered again since: described as they were then; no action reaches them)"
 )
 # The head of the section that holds the files the person provided to the
-# work (Material), in the observation the judge and the second reader read.
+# work (Material), in the observation the judge reads.
 MATERIAL_NOTE = (
     "MATERIAL PROVIDED BY THE PERSON (files the person gave to the work, read "
     "as they stood before this turn: given data to compare the delivered files "
@@ -353,9 +325,8 @@ class Reply:
 
 class ModelCaller(Protocol):
     """One model call. The role says who is asked: "exam" and "judge" go to a
-    model of another family than the writer of the work, "audit" and
-    "confirm" to the second reader (a third family when there is one), "look"
-    to a vision model (its user message holds a text part and an image part).
+    model of another family than the writer of the work, "audit" to a second
+    model (of a third family when there is one), "look" to a vision model (its user message holds a text part and an image part).
     Every role but "look" must answer one JSON object. Raises on any failure
     (Unavailable when the call may not be made at all): a failure is recorded
     with its cause and never yields "proven". A caller that raises OutputCut
@@ -631,23 +602,10 @@ class Material:
 
 
 @dataclass
-class SecondReading:
-    decision: Decision
-    reason: str = ""
-
-
-@dataclass
 class Verdict:
     id: str
     status: Status
     evidence: str = ""
-    # The judge's own status when the second reader changed it.
-    first_status: Status | None = None
-    second_reader: SecondReading | None = None
-    # True when the judge found a failure that the second reader did not
-    # confirm: the check is not proven, never proven, and both readings are
-    # kept (evidence: the judge's; second_reader.reason: the second reader's).
-    disputed: bool = False
 
 
 @dataclass
@@ -709,11 +667,6 @@ def counts(result: Result) -> dict[str, Any]:
         status: sum(1 for verdict in result.verdicts if verdict.status == status)
         for status in STATUSES
     }
-    readings = [
-        verdict.second_reader
-        for verdict in result.verdicts
-        if verdict.second_reader is not None
-    ]
     return {
         "state": result.state,
         "checks": len(result.verdicts),
@@ -730,16 +683,6 @@ def counts(result: Result) -> dict[str, Any]:
             else 0
         ),
         "audited": bool(result.exam is not None and result.exam.audited),
-        "disputed": sum(1 for verdict in result.verdicts if verdict.disputed),
-        "second_reader_confirmed": sum(
-            1 for reading in readings if reading.decision == "confirmed"
-        ),
-        "second_reader_overturned": sum(
-            1 for reading in readings if reading.decision == "overturned"
-        ),
-        "second_reader_unclear": sum(
-            1 for reading in readings if reading.decision == "unclear"
-        ),
         "rounds": len(result.rounds),
         "missing_verdicts_asked": result.missing_verdicts_asked,
         "missing_verdicts_given": result.missing_verdicts_given,
@@ -941,7 +884,7 @@ async def write_exam(
     provided: Sequence[str] = (),
 ) -> Exam | None:
     """The exam, written from the person's messages alone and audited against
-    them by the second reader. None when it could not be written; when only
+    them by a second model. None when it could not be written; when only
     the audit failed, the draft stands (and the failed call is recorded).
     provided names the files the person gave to the work: the exam writer and
     the auditor are told that they exist, by name only."""
@@ -1033,23 +976,18 @@ def judged(result: Result) -> bool:
 
 
 def overall(exam: Exam | None, verdicts: Sequence[Verdict]) -> State:
-    """failed: a critical check failed; partial: a non-critical check failed,
-    a critical one is not proven, or a check is disputed (a failure was found
-    and not confirmed: an open check, critical or not, never a proof);
-    proven otherwise. When no check could be established either way (no
-    verdict, or every one not proven without any failure found), nothing is
+    """failed: a critical check failed; partial: a non-critical check failed
+    or a critical one is not proven; proven otherwise. When no check could be
+    established either way (no verdict, or every one not proven), nothing is
     proven: not_proven."""
-    if exam is None or all(
-        v.status == "not_proven" and not v.disputed for v in verdicts
-    ):
+    if exam is None or all(v.status == "not_proven" for v in verdicts):
         return "not_proven"
     critical = {check.id for check in exam.checks if check.critical}
     if any(v.status == "failed" and v.id in critical for v in verdicts):
         return "failed"
-    if (
-        any(v.status == "failed" for v in verdicts)
-        or any(v.disputed for v in verdicts)
-        or any(v.status == "not_proven" and v.id in critical for v in verdicts)
+    if any(
+        v.status == "failed" or (v.status == "not_proven" and v.id in critical)
+        for v in verdicts
     ):
         return "partial"
     return "proven"
@@ -1084,8 +1022,8 @@ def definition_of_done(exam: Exam) -> list[dict[str, Any]]:
 
 def failures(result: Result) -> list[dict[str, Any]]:
     """The failed checks of a result, each with what was expected and what
-    was observed (the judge's evidence and the second reader's reason): what
-    goes back to the writer for a repair."""
+    was observed (the judge's evidence): what goes back to the writer for a
+    repair."""
     if result.exam is None:
         return []
     by_id = {check.id: check for check in result.exam.checks}
@@ -1094,54 +1032,12 @@ def failures(result: Result) -> list[dict[str, Any]]:
         check = by_id.get(verdict.id)
         if verdict.status != "failed" or check is None:
             continue
-        reading = verdict.second_reader
         found.append(
             {
                 "id": check.id,
                 "must_be_true": check.statement,
                 "expected": check.expected,
                 "observed": verdict.evidence,
-                **(
-                    {"second_reader": reading.reason}
-                    if reading is not None and reading.reason
-                    else {}
-                ),
-                "critical": check.critical,
-            }
-        )
-    return found
-
-
-# Why a disputed check is open, as the reply's writer and the next turn read it.
-DISPUTED = (
-    "a first reading found that this check fails, a second reading did not "
-    "confirm it: the examination could not settle it"
-)
-
-
-def disputed(result: Result) -> list[dict[str, Any]]:
-    """The disputed checks of a result, each with its two readings: what the
-    judge observed when it found the failure and what the second reader
-    answered. What goes back to the writer as a check the examination could
-    not settle."""
-    if result.exam is None:
-        return []
-    by_id = {check.id: check for check in result.exam.checks}
-    found: list[dict[str, Any]] = []
-    for verdict in result.verdicts:
-        check = by_id.get(verdict.id)
-        if not verdict.disputed or check is None:
-            continue
-        reading = verdict.second_reader
-        found.append(
-            {
-                "id": check.id,
-                "must_be_true": check.statement,
-                "expected": check.expected,
-                "first_reading_found_a_failure": verdict.evidence,
-                "second_reading_did_not_confirm_it": reading.reason
-                if reading is not None
-                else "",
                 "critical": check.critical,
             }
         )
@@ -1178,17 +1074,6 @@ def evidence(result: Result) -> list[dict[str, Any]]:
             "critical": by_id[verdict.id].critical,
             "status": verdict.status,
             "evidence": verdict.evidence,
-            # A disputed check is an open point: both readings are given.
-            **(
-                {
-                    "open_because": DISPUTED,
-                    "second_reading": verdict.second_reader.reason
-                    if verdict.second_reader is not None
-                    else "",
-                }
-                if verdict.disputed
-                else {}
-            ),
         }
         for verdict in result.verdicts
         if verdict.id in by_id
@@ -1223,7 +1108,7 @@ async def judge_answer(
         usage,
         "judge",
         _system(ANSWER_SYS, json.dumps(payload, ensure_ascii=False)),
-        CONFIRM_TOKENS,
+        ANSWER_TOKENS,
         min(CALL_SECONDS, seconds),
     )
     cause = usage.failed[-1].cause if len(usage.failed) > before else "no verdict given"
@@ -1519,44 +1404,6 @@ def _earlier_text(earlier: Sequence[FileObservation]) -> str:
     )
 
 
-async def _confirm(
-    said: list[str],
-    check: Check,
-    verdict: Verdict,
-    observation: str,
-    outputs: str,
-    model: ModelCaller,
-    usage: Usage,
-    seconds: float,
-) -> SecondReading:
-    payload = {
-        "person_messages": said,
-        "requirement": asdict(check),
-        "grader_evidence": verdict.evidence,
-        "observation": observation,
-        "grader_round_outputs": outputs[-CONFIRM_OUTPUT_CHARACTERS:],
-    }
-    before = len(usage.failed)
-    reply = await _ask(
-        model,
-        usage,
-        "confirm",
-        _system(CONFIRM_SYS, json.dumps(payload, ensure_ascii=False)),
-        CONFIRM_TOKENS,
-        min(CALL_SECONDS, seconds),
-        again=seconds,
-    )
-    if reply is None:
-        cause = usage.failed[-1].cause if len(usage.failed) > before else "failed"
-        return SecondReading("unclear", "second reader unavailable: " + cause)
-    value = json_object(reply) or {}
-    decision = value.get("decision")
-    return SecondReading(
-        cast(Decision, decision) if decision in DECISIONS else "unclear",
-        _text(value.get("reason") or "", REASON_CHARACTERS),
-    )
-
-
 def _rounds_left(remaining: int) -> str:
     """What every message to the judge ends with: the rounds it still has."""
     return f"\n[{remaining} round(s) left" + (
@@ -1588,8 +1435,7 @@ async def judge(
     completed once, within the same rounds and time: the judge is told which
     ones, and only what is still missing after that is not proven. The last
     call the rounds or the time afford asks for the verdicts alone, when the
-    judge has not concluded by then. Every failure is read again by the
-    second reader. Never raises."""
+    judge has not concluded by then. Never raises."""
     from services.orchestrator.examiner_observe import unread_text
 
     said = person_messages(messages)
@@ -1598,11 +1444,6 @@ async def judge(
 
     def left() -> float:
         return seconds - (time.monotonic() - started)
-
-    def spare() -> float:
-        """The time the judge itself still has: the second reading of the
-        failures keeps its own."""
-        return left() - min(CONFIRM_RESERVE_SECONDS, seconds / 4)
 
     text = observation.text()
     shown = text + _earlier_text(earlier)
@@ -1638,7 +1479,7 @@ async def judge(
         """Whether this round is the last call: no round follows it, or
         another round like the one before would leave no time for one."""
         return index > 0 and (
-            index == rounds - 1 or spare() - took < max(RETRY_SECONDS, called)
+            index == rounds - 1 or left() - took < max(RETRY_SECONDS, called)
         )
 
     def after(index: int) -> int:
@@ -1647,7 +1488,7 @@ async def judge(
 
     for index in range(rounds):
         before = len(usage.failed)
-        room = spare()
+        room = left()
         last = ""
         if closes(index):
             ending = [check.id for check in checks if check.id not in given]
@@ -1729,7 +1570,7 @@ async def judge(
                     or requested
                     or last
                     or remaining < 1
-                    or spare() < RETRY_SECONDS
+                    or left() < RETRY_SECONDS
                 ):
                     break
                 # The step is completed, not accepted as it is: the same
@@ -1754,7 +1595,7 @@ async def judge(
         time_left = min(
             ACTION_SECONDS,
             left(),
-            max(RETRY_SECONDS, spare() - max(RETRY_SECONDS, called)),
+            max(RETRY_SECONDS, left() - max(RETRY_SECONDS, called)),
         )
         if isinstance(step.get("what_if"), dict):
             output = await _what_if(
@@ -1792,7 +1633,6 @@ async def judge(
         )
     if not concluded and not stopped:
         stopped = "the judge did not conclude"
-    outputs = "\n".join(item.output for item in done)
     verdicts: list[Verdict] = []
     for check in checks:
         raw = given.get(check.id)
@@ -1809,25 +1649,6 @@ async def judge(
                 _text(raw.get("evidence") or "", EVIDENCE_CHARACTERS),
             )
         )
-    failed = [verdict for verdict in verdicts if verdict.status == "failed"]
-    by_id = {check.id: check for check in checks}
-    readings = await asyncio.gather(
-        *(
-            _confirm(
-                said, by_id[verdict.id], verdict, shown, outputs, model, usage, left()
-            )
-            for verdict in failed
-        )
-    )
-    for verdict, reading in zip(failed, readings):
-        verdict.second_reader = reading
-        verdict.first_status = "failed"
-        if reading.decision != "confirmed":
-            # The second reader confirms a failure or casts doubt on it; it
-            # never turns one into a proof (its own reading may be the wrong
-            # one). The judge's evidence stays with the verdict.
-            verdict.status = "not_proven"
-            verdict.disputed = True
     completed = (len(requested), sum(name in given for name in requested))
     closed = (len(ending), sum(name in given for name in ending))
     return verdicts, summary or stopped, done, could_not_run, completed, closed
@@ -1917,14 +1738,14 @@ def conclude(
 def with_refusals(
     exam: Exam, verdicts: Sequence[Verdict], refused: Mapping[str, str]
 ) -> None:
-    """Complete the evidence of a failed or disputed check about a file the
+    """Complete the evidence of a failed check about a file the
     project refuses with the reason, when the judge did not quote it: what is
     sent back for a repair then says what to correct. A check is about the
     file when it, or its evidence, names it."""
     by_id = {check.id: check for check in exam.checks}
     for verdict in verdicts:
         check = by_id.get(verdict.id)
-        if check is None or not (verdict.status == "failed" or verdict.disputed):
+        if check is None or verdict.status != "failed":
             continue
         about = "\n".join((check.statement, check.expected, verdict.evidence))
         for name, reason in refused.items():
@@ -1959,7 +1780,7 @@ async def examine(
     observations of files delivered after earlier messages and not delivered
     again. usage: the calls already made for this examination. material: the
     files the person provided to the work, already read (given data shown to
-    the judge and the second reader in a section of the observation).
+    the judge in a section of the observation).
     versions: the versions the project held of the delivered files
     (file_versions.FileVersions), listed in the observation and read by the
     judge's "read" action."""

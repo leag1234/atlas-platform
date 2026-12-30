@@ -16,27 +16,27 @@ existing check layers read to stand aside (governs).
   (Examination._provided) and told to the exam writer; their text is read
   from the project's store when a judgement is about to run
   (Examination.material: a few files, those the person's messages name
-  first, each bounded, within MATERIAL_SECONDS) and shown to the judge and
-  the second reader as given data, never as a deliverable. It follows the
+  first, each bounded, within MATERIAL_SECONDS) and shown to the judge
+  as given data, never as a deliverable. It follows the
   privacy level as the delivered files do: it travels only in the calls
   that carry them, and nothing is read for a turn limited to owned servers.
 - When the work has ended and its files are saved, the delivered files are
   described while the workspace still exists (Examination.observe), within
   ATLAS_EXAMINER_OBSERVE_SECONDS and never beyond the turn's own time. This
   is the only time the examiner adds before the answer.
-- The judgement and the second reading run after the turn, in a task that
-  outlives the request (the pattern of session_updates.schedule: a named
-  task held in a module set until done), with its own deadline. A failed or
+- The judgement runs after the turn, in a task that outlives the request (the
+  pattern of session_updates.schedule: a named task held in a module set
+  until done), with its own deadline. A failed or
   stopped turn is examined too: nothing delivered is a result. A turn the
   person cancelled is not.
 - The result goes to the examiner's store (examiner_store.py) and one
   "examiner" event with counts only goes to the journal.
 
 Independence: the exam writer and the judge use a profile of another model
-family than the turn's own profile; the second reader (audit of the exam,
-confirmation of a failure) uses a third family when one exists. The two
-profiles are declared in the gateway's routing (roles "examiner" and
-"examiner_second" of picture_roles in services/model-gateway/routing.yaml)
+family than the turn's own profile; the audit of the exam uses a third family
+when one exists. The two profiles are declared in the gateway's routing (roles
+"examiner" and "examiner_second" of picture_roles in
+services/model-gateway/routing.yaml)
 and an instance may name others (ATLAS_EXAMINER_PROFILE,
 ATLAS_EXAMINER_SECOND_PROFILE). A turn limited to owned servers (Strict, or Enhanced
 without the pseudonymiser) has one model only: no call is made, nothing is
@@ -252,8 +252,8 @@ def declared(role: str) -> str:
 
 
 def independent_profiles(writer: str | None) -> tuple[str | None, str | None]:
-    """The judge's profile and the second reader's: the judge's is of another
-    family than the writer's; the second reader's of a third family when one
+    """The judge's profile and the auditor's: the judge's is of another
+    family than the writer's; the auditor's of a third family when one
     is served here, else the judge's own. (None, None) when no profile of
     another family than the writer's exists."""
     from packages.profiles import PROFILES, accepted_profile, enabled_hidden_profiles
@@ -363,8 +363,7 @@ class GatewayCaller:
             # Owned servers answer every profile with one model: no independent
             # reader exists, and no content leaves for a shared provider.
             raise Unavailable("privacy_level")
-        second = role == "audit" or role == "confirm"
-        profile = self.second_profile if second else self.judge_profile
+        profile = self.second_profile if role == "audit" else self.judge_profile
         if profile is None:
             raise Unavailable("no_independent_profile")
         reads_files = role != "exam" and role != "audit"
@@ -1407,3 +1406,6 @@ async def idle() -> None:
     """Wait for the judgements in flight (tests, an orderly stop)."""
     while tasks:
         await asyncio.gather(*list(tasks), return_exceptions=True)
+        # A finished task leaves the set in a callback of its own: without a
+        # yield, gathering finished ones alone never lets it run.
+        await asyncio.sleep(0)

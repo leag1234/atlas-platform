@@ -333,7 +333,6 @@ class ShadowTurnTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(off.item.state, shadow.item.state)
         (event,) = shadow.events
         self.assertEqual((event["state"], event["critical_failed"]), ("failed", 1))
-        self.assertEqual(event["second_reader_confirmed"], 1)
 
     async def test_a_strict_project_sends_nothing_and_proves_nothing(self) -> None:
         off = await run_turn(None, level="strict")

@@ -418,18 +418,6 @@ class ProvidedMaterialTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome.events[-1]["provided_files"], 1)
         self.assertEqual((outcome.item.state, outcome.terminal), ("done", "completed"))
 
-    async def test_the_second_reader_reads_it_too(self) -> None:
-        outcome = await run_turn(
-            "govern",
-            stopped="wall_clock",
-            versions=[WRONG],
-            asked=FROM_NOTES,
-            provided={NOTES: MINUTES},
-        )
-        confirmed = read_by(outcome, examiner.CONFIRM_SYS)
-        self.assertIn(SECTION, confirmed)
-        self.assertIn("water butts", confirmed)
-
     async def test_a_provided_file_that_cannot_be_read_is_said(self) -> None:
         outcome = await run_turn(
             "govern",

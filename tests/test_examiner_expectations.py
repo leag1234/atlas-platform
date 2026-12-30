@@ -1,5 +1,5 @@
 """An exam's expected value is itself examined: by the audit before the work
-is judged, and by the second reader before a failure stands (examiner.py)."""
+is judged (examiner.py)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import unittest
 from typing import Any
 
 from services.orchestrator import examiner
-from services.orchestrator.examiner import Check, Delivered, Exam, Result, Usage
+from services.orchestrator.examiner import Check, Delivered, Exam, Usage
 
 from test_examiner import FakeInstruments, FakeModel, verdicts
 
@@ -105,85 +105,20 @@ class AuditedExpectationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(done["expected"], SOUND)
 
 
-class SecondReadingTests(unittest.IsolatedAsyncioTestCase):
-    async def examine(self, model: FakeModel, coaches: int, formula: str) -> Result:
-        return await examiner.examine(
+class WrongResultTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_wrong_result_fails_and_goes_back(self) -> None:
+        model = FakeModel(judge=[verdicts(C1="failed")])
+        result = await examiner.examine(
             MESSAGES,
-            [Delivered("outing.xlsx", outing_workbook(formula), 1)],
+            [Delivered("outing.xlsx", outing_workbook("=ROUNDDOWN(B1/B2,0)"), 1)],
             model,
-            FakeInstruments(computed={("Outing", "B3"): coaches}),
+            FakeInstruments(computed={("Outing", "B3"): 2}),
             exam=exam(NAIVE),
         )
-
-    async def test_a_failure_the_second_reader_overturns_is_disputed(self) -> None:
-        reason = "The person asks how many coaches to book: B3 gives 3, 2.4 cannot be"
-        model = FakeModel(
-            judge=[verdicts(C1="failed")],
-            confirm=[{"decision": "overturned", "reason": reason}],
-        )
-        result = await self.examine(model, 3, "=ROUNDUP(B1/B2,0)")
-        (verdict,) = result.verdicts
-        # The second reader casts doubt on the failure; it never proves the
-        # check: its own reading may be the wrong one.
-        self.assertEqual(
-            (verdict.status, verdict.first_status, verdict.disputed),
-            ("not_proven", "failed", True),
-        )
-        assert verdict.second_reader is not None
-        self.assertEqual(verdict.second_reader.reason, reason)
-        self.assertEqual(result.state, "partial")
-        # It does not go back as a failure, but as a check nobody settled,
-        # with both readings: the writer verifies it against the request.
-        self.assertEqual(examiner.failures(result), [])
-        (doubt,) = examiner.disputed(result)
-        self.assertEqual(doubt["first_reading_found_a_failure"], "read for C1")
-        self.assertEqual(doubt["second_reading_did_not_confirm_it"], reason)
-        self.assertEqual(examiner.counts(result)["second_reader_overturned"], 1)
-
-    async def test_the_second_reader_has_what_it_needs_to_judge_the_expectation(
-        self,
-    ) -> None:
-        model = FakeModel(
-            judge=[verdicts(C1="failed")],
-            confirm=[{"decision": "overturned", "reason": "B3 gives 3"}],
-        )
-        await self.examine(model, 3, "=ROUNDUP(B1/B2,0)")
-        role, messages = model.seen[1]
-        self.assertEqual(role, "confirm")
-        self.assertEqual(messages[0]["content"], examiner.CONFIRM_SYS)
-        sent = json.loads(messages[1]["content"])
-        # The person's own words, the expectation as the exam holds it, what the
-        # judge said and what the file holds.
-        self.assertEqual(sent["person_messages"], MESSAGES)
-        self.assertEqual(sent["requirement"]["expected"], NAIVE)
-        self.assertEqual(sent["grader_evidence"], "read for C1")
-        self.assertIn("B3: =ROUNDUP(B1/B2,0)   => 3", sent["observation"])
-
-    async def test_a_wrong_result_still_fails_and_goes_back_with_both_readings(
-        self,
-    ) -> None:
-        reason = "B3 gives 2: 20 pupils would stay behind"
-        model = FakeModel(
-            judge=[verdicts(C1="failed")],
-            confirm=[{"decision": "confirmed", "reason": reason}],
-        )
-        result = await self.examine(model, 2, "=ROUNDDOWN(B1/B2,0)")
         self.assertEqual(result.state, "failed")
         (failure,) = examiner.failures(result)
         self.assertEqual(failure["id"], "C1")
-        self.assertEqual(failure["second_reader"], reason)
         self.assertEqual(failure["observed"], "read for C1")
-
-    async def test_a_second_reader_that_cannot_tell_proves_nothing(self) -> None:
-        model = FakeModel(
-            judge=[verdicts(C1="failed")],
-            confirm=[{"decision": "unclear", "reason": "no coach count in the file"}],
-        )
-        result = await self.examine(model, 3, "=ROUNDUP(B1/B2,0)")
-        self.assertEqual(result.verdicts[0].status, "not_proven")
-        self.assertTrue(result.verdicts[0].disputed)
-        self.assertEqual(examiner.failures(result), [])
-        self.assertEqual(result.state, "partial")
 
 
 if __name__ == "__main__":
