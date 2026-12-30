@@ -270,6 +270,50 @@ class RepositoryImportTests(unittest.TestCase):
             )
         self.assertEqual(getattr(replay.exception, "status", None), 410)
 
+    def test_the_cost_of_a_turn_is_changed_by_the_operator_for_who_follows_it(
+        self,
+    ) -> None:
+        from services.retrieval.project_install import set_turn_cost
+        import psycopg
+
+        def limits() -> tuple[float, float, int]:
+            with psycopg.connect(self.case.admin_dsn) as db:
+                row = db.execute(
+                    "SELECT (i.ceilings#>>'{quotas,per_turn,cost_eur}')::float,(o.policy#>>'{quotas,per_turn,cost_eur}')::float,o.revision FROM atlas_projects.installation i, atlas_projects.organizations o WHERE o.org_id=%s",
+                    (self.case.org,),
+                ).fetchone()
+            assert row is not None
+            return row[0], row[1], row[2]
+
+        def organization(cost: float) -> None:
+            with psycopg.connect(self.case.admin_dsn) as db:
+                db.execute(
+                    "UPDATE atlas_projects.organizations SET policy=jsonb_set(policy,'{quotas,per_turn,cost_eur}',to_jsonb(%s::float)) WHERE org_id=%s",
+                    (cost, self.case.org),
+                )
+
+        first = limits()[0]
+        organization(first)
+        before = limits()
+        with self.assertRaises(ValueError):
+            set_turn_cost(self.case.app_dsn, first - 0.5)
+        self.assertEqual(limits(), before)
+        previous, changed = set_turn_cost(self.case.admin_dsn, first - 0.5)
+        self.assertEqual((previous, changed > 0), (first, True))
+        changed_to = (first - 0.5, first - 0.5, before[2] + 1)
+        self.assertEqual(limits(), changed_to)
+        # The same value again changes nothing.
+        self.assertEqual(
+            set_turn_cost(self.case.admin_dsn, changed_to[0]), (changed_to[0], 0)
+        )
+        self.assertEqual(limits(), changed_to)
+        # An organization that chose its own limit keeps it.
+        organization(first / 2)
+        set_turn_cost(self.case.admin_dsn, first)
+        self.assertEqual(limits()[:2], (first, first / 2))
+        with self.assertRaises(ValueError):
+            set_turn_cost(self.case.admin_dsn, -1.0)
+
     def test_connector_enrollment_requires_operator_and_does_not_grant_org_use(
         self,
     ) -> None:
