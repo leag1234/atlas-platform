@@ -15,7 +15,7 @@ from psycopg.types.json import Jsonb
 from packages.session_state import SessionState
 from services.retrieval.project_identity import ProjectError
 from services.retrieval.project_scoped_api import store
-from services.retrieval.project_session_state import SessionStates
+from services.retrieval.project_session_state import RESERVED_EUR, SessionStates
 from services.retrieval.project_transcript import Transcript
 from services.retrieval.project_work import empty_usage
 
@@ -126,6 +126,78 @@ class SessionStorageTests(unittest.TestCase):
             )
             scope.project_data["memory_revision"] += 1
             self.assertEqual(states.eligible(conversation["id"], None), [])
+
+    def test_a_conversation_that_fell_behind_catches_up_in_batches(self) -> None:
+        """Updates that failed leave several long turns: each update reads the
+        oldest ones that fit its call, and reserves enough for them."""
+        policy = deepcopy(self.fixture.policy)
+        policy["quotas"]["stored_bytes"] = 10000000
+        with psycopg.connect(self.fixture.admin_dsn) as db:
+            db.execute(
+                "UPDATE atlas_projects.installation SET ceilings=%s", (Jsonb(policy),)
+            )
+            db.execute(
+                "UPDATE atlas_projects.organizations SET policy=%s WHERE org_id=%s",
+                (Jsonb(policy), self.fixture.org),
+            )
+        with store(self.fixture.app_dsn).scope(
+            self.fixture.identity("editor"), self.fixture.org, self.fixture.project
+        ) as scope:
+            transcript = Transcript(scope)
+            conversation = transcript.create(dict(title="Long orchard survey"))["id"]
+            states = SessionStates(transcript)
+            sizes = (20_000, 20_000, 60_000, 500)
+            asked = []
+            for number, size in enumerate(sizes):
+                identifier = str(uuid4())
+                asked.append(identifier)
+                request: dict[str, Any] = dict(
+                    model="atlas",
+                    org_id=self.fixture.org,
+                    project_id=self.fixture.project,
+                    conversation_id=conversation,
+                    project_action="chat",
+                    file_version_ids=[],
+                    messages=[dict(role="user", content=f"Row {number}?")],
+                    stream=True,
+                )
+                transcript.begin(
+                    dict(request_id=identifier, request=request), identifier
+                )
+                answer = dict(kind="answer", text="p" * size, file_version_id=None)
+                transcript.finish(
+                    dict(
+                        request_id=identifier,
+                        conversation_id=conversation,
+                        state="completed",
+                        content_refs=[answer],
+                        usage=empty_usage(),
+                        error=None,
+                    )
+                )
+            last = dict(request_id=asked[-1], conversation_id=conversation)
+            read = states.read(last)
+            # Two turns fit; the third alone is larger than a batch.
+            self.assertEqual([t["id"] for t in read["turns"]], asked[:2])
+            self.assertEqual([e["turn_id"] for e in read["evidence"]], asked[:2])
+            self.assertEqual(states.read(last)["turns"], read["turns"])
+            self.assertGreater(read["budget_eur"], 0.01)
+            self.assertLessEqual(read["budget_eur"], RESERVED_EUR)
+            nothing = SessionState.empty().model_dump() | dict(
+                resolved_questions=[], replace_plan=False
+            )
+            states.write(
+                dict(
+                    last,
+                    previous_turn_id=None,
+                    represented_turn_ids=asked[:2],
+                    update=nothing,
+                    usage=empty_usage(),
+                )
+            )
+            following = states.read(last)
+            self.assertEqual(following["represented_turn_ids"], asked[:2])
+            self.assertEqual([t["id"] for t in following["turns"]], asked[2:3])
 
     def test_public_answer_then_background_state_transaction(self) -> None:
         import asyncio

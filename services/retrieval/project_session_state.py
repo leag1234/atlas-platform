@@ -14,6 +14,15 @@ from services.retrieval.project_transcript import Transcript
 from services.retrieval.project_work import Work
 
 
+# What one update may reserve. The gateway counts a token per byte before the call,
+# so this holds about 110 KB of turns; the call itself costs a quarter of it or less.
+RESERVED_EUR = 0.05
+# Turns read by one update: the oldest first, at least one. The others wait for the
+# next one, so a conversation that fell behind catches up instead of asking each time
+# for a larger call than the last refused one.
+BATCH_CHARS = 48_000
+
+
 class SessionStates:
     def __init__(self, transcript: Transcript) -> None:
         self.t = transcript
@@ -79,7 +88,7 @@ class SessionStates:
             if turn["action"] == "chat":
                 ceiling = min(ceiling, private["reservation"])
             cap = min(
-                0.01,
+                RESERVED_EUR,
                 max(
                     0,
                     ceiling - turn["usage"]["cost_eur"] - turn["usage"]["unknown_eur"],
@@ -97,29 +106,34 @@ class SessionStates:
                 (Jsonb(private), t.org, t.project, turn["id"]),
             )
         covered = set(snapshot["represented_turn_ids"])
-        evidence = []
+        pending: list[dict[str, Any]] = []
+        evidence: list[dict[str, Any]] = []
+        used = 0
         for value in turns:
             if value["id"] in covered:
                 continue
             source = t.files.row("turn", value["id"])["private"]
-            evidence.append(
-                dict(
-                    turn_id=value["id"],
-                    tool_results=[
-                        dict(
-                            id=r["id"],
-                            tool=r["tool"],
-                            content=r["content"][:4000],
-                            truncated=len(r["content"]) > 4000,
-                        )
-                        for r in source.get("tool_results", [])[-16:]
-                    ],
-                )
+            item = dict(
+                turn_id=value["id"],
+                tool_results=[
+                    dict(
+                        id=r["id"],
+                        tool=r["tool"],
+                        content=r["content"][:4000],
+                        truncated=len(r["content"]) > 4000,
+                    )
+                    for r in source.get("tool_results", [])[-16:]
+                ],
             )
+            used += len(encoded(value)) + len(encoded(item))
+            if pending and used > BATCH_CHARS:
+                break
+            pending.append(value)
+            evidence.append(item)
 
         return dict(
             snapshot,
-            turns=[v for v in turns if v["id"] not in covered],
+            turns=pending,
             session_id=session,
             budget_eur=private.get("state_reservation", {}).get("cap", 0),
             evidence=evidence,
