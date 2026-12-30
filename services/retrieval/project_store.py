@@ -161,6 +161,9 @@ class ScopedProjects:
                 for path in scope.rollback_files:
                     path.unlink(missing_ok=True)
                 raise
+        # Committed: what the transaction let go of leaves the disk.
+        for path in scope.discarded_files:
+            path.unlink(missing_ok=True)
 
 
 class Scope:
@@ -177,6 +180,7 @@ class Scope:
         self.project: dict[str, Any] | None = None
         self.role = ""
         self.rollback_files: list[Path] = []
+        self.discarded_files: list[Path] = []
 
     @property
     def project_id(self) -> str:
@@ -190,6 +194,21 @@ class Scope:
             raise ProjectError(404, "not_found")
         data: dict[str, Any] = self.project["data"]
         return data
+
+    def write_file(self, path: Path, content: bytes) -> None:
+        """Write a new file of the project, durably; a transaction that fails
+        takes it away."""
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with path.open("xb") as stream:
+            self.rollback_files.append(path)
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
 
     def admin(self) -> None:
         if self.member["role"] != "admin":

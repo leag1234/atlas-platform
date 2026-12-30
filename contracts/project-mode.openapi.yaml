@@ -554,6 +554,51 @@ paths:
           $ref: '#/components/responses/Error429'
         '503':
           $ref: '#/components/responses/Error503'
+  /internal/atlas/execution/propose:
+    post:
+      operationId: executionPropose
+      summary: 'Private scoped execution broker: keep the change of a project file until its member answers'
+      security:
+      - ExecutionBroker: []
+        ScopedProjectIdentity: []
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - name: X-Atlas-Execution-Audience
+        in: header
+        required: true
+        schema:
+          const: atlas-retrieval-execution
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExecutionProposal'
+      responses:
+        '200':
+          description: Authoritative transaction result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Proposal'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '410':
+          $ref: '#/components/responses/Error410'
+        '413':
+          $ref: '#/components/responses/Error413'
+        '422':
+          $ref: '#/components/responses/Error422'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
   /internal/atlas/execution/decisions:
     post:
       operationId: executionDecisions
@@ -3790,6 +3835,251 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/CancelRequest'
+  /api/atlas/orgs/{org}/projects/{project}/approvals:
+    get:
+      operationId: get_api_atlas_orgs_org_projects_project_approvals
+      summary: The changes of project files the caller was asked to approve, the latest first
+      x-roles:
+      - viewer
+      - editor
+      - owner
+      parameters:
+      - name: org
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: project
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProposalPage'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '410':
+          $ref: '#/components/responses/Error410'
+        '413':
+          $ref: '#/components/responses/Error413'
+        '416':
+          $ref: '#/components/responses/Error416'
+        '422':
+          $ref: '#/components/responses/Error422'
+        '428':
+          $ref: '#/components/responses/Error428'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '502':
+          $ref: '#/components/responses/Error502'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '504':
+          $ref: '#/components/responses/Error504'
+  /api/atlas/orgs/{org}/projects/{project}/approvals/{approval}:
+    get:
+      operationId: get_api_atlas_orgs_org_projects_project_approvals_approval
+      summary: One change of a project file as it stands, with its deliverable once applied
+      x-roles:
+      - viewer
+      - editor
+      - owner
+      parameters:
+      - name: org
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: project
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: approval
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Proposal'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '410':
+          $ref: '#/components/responses/Error410'
+        '413':
+          $ref: '#/components/responses/Error413'
+        '416':
+          $ref: '#/components/responses/Error416'
+        '422':
+          $ref: '#/components/responses/Error422'
+        '428':
+          $ref: '#/components/responses/Error428'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '502':
+          $ref: '#/components/responses/Error502'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '504':
+          $ref: '#/components/responses/Error504'
+        '206':
+          description: Authorized bytes; one bounded range only, at most effective upload_bytes per range.
+          headers:
+            Cache-Control:
+              schema:
+                const: private, no-store
+            Content-Type:
+              schema:
+                type: string
+            Content-Length:
+              schema:
+                type: integer
+                minimum: 0
+            Content-Range:
+              schema:
+                type: string
+            Accept-Ranges:
+              schema:
+                const: bytes
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+  /api/atlas/orgs/{org}/projects/{project}/approvals/{approval}/content:
+    get:
+      operationId: get_api_atlas_orgs_org_projects_project_approvals_approval_content
+      summary: The exact bytes an approval would write
+      x-roles:
+      - viewer
+      - editor
+      - owner
+      parameters:
+      - name: org
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: project
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: approval
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: Range
+        in: header
+        schema:
+          type: string
+          pattern: ^bytes=[0-9]+-[0-9]*$
+      responses:
+        '200':
+          description: Authorized bytes; one bounded range only, at most effective upload_bytes per range.
+          headers:
+            Cache-Control:
+              schema:
+                const: private, no-store
+            Content-Type:
+              schema:
+                type: string
+            Content-Length:
+              schema:
+                type: integer
+                minimum: 0
+            Content-Range:
+              schema:
+                type: string
+            Accept-Ranges:
+              schema:
+                const: bytes
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '410':
+          $ref: '#/components/responses/Error410'
+        '413':
+          $ref: '#/components/responses/Error413'
+        '416':
+          $ref: '#/components/responses/Error416'
+        '422':
+          $ref: '#/components/responses/Error422'
+        '428':
+          $ref: '#/components/responses/Error428'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '502':
+          $ref: '#/components/responses/Error502'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '504':
+          $ref: '#/components/responses/Error504'
+        '206':
+          description: Authorized bytes; one bounded range only, at most effective upload_bytes per range.
+          headers:
+            Cache-Control:
+              schema:
+                const: private, no-store
+            Content-Type:
+              schema:
+                type: string
+            Content-Length:
+              schema:
+                type: integer
+                minimum: 0
+            Content-Range:
+              schema:
+                type: string
+            Accept-Ranges:
+              schema:
+                const: bytes
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
   /api/atlas/orgs/{org}/projects/{project}/approvals/{approval}/decision:
     post:
       operationId: post_api_atlas_orgs_org_projects_project_approvals_approval_decision
@@ -6789,6 +7079,162 @@ components:
         snapshot_content:
           type: string
       required: [session_id, request_id, generation, operation]
+    ExecutionProposal:
+      type: object
+      additionalProperties: false
+      properties:
+        session_id:
+          type: string
+          format: uuid
+        request_id:
+          type: string
+          format: uuid
+        generation:
+          type: integer
+          minimum: 1
+        effects:
+          type: object
+          additionalProperties: false
+          properties:
+            file_id:
+              type: string
+              format: uuid
+            folder_id:
+              type: string
+              format: uuid
+            path:
+              type: string
+              minLength: 1
+              maxLength: 1024
+              pattern: ^(?!/)(?!.*(?:^|/)\.{1,2}(?:/|$))(?!.*//)(?!.*\\)[^\x00]+$
+            base_version:
+              type: string
+              format: uuid
+            revision:
+              type: integer
+              minimum: 0
+            sha256:
+              type: string
+              pattern: ^[a-f0-9]{64}$
+            size_bytes:
+              type: integer
+              minimum: 0
+          required:
+          - file_id
+          - folder_id
+          - path
+          - base_version
+          - revision
+          - sha256
+          - size_bytes
+        strategy:
+          type: string
+          enum:
+          - created
+          - regenerated
+          - edited_in_place
+        source_version_ids:
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+        content:
+          type: string
+          description: The exact bytes, as base64.
+      required:
+      - session_id
+      - request_id
+      - generation
+      - effects
+      - strategy
+      - source_version_ids
+      - content
+    ProposedChange:
+      type: object
+      additionalProperties: false
+      description: What a change does; its lines when both versions are texts of a bounded length.
+      properties:
+        size_before:
+          type: integer
+          minimum: 0
+        size_after:
+          type: integer
+          minimum: 0
+        added:
+          type: integer
+          minimum: 0
+        removed:
+          type: integer
+          minimum: 0
+        diff:
+          type: string
+        cut:
+          type: boolean
+      required:
+      - size_before
+      - size_after
+    Proposal:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum:
+          - waiting
+          - allowed
+          - denied
+          - expired
+          - replaced
+          - file_changed
+          - rights_changed
+        approval:
+          $ref: '#/components/schemas/Approval'
+        file_id:
+          type: string
+          format: uuid
+        path:
+          type: string
+        sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        request_id:
+          type: string
+          format: uuid
+        conversation_id:
+          type: string
+          format: uuid
+        change:
+          $ref: '#/components/schemas/ProposedChange'
+        deliverable:
+          $ref: '#/components/schemas/Deliverable'
+      required:
+      - id
+      - state
+      - approval
+      - file_id
+      - path
+      - sha256
+      - request_id
+      - conversation_id
+      - change
+    ProposalPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Proposal'
+        next_cursor:
+          type: 'null'
+      required:
+      - items
+      - next_cursor
     ExecutionApprovalIssue:
       type: object
       additionalProperties: false
@@ -9357,6 +9803,10 @@ components:
           - denied
           - expired
           - invalidated
+          - waiting
+          - replaced
+          - file_changed
+          - rights_changed
         consumed_at:
           anyOf:
           - type: string
@@ -11583,6 +12033,8 @@ components:
             format: date-time
             pattern: Z$
           - type: 'null'
+        deliverable:
+          $ref: '#/components/schemas/Deliverable'
       required:
       - accepted
       - consumed_at

@@ -2209,7 +2209,7 @@ class ProjectDeliverableTests(ProjectWorkTests):
         from services.orchestrator.code_tools import WorkTools
         from services.orchestrator.code_worker import perform
         from services.orchestrator.loop import Call
-        from services.orchestrator import file_states
+        from services.orchestrator import file_states, waiting_changes
 
         self.publication_setup()
         acquired = self.acquire()
@@ -2220,6 +2220,7 @@ class ProjectDeliverableTests(ProjectWorkTests):
             self.turn_id,
         )
         decisions: list[bool] = []
+        report: dict[str, Any] = {}
         cards: list[dict[str, Any]] = []
 
         def decide(approval: dict[str, Any], allow: bool) -> None:
@@ -2303,6 +2304,7 @@ class ProjectDeliverableTests(ProjectWorkTests):
                         "regenerated",
                     )
                 )
+                await waiting_changes.look(project, report, 0)
                 replies.append(
                     await publish(
                         "Field_Notes.docx",
@@ -2311,6 +2313,7 @@ class ProjectDeliverableTests(ProjectWorkTests):
                         "edited_in_place",
                     )
                 )
+                await waiting_changes.look(project, report, 0)
                 # The person declines the fourth change: nothing is published,
                 # and the same change is not asked again in this turn.
                 decisions.append(False)
@@ -2324,6 +2327,7 @@ class ProjectDeliverableTests(ProjectWorkTests):
                         "Field_Notes.docx", "# Declined\n\nAgain.\n", "regenerated"
                     )
                 )
+                await waiting_changes.look(project, report, 0)
                 # Another format, and a new deliverable, are new files.
                 replies.append(
                     await publish(
@@ -2344,19 +2348,23 @@ class ProjectDeliverableTests(ProjectWorkTests):
         self.assertEqual([card["action_kind"] for card in cards], ["overwrite"] * 3)
         for declined in replies[3:5]:
             self.assertNotIn("deliverable", declined)
-            self.assertEqual(
-                declined["not_published"]["path"], "Field_Notes.docx", declined
-            )
-            self.assertIn("Nothing was overwritten", declined["note"])
+        declined = replies[4]
+        self.assertEqual(
+            declined["not_published"]["path"], "Field_Notes.docx", declined
+        )
+        self.assertIn("Nothing was overwritten", declined["note"])
         self.assertEqual(declined["not_published"]["reason"], "denied")
         self.assertEqual(project.not_published, ["Field_Notes.docx"])
         # The answer names the file left unchanged (code_mode end of turn).
         said = file_states.lines({}, project, self.org, self.project, "fr")
         self.assertEqual(said.count("Field_Notes.docx"), 1)
         self.assertIn("a été refusée", said)
+        # The two versions the person accepted while the turn went on.
+        for reply, receipt in zip(replies[1:3], report["receipts"], strict=True):
+            self.assertEqual(reply["proposed"], {"path": "Field_Notes.docx"})
+            self.assertIn("waits for their approval", reply["note"])
+            reply["deliverable"] = receipt
         self.assertEqual(replies[1]["deliverable"]["relative_path"], "Field_Notes.docx")
-        self.assertIn("saved as its new version", replies[1]["note"])
-        self.assertIn("Download Field_Notes.docx", replies[2]["text"])
         self.assertEqual(
             [r["deliverable"]["strategy"] for r in replies[:3]],
             ["created", "regenerated", "edited_in_place"],
@@ -2426,7 +2434,11 @@ class ProjectDeliverableTests(ProjectWorkTests):
         from decimal import Decimal
         from types import SimpleNamespace
 
-        from services.orchestrator import current_file, deliverable_check
+        from services.orchestrator import (
+            current_file,
+            deliverable_check,
+            waiting_changes,
+        )
         from services.orchestrator.code_api import ExecutionBroker
         from services.orchestrator.code_mode import WorkExecution
         from services.orchestrator.code_tools import WorkTools
@@ -2550,6 +2562,8 @@ class ProjectDeliverableTests(ProjectWorkTests):
                 ]
 
             given, replies = asyncio.run(run())
+            kept: dict[str, Any] = {}
+            asyncio.run(waiting_changes.look(project, kept, 0))
         # The writer started from the stored version, with the project wording.
         assert given is not None
         self.assertTrue(given.project)
@@ -2569,10 +2583,8 @@ class ProjectDeliverableTests(ProjectWorkTests):
         self.assertIn("Bruno Calvel", json.dumps(payload["messages"][1]))
         # The repair still lacking it: one card, approved, the note says so.
         self.assertEqual(len(cards), 1)
-        self.assertEqual(
-            replies[2]["deliverable"]["relative_path"], "Orchard_Report.docx"
-        )
-        self.assertIn("saved as its new version", replies[2]["note"])
+        self.assertEqual(replies[2]["proposed"], {"path": "Orchard_Report.docx"})
+        (replies[2]["deliverable"],) = kept["receipts"]
         # A gap only the model check found is repaired once, never stated
         # (owner decision 2026-11-30, deliverable_check.announced).
         self.assertNotIn("must say so plainly", replies[2]["note"])
@@ -2599,8 +2611,8 @@ class ProjectDeliverableTests(ProjectWorkTests):
         renewal and end-of-turn check still pass (production 2026-12-27, the
         turn was shown failed with "revision conflict" after the file was
         saved). The approval card's last event carries the recorded decision.
-        A change by anyone else, or by another session, is still a conflict."""
-        from services.orchestrator import work_save
+        A change by anyone else is still a conflict."""
+        from services.orchestrator import waiting_changes, work_save
 
         from services.orchestrator.code_api import ExecutionBroker
         from services.orchestrator.code_mode import WorkExecution
@@ -2654,16 +2666,7 @@ class ProjectDeliverableTests(ProjectWorkTests):
         decided: list[dict[str, Any]] = []
 
         def allow(approval: dict[str, Any]) -> None:
-            session = self.request(
-                "GET",
-                self.project_path() + "/work-sessions/" + self.session["id"],
-                "editor",
-            ).json()
-            digest = next(
-                a["action_digest"]
-                for a in session["pending_approvals"]
-                if a["id"] == approval["id"]
-            )
+            digest = approval["action_digest"]
             reply = self.request(
                 "POST",
                 self.project_path() + "/approvals/" + approval["id"] + "/decision",
@@ -2717,8 +2720,10 @@ class ProjectDeliverableTests(ProjectWorkTests):
                     60,
                 )
             )
-            # The same turn then changes the file in its workspace: saved with
-            # an approval of its own, and no deliverable.
+            # The person accepted it: the turn records it. Then it changes the
+            # file in its workspace: saved with an approval of its own.
+            first: dict[str, Any] = {}
+            asyncio.run(waiting_changes.look(project, first, 0))
             saved: dict[str, Any] = dict(
                 modified=["survey-in-the-workspace"], not_saved=[], skipped=[]
             )
@@ -2741,8 +2746,10 @@ class ProjectDeliverableTests(ProjectWorkTests):
                 asyncio.run(
                     work_save.save_modified_files(execution, project, saved, {})
                 )
+                asyncio.run(waiting_changes.look(project, saved, 0))
         self.assertNotIn("error", reply, reply)
-        published: Any = reply["deliverable"]
+        self.assertEqual(reply["proposed"], {"path": "Harbour_Survey.md"})
+        (published,) = first["receipts"]
         own = published["file_version_id"]
         self.assertNotEqual(own, survey["version_id"])
         self.assertEqual(saved["not_saved"], [])
@@ -2765,12 +2772,11 @@ class ProjectDeliverableTests(ProjectWorkTests):
             self.assertTrue(
                 work.published_here(self.session["id"], survey["version_id"], changed)
             )
-            self.assertFalse(
+            # Another session of the same conversation started from the changes
+            # that waited; one of another conversation did not
+            # (test_waiting_changes.py).
+            self.assertTrue(
                 work.published_here(other_session, survey["version_id"], changed)
-            )
-            # Another session's view of the same chain: not its publication.
-            self.assertFalse(
-                work.published_here(other_session, survey["version_id"], own)
             )
             # Someone else changes the other base file.
             files = ProjectFiles(scope)

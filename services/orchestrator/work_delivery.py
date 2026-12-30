@@ -199,8 +199,11 @@ def declared_file_guard(tools: Any, model: Any) -> DeliverableGuard | None:
     if entries.get(routed_skill, {}).get("delivers") != "files":
         return None
     failures = getattr(tools, "validation_failures", None)
+    asked = getattr(tools, "not_published", None)
     return DeliverableGuard(
-        lambda: not bool(tools.deliverables),
+        # A new version that waits for the person, or that they declined, is an
+        # answer to the request: it is not published a second time.
+        lambda: not (tools.deliverables or (isinstance(asked, list) and asked)),
         None,
         lambda: failures if isinstance(failures, dict) else {},
         tools,

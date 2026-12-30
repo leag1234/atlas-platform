@@ -287,10 +287,10 @@ PROPOSED = (
     "change it. Never say that the file was updated: say that its new version "
     "awaits their approval."
 )
-# The time the person has to answer the approval of a held version, and the
-# time kept to publish it (project_document_tools.publish_revision).
-APPROVAL_SECONDS = 145.0
-MIN_APPROVAL_SECONDS = 40.0
+# The time to propose a held version to the person, who answers during the
+# turn or after it (waiting_changes.py), and the least it is started with.
+APPROVAL_SECONDS = 45.0
+MIN_APPROVAL_SECONDS = 10.0
 NOTHING = (
     "No file has been delivered in this turn, and the definition of done "
     "expects one. These checks cannot hold without it:\n{checks}\nBuild the "
@@ -2179,7 +2179,9 @@ class Governed(Examination):
         for name, change in changes.items():
             if change.state == "applied":
                 continue
-            if change.approval and change.approval in pending:
+            if change.reason == "waiting" or (
+                change.approval and change.approval in pending
+            ):
                 change.state = "awaiting_approval"
                 self.awaiting.append(name)
             else:

@@ -32,6 +32,7 @@ from services.orchestrator import (
     examiner_govern,
     examiner_store,
     examiner_turn,
+    waiting_changes,
     work_save,
 )
 from services.orchestrator import project_document_tools as documents
@@ -47,6 +48,7 @@ from services.orchestrator.loop import (
 from services.orchestrator.terminal_client import ProjectPublisher, VerifiedDocument
 from services.retrieval.project_files import stored_preview
 from services.retrieval.project_identity import ProjectError
+import proposals_double
 
 ORG = "123e4567-e89b-12d3-a456-426614174000"
 PROJECT = "123e4567-e89b-12d3-a456-426614174002"
@@ -131,7 +133,7 @@ class World:
 
     project: dict[str, bytes]
     # What the person answers to each approval, in order: "allowed", "denied",
-    # "expired", or "unanswered" (still pending when the wait gives up).
+    # "expired" (once the turn is over), or "waiting" (still, afterwards).
     answers: list[str] = field(default_factory=list)
     level: str = "standard"
     workspace: dict[str, bytes] = field(default_factory=dict)
@@ -153,6 +155,13 @@ class World:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        self.proposals = proposals_double.Proposals(
+            lambda: self.answers.pop(0) if self.answers else "allowed",
+            self.accepted,
+            CONVERSATION,
+        )
+        if self.earlier is not None:
+            self.earlier.proposals.over()
         self.baseline = dict(self.project)
         self.workspace = {
             FOLDER + "/" + name: data for name, data in self.project.items()
@@ -190,6 +199,14 @@ class World:
             pending_approvals=[],
         )
 
+    def accepted(self, name: str, content: bytes) -> dict[str, Any] | None:
+        """The store writes what the person accepted, and nothing else: here a
+        version with no deliverable of its own."""
+        self.posted.append((name, content))
+        self.project[name] = content
+        self.versions[name] += 1
+        return None
+
     def file(self, name: str) -> dict[str, Any]:
         return dict(
             id="file-" + name,
@@ -217,12 +234,22 @@ class World:
                 )
         return "".join(chunks)
 
+    async def proposed(self, identifier: str, limit: int) -> bytes:
+        return self.proposals.content(identifier)
+
     async def public(
         self, method: str, tail: str, body: bytes = b"", **more: Any
     ) -> tuple[int, dict[str, Any]]:
         await asyncio.sleep(0)
         if tail.startswith("work-sessions/"):
             return 200, self.session
+        if tail == "approvals" or tail.startswith("approvals/"):
+            if tail == "approvals" and self.earlier is not None:
+                earlier = self.earlier.proposals.public(tail)[1]["items"]
+                return 200, {"items": self.proposals.public(tail)[1]["items"] + earlier}
+            if tail.endswith("/decision"):
+                return 200, {"accepted": True}
+            return self.proposals.public(tail)
         if tail == "":
             return 200, {"privacy": self.level, "deliverables_folder_id": FOLDER}
         if tail == "folders":
@@ -249,14 +276,21 @@ class World:
         await asyncio.sleep(0)
         if operation == "events" and isinstance(data, dict):
             self.progress.extend(data.get("progress") or [])
+        if operation == "propose":
+            name = str(data["effects"]["path"])
+            known = len(self.proposals.items)
+            given = self.proposals.propose(data, digest(self.project[name]))
+            if len(self.proposals.items) > known:
+                self.approvals.append(dict(given["approval"], effects=data["effects"]))
+            return given
         if operation == "approvals":
             answer = self.answers.pop(0) if self.answers else "allowed"
-            alive = timedelta(seconds=120 if answer == "unanswered" else -1)
+            alive = timedelta(seconds=120 if answer == "waiting" else -1)
             approval = {
                 "id": f"approval-{len(self.approvals) + 1}",
                 "action_digest": "digest",
                 "expires_at": (datetime.now(timezone.utc) + alive).isoformat(),
-                "decision": "pending" if answer == "unanswered" else answer,
+                "decision": "pending" if answer == "waiting" else answer,
             }
             self.approvals.append(dict(approval, effects=dict(data["effects"])))
             self.session["pending_approvals"].append(approval)
@@ -572,6 +606,7 @@ async def run_turn(
         patch.object(code_tools.WorkTools, "execute", execute),
         patch.object(ProjectPublisher, "publish", publish),
         patch.object(code_tools, "wait_for_approval", unanswered),
+        patch.object(waiting_changes, "LOOK_SECONDS", 0.0),
     ]
     if stop:
         patches.append(patch.object(code_mode, "execute_turn", side_effect=stopped))
@@ -648,7 +683,7 @@ class WorkbookTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(outcome.world.published, [])
             self.assertEqual(outcome.world.project[BOOK], workbook(600))
         self.assertEqual(off.payloads, [])
-        self.assertIn("was not published", json.dumps(shadow.rounds[1]))
+        self.assertIn("is proposed", json.dumps(shadow.rounds[1]))
         # The examiner read the bytes the turn wanted to write, and says how
         # the change stands: never "nothing delivered".
         (stored,) = shadow.stored
@@ -658,8 +693,8 @@ class WorkbookTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("WORKBOOK subsidies.xlsx", observation)
         self.assertIn("650", observation)
         self.assertIn(
-            "- subsidies.xlsx: changed version of an existing project file that "
-            "was not applied: the project file is unchanged",
+            "- subsidies.xlsx: changed version of an existing project file, "
+            "awaiting the person's approval: the project file is unchanged",
             observation,
         )
 
@@ -708,7 +743,7 @@ class WorkbookTests(unittest.IsolatedAsyncioTestCase):
         (approval,) = outcome.world.approvals
         self.assertEqual(approval["effects"]["sha256"], digest(workbook(650)))
         self.assertEqual(approval["effects"]["path"], BOOK)
-        self.assertEqual(outcome.world.published, [(BOOK, workbook(650), True)])
+        self.assertEqual(outcome.world.posted, [(BOOK, workbook(650))])
         self.assertEqual(outcome.world.project[BOOK], workbook(650))
         self.assertEqual(
             (outcome.item.state, outcome.world.terminal), ("done", "completed")
@@ -768,7 +803,7 @@ class WorkbookTests(unittest.IsolatedAsyncioTestCase):
             [Turn("", (REVISE,)), said("Le fichier est à jour.")],
             project=dict(self.project),
             revisions=[workbook(650)],
-            answers=["unanswered"],
+            answers=["waiting"],
             asked=ASKED_FR,
             lang="fr",
         )
@@ -778,8 +813,8 @@ class WorkbookTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("changes_not_applied_to_the_project", given)
         lines = outcome.item.reponse.split("\n")
         (line,) = [line for line in lines if "subsidies.xlsx" in line]
-        self.assertTrue(line.startswith("Non enregistré : "), line)
-        self.assertIn("La proposition a expiré sans réponse", line)
+        self.assertTrue(line.startswith("Proposé : "), line)
+        self.assertIn("attend votre approbation", line)
         self.assertEqual(
             outcome.stored[0]["delivered"][0]["state"], "awaiting_approval"
         )
@@ -818,11 +853,11 @@ class WorkbookTests(unittest.IsolatedAsyncioTestCase):
             revisions=[workbook(650)],
             answers=["allowed"],
         )
-        # As before: asked inside the publication, published at once.
+        # Proposed inside the publication, and accepted while the turn looks.
         published = json.loads(outcome.rounds[1][-1]["content"])
-        self.assertEqual(published["deliverable"]["relative_path"], BOOK)
+        self.assertEqual(published["proposed"], {"path": BOOK})
         self.assertEqual(len(outcome.world.approvals), 1)
-        self.assertEqual(outcome.world.published, [(BOOK, workbook(650), True)])
+        self.assertEqual(outcome.world.posted, [(BOOK, workbook(650))])
         self.assertEqual((outcome.payloads, outcome.stored), ([], []))
         self.assertNotIn("Checked against the request", outcome.item.reponse)
 
@@ -898,7 +933,7 @@ class InPlaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(shadow.world.posted, [])
         (stored,) = shadow.stored
         self.assertEqual((stored["state"], stored["files"]), ("proven", 1))
-        self.assertIn("that was not applied", shadow.observed()[0])
+        self.assertIn("awaiting the person's approval", shadow.observed()[0])
 
     async def test_a_worse_repair_is_not_what_the_person_is_asked_to_approve(
         self,

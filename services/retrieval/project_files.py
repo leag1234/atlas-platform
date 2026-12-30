@@ -630,18 +630,7 @@ class ProjectFiles:
         return path
 
     def write_blob(self, file: str, version: str, content: bytes) -> None:
-        path = self.blob_path(file, version)
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with path.open("xb") as stream:
-            self.scope.rollback_files.append(path)
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        self.scope.write_file(self.blob_path(file, version), content)
 
     @staticmethod
     def mime(content: bytes) -> str:
@@ -974,7 +963,12 @@ class ProjectFiles:
         return value
 
     def deliver_saved(
-        self, identifier: str, approval_id: str, content: bytes
+        self,
+        identifier: str,
+        approval_id: str,
+        content: bytes,
+        strategy: str = "edited_in_place",
+        sources: list[str] | None = None,
     ) -> dict[str, Any] | None:
         """The deliverable of the version a Work turn just wrote over a project
         file with this approval, or None.
@@ -985,8 +979,8 @@ class ProjectFiles:
         saves is a deliverable, whatever the path that saved it.
 
         A version whose bytes do not open in the format of its name stays
-        saved, as before, without one; no source is recorded (the version it
-        replaces may expire, and would take the deliverable with it).
+        saved, as before, without one; the version it replaces is no source
+        (it may expire, and would take the deliverable with it).
         """
         row = self.db.execute(
             "SELECT data,execution FROM atlas_projects.file_approvals WHERE org_id=%s AND project_id=%s AND id=%s",
@@ -1020,8 +1014,8 @@ class ProjectFiles:
             file,
             session["id"],
             turn,
-            [],
-            "edited_in_place",
+            sources or [],
+            strategy,
             dict(
                 status="passed",
                 verifier_exit=0,
@@ -1457,6 +1451,10 @@ class ProjectFiles:
                 raise ProjectError(422, "invalid_request") from None
         if not by_hand:
             self.consume(approval, "overwrite", self.overwrite_effects(file, content))
+        return self.overwrite(file, content)
+
+    def overwrite(self, file: dict[str, Any], content: bytes) -> dict[str, Any]:
+        """These bytes as the current version of a file, once allowed."""
         version = self.add_version(file, content)
         file.update(
             {
@@ -1474,7 +1472,7 @@ class ProjectFiles:
             version_id=version["id"],
         )
         self.save(file)
-        self.emit("file_versioned", [identifier, version["id"]], len(content))
+        self.emit("file_versioned", [file["id"], version["id"]], len(content))
         return version
 
     @staticmethod

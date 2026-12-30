@@ -620,6 +620,8 @@ class FakeApprovalBroker:
                     }
                 ]
             }
+        if path.startswith("approvals/"):
+            return 200, {"accepted": True}
         if method == "POST" and path == "files/f1/versions":
             self.posts.append((path, body, dict(headers or {})))
             if self.post_status == 201:
@@ -645,6 +647,10 @@ class FakeApprovalExecution:
 
 
 class FakeEmitTools:
+    # Behind the chat: the approval is given on the person's behalf, and the
+    # save posts the version itself.
+    approvals_unattended = True
+
     def __init__(self) -> None:
         self.deliverables: list[dict[str, object]] = []
         self.events: list[tuple[str, dict[str, object]]] = []

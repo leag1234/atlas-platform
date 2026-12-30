@@ -390,6 +390,16 @@ def execute(
             and method == "POST"
         ):
             return work.decide(tail[1], json.loads(body))
+        if tail[0] == "approvals" and method == "GET":
+            from services.retrieval.project_proposals import Proposals
+
+            proposals = Proposals(scope)
+            if len(tail) == 1:
+                return 200, dict(items=proposals.listing(), next_cursor=None)
+            if len(tail) == 2:
+                return 200, proposals.one(tail[1])
+            if len(tail) == 3 and tail[2] == "content":
+                return 200, proposals.content(tail[1])
     raise ProjectError(409, "feature_not_available")
 
 
@@ -1144,6 +1154,7 @@ EXECUTION_SCHEMAS = {
     "acquire": "ExecutionAcquire",
     "turn": "ExecutionTurn",
     "approvals": "ExecutionApprovalIssue",
+    "propose": "ExecutionProposal",
     "decisions": "ExecutionApprovalDecision",
     "events": "ExecutionEvents",
     "organize": "ExecutionOrganize",
@@ -1285,12 +1296,15 @@ def execution_dispatch(
             result = (201, work.files.publish_deliverable(*package))
             scope.remember("POST", path, key, body, result)
             return result
+        from services.retrieval.project_proposals import Proposals
+
         result = (
             200,
             {
                 "acquire": work.acquire,
                 "turn": work.turn,
                 "approvals": work.issue,
+                "propose": Proposals(scope).propose,
                 "events": work.events,
                 "organize": work.organize,
             }[operation](data),
@@ -1431,6 +1445,9 @@ def execution_ingress(
                 int(scope.policy["quotas"]["upload_bytes"]) + 160000 + 1048576 + 65536
             )
         Work(scope).grant_stamp(identity.member)
+        if operation == "propose":
+            # The bytes of a file, as base64 text.
+            return int(scope.policy["quotas"]["upload_bytes"]) * 4 // 3 + 160000
         return 1200000 if operation == "scheduled-publish" else 160000
 
 

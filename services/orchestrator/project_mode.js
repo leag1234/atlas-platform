@@ -482,6 +482,7 @@ const atlasId = () =>
   const eligible = (items, places, instructions) => items.filter(f => f.locality !== 'local_only' && f.availability !== 'not_retained' && f.id !== instructions && places.some(folder => folder.id === f.folder_id && folder.model_use === 'allow'));
   const eligibleFiles = () => eligible(files, folders, projectInfo.instructions_file_id);
   async function mountConversation(current, early = null) {
+    proposals = null; proposalsAt = 0;
     [files, folders] = await Promise.all(early ? [early.files, early.folders] : [list(base() + '/files'), list(base() + '/folders')]);
     if (current !== generation) return;
     center.replaceChildren(); root.dataset.view = scope.conversation ? 'conversation' : 'project'; projectHeading();
@@ -533,7 +534,7 @@ const atlasId = () =>
       for (const version of session.base_file_versions) if (files.some(f => f.version_id === version.version_id)) selected.add(version.version_id);
     }
     await setAction();
-    await replay(); await restoreSession(); await sidePanels;
+    await replay(); await restoreSession(); await sidePanels; if (await loadProposals()) renderEvents();
     if (current === generation) { input.focus(); schedule(current); loadVoiceConfig(); }
   }
   // The turn being produced: re-renders from the server list must not erase it (the transcript
@@ -587,16 +588,40 @@ const atlasId = () =>
     return [...found.values()];
   }
   const fileLink = (name, id) => files.some(file => file.id === id) ? `[${name.replace(/[\[\]]/g, '')}](${base()}/files/${id}/content)` : '`' + name + '`';
-  // A line that says a file was not saved holds until a later turn saves it or proposes it again.
-  function withFileStates(text, turn, asked) {
+  // The changes of project files the store keeps for this person (GET approvals): they wait for days, with no
+  // turn behind them. Of each turn and file, the last one; null until they were read once.
+  let proposals = null, proposalsAt = 0;
+  async function loadProposals() {
+    const current = generation; let listed;
+    try { listed = await list(base() + '/approvals'); } catch (error) { if (current !== generation) throw error; proposalsAt = Date.now(); return false; }
+    checkScope(current);
+    const before = new Map((proposals || []).map(item => [item.id, item.state])), changed = !proposals || listed.some(item => before.get(item.id) !== item.state);
+    const written = !!proposals && listed.some(item => item.state === 'allowed' && before.get(item.id) !== 'allowed');
+    proposals = listed; proposalsAt = Date.now();
+    // What was accepted here, or on another device, is the current version of its file.
+    if (written) { files = await list(base() + '/files'); await panels(); }
+    return changed;
+  }
+  const proposalsOf = turn => (proposals || []).filter((item, at, all) => item.request_id === turn.request_id && all.findIndex(other => other.request_id === item.request_id && other.file_id === item.file_id) === at);
+  // What happened later in the conversation to a file a turn did not save, or null.
+  function laterState(turn, file, name, asked) {
     const later = new Set(turns.slice(turns.indexOf(turn) + 1).map(next => next.request_id));
-    return text.split('\n').map(line => {
+    const saved = (panelData?.deliverables || []).filter(item => item.file_id === file && later.has(item.turn_id)).sort((a,b) => (b.version?.number || 0) - (a.version?.number || 0))[0];
+    if (saved) return t('fileSavedLater').replace('{file}', fileLink(name, file)).replace('{n}', saved.version?.number || '');
+    return asked.some(ask => ask.file === file && later.has(ask.request)) || (proposals || []).some(item => item.file_id === file && later.has(item.request_id)) ? t('fileAskedLater').replace('{file}', fileLink(name, file)) : null;
+  }
+  // A line that says a file was not saved holds until a later turn saves it or proposes it again. A change
+  // the store keeps has its own card (proposalCard), which says how it stands now: the line goes.
+  function withFileStates(text, turn, asked) {
+    const own = proposalsOf(turn);
+    return text.split('\n').filter(line => !answerLinks(line).some(([, , href]) => { const linked = fileLinked(href); return linked?.state && own.some(item => item.file_id === linked.file); })).map(line => {
       for (const [, name, href] of answerLinks(line)) {
         const linked = fileLinked(href);
         if (!linked?.state) continue;
-        const saved = (panelData?.deliverables || []).filter(item => item.file_id === linked.file && later.has(item.turn_id)).sort((a,b) => (b.version?.number || 0) - (a.version?.number || 0))[0];
-        if (saved) return t('fileSavedLater').replace('{file}', fileLink(name, linked.file)).replace('{n}', saved.version?.number || '');
-        if (asked.some(ask => ask.file === linked.file && later.has(ask.request))) return t('fileAskedLater').replace('{file}', fileLink(name, linked.file));
+        const later = laterState(turn, linked.file, name, asked);
+        if (later) return later;
+        // Older than what the store lists: it waits no more.
+        if (linked.state === 'waiting' && proposals) return cardsOf(turn).some(card => card.file_id === linked.file) ? '' : t('fileExpired').replace('{file}', fileLink(name, linked.file));
       }
       return line;
     }).join('\n');
@@ -604,14 +629,15 @@ const atlasId = () =>
   // What a finished turn had asked and its answer does not say (the turn was stopped, or failed).
   function unsaidStates(turn, asked, cards) {
     if (!over(turn)) return [];
-    const texts = answerTexts(turn), said = new Set(texts.flatMap(answerLinks).map(([, , href]) => fileLinked(href)?.file).filter(Boolean));
+    const texts = answerTexts(turn), said = new Set([...proposalsOf(turn).map(item => item.file_id), ...texts.flatMap(answerLinks).map(([, , href]) => fileLinked(href)?.file)].filter(Boolean));
     const named = path => turn.state === 'completed' && texts.some(text => text.includes(path.split('/').pop()));
     return asked.filter(ask => ask.request === turn.request_id && !said.has(ask.file) && !named(ask.value.paths[0]) && !cards.some(card => card.file_id === ask.file)).map(({file, value}) => {
       const decision = approvalDecision(value, true);
-      return ['allowed','pending'].includes(decision) ? '' : t(decision === 'denied' ? 'fileDeclined' : 'fileExpired').replace('{file}', fileLink(value.paths[0], file)).replace(/\)\./, `#atlas-file=${decision === 'denied' ? 'declined' : 'expired'}).`);
+      return ['allowed','pending','waiting'].includes(decision) ? '' : t(decision === 'denied' ? 'fileDeclined' : 'fileExpired').replace('{file}', fileLink(value.paths[0], file)).replace(/\)\./, `#atlas-file=${decision === 'denied' ? 'declined' : 'expired'}).`);
     }).filter(Boolean);
   }
   function renderTurns() {
+    const read = new Set([...transcript.querySelectorAll('details[data-change][open]')].map(shown => shown.dataset.change));
     transcript.replaceChildren();
     const asked = overwrites();
     for (const turn of turns) {
@@ -623,7 +649,7 @@ const atlasId = () =>
       }
       const article = node('article', null, 'atlas-project-turn'); article.dataset.turn = turn.id;
       const answers = turn.content_refs.filter(ref => ref.kind !== 'question' && ref.text);
-      if (answers.length) article.append(node('small', `Atlas · ${t(turn.state)}`));
+      if (answers.length) article.append(node('small', `Atlas · ${t(turn.state)}${proposalsOf(turn).some(item => item.state === 'waiting') ? ` · ${t('proposalAwaits')}` : ''}`));
       // An imported app link repeats the link already written in the answer text: show it once.
       const appTarget = ref => ref.text.match(/\]\((\/api\/atlas\/artifacts\/[0-9a-f]{32}\/versions\/\d+\/open)[#)]/)?.[1];
       const repeated = ref => ref.kind === 'artifact_link' && appTarget(ref) && answers.some(other => other.kind !== 'artifact_link' && other.text.includes(appTarget(ref)));
@@ -641,6 +667,7 @@ const atlasId = () =>
         article.append(group);
       }
       for (const item of cards) article.append(fileCard(item));
+      for (const item of proposalsOf(turn)) { const card = proposalCard(item, turn, asked, cards); if (card) article.append(card); }
       if (turn.usage) {
         // Amounts are rounded in the user's locale (a raw float showed 0.018945800000000002).
         // A call the provider never measured was set aside at its highest price: the cost is then
@@ -663,6 +690,7 @@ const atlasId = () =>
       if(panelData.scheduled.can_manage && task.can_confirm !== false) card.append(button('taskConfirm',async () => {await api(base()+'/scheduled-tasks/'+task.id+'/confirm','POST',{});await panels();}));
       transcript.append(card);
     }
+    transcript.querySelectorAll('details[data-change]').forEach(shown => { shown.open = read.has(shown.dataset.change); });
     keepPendingTurn();
     openLatestApp();
   }
@@ -874,6 +902,7 @@ const atlasId = () =>
     if (!scope || event.org_id !== scope.org || event.project_id !== scope.project || !Number.isSafeInteger(event.seq)) return;
     if (events.has(event.seq)) return;
     events.set(event.seq, event);
+    if (event.output?.approval?.action_kind === 'overwrite') proposalsAt = 0;
     renderEvents();
   }
   function renderEvents() {
@@ -881,19 +910,62 @@ const atlasId = () =>
     renderTurns();
     transcript.querySelectorAll('details[data-steps]').forEach(n => {n.open = opened.has(n.dataset.steps);});
     activity.replaceChildren();
-    const approvals = new Map(), asked = new Map(), last = overwrites();
+    const approvals = new Map(), asked = new Map(), last = overwrites(), kept = new Set((proposals || []).map(item => item.id));
     for (const event of [...events.values()].sort((a,b) => a.seq - b.seq)) {
       if (!turns.some(turn => turn.request_id === event.request_id) && !liveRequests.has(event.request_id)) continue;
       if (event.conversation_id && event.conversation_id !== scope.conversation) continue;
-      if (event.version && event.output?.approval) { approvals.set(event.output.approval.id, event.output.approval); asked.set(event.output.approval.id, event.request_id); }
+      if (event.version && event.output?.approval) { approvals.set(event.output.approval.id, event.output.approval); asked.set(event.output.approval.id, event.request_id); if (event.output.approval.decision === 'waiting') kept.add(event.output.approval.id); }
     }
     for (const [id, value] of approvals) {
+      if (kept.has(id)) continue;
       const finished = turns.some(turn => turn.request_id === asked.get(id) && over(turn));
       // The change of a file has one card, the last asked, while it can be answered. Then its turn says
       // it: the card of the version saved, or one line (withFileStates).
       if (value.action_kind === 'overwrite' && (!last.some(ask => ask.value.id === id) || (finished && approvalDecision(value, finished) !== 'pending'))) continue;
       activity.append(approval(value, finished));
     }
+    // A change that waits is shown in its turn. One whose turn is not listed yet, or is far above, is reached from here.
+    const waiting = (proposals || []).filter(item => item.state === 'waiting' && item.conversation_id === scope.conversation), last_turn = turns[turns.length - 1];
+    for (const item of waiting) if (!turns.some(turn => turn.request_id === item.request_id) && liveRequests.has(item.request_id)) activity.append(proposalCard(item));
+    const above = waiting.filter(item => turns.some(turn => turn.request_id === item.request_id && turn !== last_turn));
+    if (above.length) { const go = button('proposalAbove', () => root.querySelector(`[data-proposal="${above[0].id}"]`)?.scrollIntoView({block:'center'}), 'atlas-project-above'); go.textContent = t(above.length > 1 ? 'proposalsAbove' : 'proposalAbove').replace('{n}', above.length); activity.append(go); }
+  }
+  // One change of a project file, as it stands: while it waits, what it changes, until when, and the two answers;
+  // then one line, with what can still be asked. Once accepted, the card of the version it made says it.
+  function proposalCard(item, turn = null, asked = [], cards = []) {
+    const name = item.path.split('/').pop(), waits = item.state === 'waiting';
+    const later = turn && !['waiting','allowed'].includes(item.state) ? laterState(turn, item.file_id, item.path, asked) : null;
+    if (item.state === 'allowed') {
+      if (cards.some(card => card.file_id === item.file_id)) return null;
+      return prose(t('fileUpdated').replace('{file}', fileLink(item.path, item.file_id)), 'answer');
+    }
+    const card = node('section', null, 'atlas-project-approval atlas-project-proposal'); card.dataset.proposal = item.id; card.dataset.state = item.state;
+    if (!waits) {
+      const said = {denied:'fileDeclined', expired:'fileExpired', file_changed:'proposalFileChanged', rights_changed:'proposalRightsChanged'}[item.state] || 'proposalReplaced';
+      card.append(prose(later || t(said).replace('{file}', fileLink(item.path, item.file_id)), 'answer'));
+      if (!later && ['expired','file_changed','rights_changed'].includes(item.state)) card.append(button('proposalAskAgain', () => { input.value = t('proposalAskText').replace('{file}', item.path); input.dispatchEvent(new Event('input')); input.focus(); }));
+      return card;
+    }
+    const until = new Date(item.approval.expires_at), day = {day:'numeric', month:'long', ...(until.getFullYear() === new Date().getFullYear() ? {} : {year:'numeric'})};
+    card.append(node('strong', t('proposalTitle')), node('p', item.path, 'atlas-project-proposal-file'), node('p', t('proposalUntil').replace('{date}', new Intl.DateTimeFormat(window.atlasProjectLocale.language(), day).format(until))));
+    const change = item.change;
+    card.append(node('p', Number.isInteger(change.added) ? t('proposalLines').replace('{added}', change.added).replace('{removed}', change.removed) : `${fileSize(change.size_before)} → ${fileSize(change.size_after)}`, 'atlas-project-detail'));
+    if (change.diff) {
+      const shown = node('details', null, 'atlas-project-disclosure'), lines = node('pre', null, 'atlas-project-diff'); shown.dataset.change = item.id;
+      for (const line of change.diff.split('\n')) { const row = node('span', line + '\n'); row.dataset.line = {'+':'added', '-':'removed', '@':'place'}[line[0]] || 'same'; lines.append(row); }
+      shown.append(node('summary', t('proposalShow')), lines); if (change.cut) shown.append(node('p', t('proposalCut'), 'atlas-project-detail')); card.append(shown);
+    }
+    const actions = node('div', null, 'atlas-project-proposal-actions'), link = node('a', t('proposalDownload')); link.href = `${base()}/approvals/${item.id}/content`; link.download = name;
+    for (const allow of [true, false]) actions.append(button(allow ? 'proposalAccept' : 'deny', () => answerProposal(item, allow)));
+    actions.append(link); card.append(actions); return card;
+  }
+  async function answerProposal(item, allow) {
+    root.querySelectorAll(`[data-proposal="${item.id}"] button`).forEach(control => { control.disabled = true; });
+    let refused = null;
+    try { await api(base() + '/approvals/' + item.id + '/decision', 'POST', {allow, action_digest:item.approval.action_digest}); } catch (error) { refused = error; }
+    // Accepted or not, the store says how the change stands now: its card says why nothing was written.
+    await loadProposals(); renderEvents();
+    if (refused && (proposals || []).find(other => other.id === item.id)?.state === 'waiting') throw refused;
   }
   // A card shows the decision as recorded: the latest event's, else the work
   // session's record. A request no longer pending in its own session, once its
@@ -972,6 +1044,7 @@ const atlasId = () =>
         await replay(); await restoreSession();
         if (session) { const id = session.id, value = await api(base() + '/work-sessions/' + id); if (session?.id === id) { session = value; controls(); } }
         const running = turns.filter(turn => !over(turn)).map(turn => turn.id);
+        if (Date.now() - proposalsAt > 15000) await loadProposals();
         await refreshTurns();
         // A turn this page only watches has ended: what it saved is read again.
         if (!sending && running.some(id => turns.some(turn => turn.id === id && over(turn)))) { files = await list(base() + '/files'); await panels(); }

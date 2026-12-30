@@ -1889,7 +1889,7 @@ async def deliver(
         receipt = dict(receipt, relative_path=saved)
     else:
         folder_id = str(folder["id"])
-        from services.orchestrator import examiner_turn
+        from services.orchestrator import examiner_turn, waiting_changes
 
         target = revision_target(tools, path, folder_id, delivered, strategy)
         if examiner_turn.governs():
@@ -1938,7 +1938,22 @@ async def deliver(
         except RevisionNotApproved as refused:
             if refused.path not in tools.not_published:
                 tools.not_published.append(refused.path)
-                getattr(tools, "not_published_why", {})[refused.path] = refused.reason
+            tools.not_published_why[refused.path] = refused.reason
+            if refused.reason == waiting_changes.WAITING:
+                # The next command, and the next version, start from it.
+                if not followed:
+                    await workspace_copies.follow(
+                        tools,
+                        folder_id,
+                        refused.path,
+                        path,
+                        document.content,
+                        deadline,
+                    )
+                return dict(
+                    proposed=dict(path=refused.path),
+                    note=NOW_WAITING.format(path=refused.path),
+                )
             return dict(
                 not_published=dict(path=refused.path, reason=refused.reason),
                 note=NOT_APPROVED.format(path=refused.path, reason=refused.reason),
@@ -2480,6 +2495,16 @@ NOT_APPROVED = (
 )
 
 
+NOW_WAITING = (
+    "The new version of {path} is proposed: its card shows it to the person, who "
+    "has up to 7 days to accept it, and it is then written exactly as it is, "
+    "without you. The project file is unchanged until they do. Say that the new "
+    "version waits for their approval, never that the file was updated, and do "
+    "not ask for the approval in words. Publish it again only to change it: the "
+    "new proposal takes the place of this one."
+)
+
+
 def revision_target(
     tools: Any,
     path: PurePosixPath,
@@ -2584,14 +2609,14 @@ async def publish_revision(
     new file: the change is delivered either way.
 
     In project mode the overwrite stays the person's decision (owner decision
-    of 2026-11-11): the new version waits for the approval card, and one
-    declined or expired raises RevisionNotApproved. Nothing is then
-    published, neither as a version nor as a new file.
+    of 2026-11-11): the store keeps the new version, which it writes when the
+    person accepts it, during the turn or after it (waiting_changes.py), and
+    RevisionNotApproved says that it waits. Nothing is published by the turn,
+    neither as a version nor as a new file.
     """
-    from services.orchestrator import examiner_turn
+    from services.orchestrator import examiner_turn, waiting_changes
     from services.orchestrator.chat_file_names import folder_revision
     from services.orchestrator.work_save import (
-        approval_pending,
         approved_overwrite,
         overwrite_effects,
     )
@@ -2603,7 +2628,12 @@ async def publish_revision(
         return None
     created = getattr(tools, "turn_created", None)
     own = isinstance(created, set) and target in created
-    if not chat and not own and target in getattr(tools, "not_published", ()):
+    if (
+        not chat
+        and not own
+        and target in getattr(tools, "not_published", ())
+        and tools.not_published_why.get(target) != waiting_changes.WAITING
+    ):
         # Declined once in this turn: the card is not shown again. The version
         # the turn wanted to write is still examined (examiner_turn.changed).
         examiner_turn.changed(
@@ -2618,16 +2648,36 @@ async def publish_revision(
         )
         if status != 200:
             raise ProjectError(status, str(file.get("error", "not_found")))
+        if not chat and not own:
+            waiting, reason = await waiting_changes.propose(
+                tools,
+                overwrite_effects(file, document.content),
+                document.content,
+                strategy="regenerated" if strategy == "created" else strategy,
+                sources=versions,
+                preview=document.preview,
+            )
+            code = reason.split(":", 1)[0] or waiting_changes.WAITING
+            # Not published, and still what the turn wanted to write: the
+            # examiner reads these bytes, with how the change stands.
+            examiner_turn.changed(
+                target,
+                document.content,
+                "awaiting_approval" if waiting is not None else "not_applied",
+                code,
+                str(waiting.approval["id"]) if waiting is not None else "",
+                document.preview,
+            )
+            raise RevisionNotApproved(target, code)
         issued: list[dict[str, Any]] = []
         approval, reason = await approved_overwrite(
             execution,
             tools,
             overwrite_effects(file, document.content),
-            # Behind the chat (and for Atlas's own retry) the approval is given
-            # at once: 20 s kept for a card nobody answers turned a correction
-            # into a numbered copy near the end of a turn (staging -184,
-            # "expired"). In project mode the person needs time to answer.
-            deadline - (REVISION_APPROVAL_SECONDS if chat or own else 20),
+            # The approval is given at once: 20 s kept for a card nobody
+            # answers turned a correction into a numbered copy near the end of
+            # a turn (staging -184, "expired").
+            deadline - REVISION_APPROVAL_SECONDS,
             own=own,
             issued=issued,
         )
@@ -2635,14 +2685,10 @@ async def publish_revision(
             if not chat:
                 code = reason.split(":", 1)[0] or "denied"
                 asked = issued[0] if issued else None
-                # Not published, and still what the turn wanted to write: the
-                # examiner reads these bytes, with how the change stands.
                 examiner_turn.changed(
                     target,
                     document.content,
-                    "awaiting_approval"
-                    if approval_pending(asked, code)
-                    else "not_applied",
+                    "not_applied",
                     code,
                     str((asked or {}).get("id") or ""),
                     document.preview,

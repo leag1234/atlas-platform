@@ -104,6 +104,17 @@
 .atlas-project-event {overflow-wrap:anywhere;font-size:13px;color:var(--project-muted);margin:10px 0;}
 .atlas-project-event > small {font-size:12px;}
 .atlas-project-approval {background:var(--project-card);border:1px solid var(--project-accent);border-radius:12px;padding:18px;color:var(--project-ink);margin:12px 0;}
+.atlas-project-proposal[data-state]:not([data-state="waiting"]) {border-color:var(--project-line);padding:12px 18px;}
+.atlas-project-proposal p {margin:4px 0;font-size:13px;line-height:1.45;}
+.atlas-project-proposal > .atlas-project-proposal-file {font-size:14px;font-weight:500;overflow-wrap:anywhere;}
+.atlas-project-diff {max-height:260px;overflow:auto;font-size:12px;line-height:1.5;margin:8px 0 0;white-space:pre;}
+.atlas-project-diff span {display:block;min-width:max-content;padding:0 6px;}
+.atlas-project-diff [data-line="added"] {background:color-mix(in srgb,#2e8b57 18%,transparent);}
+.atlas-project-diff [data-line="removed"] {background:color-mix(in srgb,#c0392b 16%,transparent);}
+.atlas-project-diff [data-line="place"] {color:var(--project-muted);}
+.atlas-project-proposal-actions {display:flex;flex-wrap:wrap;align-items:center;gap:0 4px;}
+.atlas-project-proposal-actions a {margin:12px 8px 0;font-size:12px;color:var(--project-accent);}
+.atlas-project-above {display:block;margin:8px auto;font-size:12px;}
 .atlas-project-approval button {margin:12px 8px 0 0;}
 .atlas-project-approval button:first-of-type {background:var(--project-ink);color:var(--project-bg);}
 .atlas-project-notice {grid-column:1/-1;color:var(--project-accent);font-size:13px;}

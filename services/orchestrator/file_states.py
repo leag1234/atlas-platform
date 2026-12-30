@@ -11,8 +11,8 @@ A file that was saved is a delivery: its card or its links say so
 (file_results.append_deliverable_links). The lines below name it only when the
 store made no deliverable of it. The name in a line is a link to the current
 version of the file; its fragment names the state, for the project page, which
-replaces the line once a later turn saved or proposed the file again
-(project_mode.js). A fragment never reaches a server.
+replaces the line once a later turn saved or proposed the file again, or the
+person answered a change that waited (project_mode.js). A fragment never reaches a server.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ DECLINED = "declined"
 EXPIRED = "expired"
 UNASKED = "unasked"
 UNREADABLE = "unreadable"
+WAITING = "waiting"
 CHANGED = "changed"
 FAILED = "failed"
 # The reasons the save, the publication and the kept work record.
@@ -37,6 +38,7 @@ STATES = {
     kept_work.TURN_TIME: UNASKED,
     kept_work.TURN_FAILED: UNASKED,
     kept_work.UNREADABLE: UNREADABLE,
+    kept_work.WAITING: WAITING,
     "changed_since": CHANGED,
 }
 
@@ -106,8 +108,12 @@ def of(report: Mapping[str, Any], tools: Any) -> list[FileState]:
         if isinstance(item, kept_work.Kept)
     }
     for name, item in kept.items():
-        # Left by an earlier turn: a change the person declined was said then.
-        if name not in reasons and item.reason != kept_work.DECLINED:
+        # Left by an earlier turn: a change the person declined was said then,
+        # and one that waits has its card there.
+        if name not in reasons and item.reason not in (
+            kept_work.DECLINED,
+            kept_work.WAITING,
+        ):
             aside = item.aside if item.aside in STATES else ""
             reasons[name] = (aside or item.reason, item.file_id)
     found = []
@@ -158,7 +164,7 @@ def lines(
         said = words["unsaved_" + item.state].format(
             file=link(item.name, org, project, item.file_id, item.state)
         )
-        if item.state != DECLINED:
+        if item.state not in (DECLINED, WAITING):
             # What to ask for: of this state when it has its own words.
             then = "unsaved_kept" if item.kept else "unsaved_lost"
             said += " " + words.get(f"{then}_{item.state}", words[then])

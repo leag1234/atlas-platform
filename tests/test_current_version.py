@@ -24,6 +24,7 @@ from services.orchestrator import (
     file_states,
     kept_work,
     refused_files,
+    waiting_changes,
     work_save,
 )
 from services.orchestrator.work_progress import PLAN_LABELS
@@ -41,7 +42,7 @@ LATER = "port,height\nCalder,4.3\nWren,3.9\n"
 
 
 class CurrentVersionTests(FileVersionsTests):
-    def changed(self, files: dict[str, bytes], answer: str = "") -> dict[str, Any]:
+    def changed(self, files: dict[str, bytes]) -> dict[str, Any]:
         """A turn changes project files in its workspace (a command does) and
         ends: what the save reports. answer: what the approval ends on when
         nobody clicks it."""
@@ -62,6 +63,7 @@ class CurrentVersionTests(FileVersionsTests):
                 await work_save.save_modified_files(
                     tools.execution, tools, report, contents
                 )
+                await waiting_changes.look(tools, report, 0)
                 self.said = file_states.lines(
                     report, tools, self.org, self.project, "en"
                 )
@@ -70,17 +72,7 @@ class CurrentVersionTests(FileVersionsTests):
             tools.execute = save
             return "run_command", {}
 
-        if answer:
-
-            async def unanswered(*_: Any) -> str:
-                return answer
-
-            with mock.patch(
-                "services.orchestrator.code_tools.wait_for_approval", unanswered
-            ):
-                self.turn_of(self.first, call)
-        else:
-            self.turn_of(self.first, call)
+        self.turn_of(self.first, call)
         return report
 
     def listed(self, name: str) -> list[dict[str, Any]]:
@@ -174,12 +166,14 @@ class CurrentVersionTests(FileVersionsTests):
     def test_one_state_then_the_version_saved(self) -> None:
         self.written("tides.csv", TIDES)
         new = {"tides.csv": LATER.encode()}
-        self.changed(new, "expired")
+        with mock.patch.object(self, "decide", lambda approval: None):
+            self.changed(new)
         self.assertEqual(self.said.strip().count("\n"), 0)
-        self.assertIn("expired without an answer", self.said)
-        self.assertIn("/content#atlas-file=expired)", self.said)
+        self.assertIn("waits for your approval", self.said)
+        self.assertIn("/content#atlas-file=waiting)", self.said)
         self.allow = False
-        self.changed(new)
+        # Another change: the one that waits is asked about by its own card.
+        self.changed({"tides.csv": (LATER + "Eider,2\n").encode()})
         self.assertEqual(self.said.strip().count("\n"), 0)
         self.assertIn("This change was declined", self.said)
         self.assertEqual(len(self.listed("tides.csv")), 1)
