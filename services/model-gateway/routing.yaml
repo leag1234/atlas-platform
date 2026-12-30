@@ -20,7 +20,9 @@ serverless:
     model: qwen3.5-397b-a17b
     fallback: code
     capabilities:
-      qwen3.5-397b-a17b: {context: 262144, tools: true, vision: true}
+      # output: the most tokens the provider takes for one answer, reasoning included
+      # ("max_completion_tokens is limited to 16384", HTTP 400, 2026-12-30).
+      qwen3.5-397b-a17b: {context: 262144, output: 16384, tools: true, vision: true}
   code:
     env: CODE_MODEL
     model: glm-5.2
