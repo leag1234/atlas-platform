@@ -482,8 +482,8 @@ async def wait_for_approval(
 ) -> str:
     """Wait for the broker's decision on a pending approval (bounded).
 
-    Shared by the scoped request_approval tool and the end-of-turn overwrite
-    approvals: emits the running/completed "approval" events and polls the
+    Shared by the scoped request_approval tool and the overwrites approved on
+    the person's behalf (work_save.approved_overwrite): emits the running/completed "approval" events and polls the
     work session until the decision lands or the deadline expires.
     """
     await tools.emit(

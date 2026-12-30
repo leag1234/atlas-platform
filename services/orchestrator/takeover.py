@@ -44,6 +44,7 @@ import time
 from typing import Any, cast
 
 from packages.limits import unusable_answer
+from services.orchestrator import waiting_changes
 from services.orchestrator.code_workspace import redact
 from services.orchestrator.loop import (
     Carried,
@@ -273,6 +274,9 @@ def briefing(
         "workspace": entries,
         "delivered": delivered,
     }
+    if waits := list(waiting_changes.of(tools)):
+        # New versions the person has on a card, and nothing left to do.
+        state["proposed_and_waiting_for_the_person"] = waits
     if carried.asked:
         # A request of the turn itself (a repair, a file still missing) the
         # first writer had received and not answered.

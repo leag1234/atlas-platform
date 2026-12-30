@@ -119,6 +119,8 @@ OUTCOMES = {
     "declined": "declined by the person",
     "never_asked": "never proposed to the person",
     "awaiting_approval": "still awaiting the person's approval",
+    "file_changed": "not written, the file changed after it was proposed",
+    "rights_changed": "not written, the person's rights or the rules changed",
 }
 
 
@@ -204,7 +206,15 @@ class File:
             if item.get("over"):
                 said.append(f"made from version {item['over']}")
             said.append(OUTCOMES.get(item["outcome"], "its approval expired"))
-            if ids and item.get("waits"):
+            waiting = item["outcome"] == "awaiting_approval"
+            if waiting and ids and item.get("waits"):
+                where = (
+                    f"in place in the workspace at {item['path']}, its card is with "
+                    "the person"
+                )
+            elif waiting:
+                where = "its card is with the person"
+            elif ids and item.get("waits"):
                 where = (
                     f"in place in the workspace at {item['path']}, asked when this "
                     "turn ends"

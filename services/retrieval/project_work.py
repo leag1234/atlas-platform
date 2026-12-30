@@ -145,11 +145,23 @@ class Work:
         asked. The approval names the version it replaces and is consumed by
         the one write that replaces it, so the version after it is that write.
         A file changed in the workspace is saved this way, without a
-        deliverable: the turn that saved it was shown cancelled or failed."""
+        deliverable: the turn that saved it was shown cancelled or failed.
+
+        A change that waited (project_proposals.py) is the whole
+        conversation's: its next session started from these very bytes, and
+        the person may accept them while a turn of it runs."""
         return (
             self.db.execute(
-                "SELECT 1 FROM atlas_projects.file_approvals WHERE org_id=%s AND project_id=%s AND consumed_at IS NOT NULL AND data->>'session_id'=%s AND data->>'action_kind'='overwrite' AND data->'version_refs' @> jsonb_build_array(jsonb_build_object('version_id',%s::text)) LIMIT 1",
-                (self.org, self.project, session, replaced),
+                "SELECT 1 FROM atlas_projects.file_approvals WHERE org_id=%s AND project_id=%s AND consumed_at IS NOT NULL AND (data->>'session_id'=%s OR execution->'proposal'->>'conversation_id'=(SELECT data->>'conversation_id' FROM atlas_projects.resources WHERE org_id=%s AND project_id=%s AND kind='work_session' AND id=%s)) AND data->>'action_kind'='overwrite' AND data->'version_refs' @> jsonb_build_array(jsonb_build_object('version_id',%s::text)) LIMIT 1",
+                (
+                    self.org,
+                    self.project,
+                    session,
+                    self.org,
+                    self.project,
+                    session,
+                    replaced,
+                ),
             ).fetchone()
             is not None
         )
@@ -732,6 +744,10 @@ class Work:
             from services.retrieval.project_forge import RepositoryActions
 
             return RepositoryActions(self.scope).decide(identifier, data)
+        if row["execution"] and "proposal" in row["execution"]:
+            from services.retrieval.project_proposals import Proposals
+
+            return Proposals(self.scope).decide(row, data)
         value = row["data"]
         if value["approver_member_id"] != self.scope.identity.member:
             raise ProjectError(404, "not_found")

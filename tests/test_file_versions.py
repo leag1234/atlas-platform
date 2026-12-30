@@ -27,6 +27,7 @@ from services.orchestrator import (
     file_results,
     file_versions,
     kept_work,
+    waiting_changes,
 )
 from services.orchestrator import project_document_tools as documents
 from services.orchestrator.examiner import Check, Delivered, Exam
@@ -145,7 +146,7 @@ class FileVersionsTests(ProjectDeliverableTests):
         tools.emit = answered  # type: ignore[method-assign]
 
         async def run() -> list[dict[str, Any]]:
-            replies = []
+            replies: list[dict[str, Any]] = []
             for call in calls:
                 name, arguments = call(tools) if callable(call) else call
                 # Every tool of the test is reachable: the selection has its
@@ -159,6 +160,14 @@ class FileVersionsTests(ProjectDeliverableTests):
                         )
                     )
                 )
+            # The end of the turn: what the person answered to what waited.
+            self.report: dict[str, Any] = {}
+            await waiting_changes.look(tools, self.report, 0)
+            if replies and "proposed" in replies[-1]:
+                if self.report.get("receipts"):
+                    replies[-1]["deliverable"] = self.report["receipts"][-1]
+                elif tools.not_published_why:
+                    replies[-1]["not_published"] = dict(tools.not_published_why)
             return replies
 
         replies = asyncio.run(run())
@@ -185,16 +194,10 @@ class FileVersionsTests(ProjectDeliverableTests):
         return tools, replies
 
     def decide(self, approval: dict[str, Any]) -> None:
-        session = self.request(
-            "GET",
-            self.project_path() + "/work-sessions/" + self.session["id"],
-            "editor",
+        waiting = self.request(
+            "GET", self.project_path() + "/approvals/" + approval["id"], "editor"
         ).json()
-        digest = next(
-            item["action_digest"]
-            for item in session["pending_approvals"]
-            if item["id"] == approval["id"]
-        )
+        digest = waiting["approval"]["action_digest"]
         reply = self.request(
             "POST",
             self.project_path() + "/approvals/" + approval["id"] + "/decision",
@@ -480,8 +483,7 @@ class FileVersionsTests(ProjectDeliverableTests):
             reply["deliverable"]["sha256"], hashlib.sha256(before[0]).hexdigest()
         )
         self.assertEqual(reply["deliverable"]["relative_path"], "boat.xlsx")
-        self.assertIn("exact content of version 1", reply["note"])
-        self.assertIn("1520", reply["file_text"])
+        self.assertEqual(reply["proposed"], {"path": "boat.xlsx"})
         # Again: it is already the current content, nothing is asked.
         _, (same,) = self.turn_of(self.first, back)
         self.assertEqual(same["unchanged"], "boat.xlsx")
@@ -503,8 +505,8 @@ class FileVersionsTests(ProjectDeliverableTests):
         _, (declined, renamed, other) = self.turn_of(
             self.first, to("boat.xlsx"), to("first_boat.xlsx"), to("boat.pdf")
         )
-        self.assertIn("not_published", declined, declined)
-        self.assertNotIn("exact content", declined["note"])
+        self.assertIn("proposed", declined, declined)
+        self.assertEqual(self.report.get("receipts"), None)
         self.assertEqual(len(self.stored("boat.xlsx")), 2)
         self.assertEqual(renamed["deliverable"]["relative_path"], "first_boat.xlsx")
         self.assertEqual(self.stored("first_boat.xlsx"), [first])

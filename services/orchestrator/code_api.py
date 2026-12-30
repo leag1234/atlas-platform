@@ -83,7 +83,7 @@ class ExecutionBroker:
     private_prefix = "/internal/atlas/execution/"
     success_statuses: tuple[int, ...] = (200,)
     # The first call builds turn context from the files just uploaded.
-    execution_timeouts = {"begin": 60, "remote": 55}
+    execution_timeouts = {"begin": 60, "remote": 55, "propose": 30}
 
     def __init__(self, subject: str, org: str, project: str) -> None:
         self.subject, self.org, self.project = subject, org, project
@@ -220,6 +220,18 @@ class ExecutionBroker:
             raise ProjectError(503, "dependency_unavailable") from None
 
     async def content(self, file_id: str, version_id: str, limit: int) -> bytes:
+        """The bytes of one version of a project file."""
+        return await self.stored(
+            "files/" + file_id + "/content", limit, {"version": version_id}
+        )
+
+    async def proposed(self, approval_id: str, limit: int) -> bytes:
+        """The bytes of a change that waits for the person's answer."""
+        return await self.stored("approvals/" + approval_id + "/content", limit)
+
+    async def stored(
+        self, route: str, limit: int, params: dict[str, str] | None = None
+    ) -> bytes:
         import aiohttp
         from services.orchestrator.project_ui import broker_identity
         from services.orchestrator.chat_pipeline import retrieval_url
@@ -233,8 +245,8 @@ class ExecutionBroker:
             )
             async with client.get(
                 retrieval_url()
-                + f"/api/atlas/orgs/{self.org}/projects/{self.project}/files/{file_id}/content",
-                params={"version": version_id},
+                + f"/api/atlas/orgs/{self.org}/projects/{self.project}/{route}",
+                params=params,
                 headers={"X-Atlas-Project-Identity": str(resolved["identity"])},
                 allow_redirects=False,
             ) as reply:

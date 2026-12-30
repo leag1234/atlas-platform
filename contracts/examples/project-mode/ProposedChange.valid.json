@@ -1,0 +1,8 @@
+{
+  "size_before": 6,
+  "size_after": 7,
+  "added": 1,
+  "removed": 1,
+  "diff": "@@ -1 +1 @@\n-a,one\n+a,four",
+  "cut": false
+}

@@ -24,6 +24,7 @@ from services.orchestrator import (
     file_states,
     kept_work,
     turn_end,
+    waiting_changes,
     work_save,
 )
 from services.orchestrator.loop import (
@@ -178,21 +179,23 @@ class StoppedTurnTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(outcome.item.reponse.count(f"[{name}]"), 1)
                     self.assertIn("This change was declined", outcome.item.reponse)
 
-    async def test_an_answer_that_does_not_come_keeps_the_changes(self) -> None:
-        outcome = await stopped(stop="cost", answers=["expired", "expired"])
+    async def test_an_answer_that_does_not_come_leaves_the_changes_waiting(
+        self,
+    ) -> None:
+        outcome = await stopped(stop="cost", answers=["waiting", "waiting"])
         self.assertEqual(outcome.world.posted, [])
-        # One line for each file: what stands, and what to ask.
+        # One line for each file: what waits, and until when.
         lines = [
-            line for line in outcome.item.reponse.split("\n") if "Not saved" in line
+            line for line in outcome.item.reponse.split("\n") if "Proposed: " in line
         ]
         self.assertEqual(len(lines), 2)
         for name, line in zip(PROJECT, lines, strict=True):
             self.assertIn(f"[{name}](", line)
-            self.assertIn("expired without an answer", line)
-            self.assertIn("The change is kept: ask Atlas to propose it again.", line)
+            self.assertIn("waits for your approval on its card", line)
+            self.assertNotIn("ask Atlas", line)
 
     async def test_no_time_left_to_ask(self) -> None:
-        outcome = await stopped(stop="wall_clock", wall_seconds=60, cut=2)
+        outcome = await stopped(stop="wall_clock", wall_seconds=5, cut=2)
         self.assertEqual(outcome.world.approvals, [])
         self.assertEqual(outcome.world.terminal, "failed")
         reply = code_mode.work_failure_reply(outcome.item, "en") or ""
@@ -390,6 +393,7 @@ class RealSession(sessions.SessionCase):
     async def opened(self, session: str, space: str, earlier: Any) -> None:
         """A turn under this session starts."""
         self.generation += 1
+        self.project.proposals.over()
         limits = dict(
             expanded_bytes=10**8,
             archive_entries=1000,
@@ -398,6 +402,7 @@ class RealSession(sessions.SessionCase):
         )
         value = dict(
             id=session,
+            conversation_id="",
             workspace_id=space,
             lease=dict(generation=self.generation, holder_member_id="member"),
             effective_limits=limits,
@@ -411,6 +416,8 @@ class RealSession(sessions.SessionCase):
             execution=self.execution,
             deliverables=[],
             not_published=[],
+            not_published_why={},
+            emit=mock.AsyncMock(),
             proposed=[],
             approvals_unattended=self.chat,
             numbered_copies=self.chat,
@@ -469,6 +476,48 @@ class SessionTests(RealSession):
             self.assertEqual(kept_work.context(self.tools), {})
         self.assertEqual(len(self.project.approvals), 2)
 
+    async def test_the_next_turn_starts_from_what_waits(self) -> None:
+        """Whether the workspace of the first turn is still there or not."""
+        for lost in (False, True):
+            with self.subTest(workspace_lost=lost):
+                self.setUp()
+                name = sessions.FOLDER + "/" + sessions.TABLE
+                self.project.write(sessions.TABLE, sessions.FOUR)
+                self.base = [
+                    dict(
+                        file_id="id-" + sessions.TABLE,
+                        version_id=sessions.TABLE + "@1",
+                    )
+                ]
+                first = dict(session=str(uuid4()), workspace=str(uuid4()))
+                await self.opened(first["session"], first["workspace"], [])
+                await self.write(name, sessions.FIVE)
+                self.project.answer = "waiting"
+                await self.ended()
+                await self.closed()
+                earlier = [] if lost else [first]
+                await self.opened(str(uuid4()), str(uuid4()), earlier)
+                self.assertEqual(self.copy(name), sessions.FIVE)
+                state = kept_work.context(self.tools)["kept_work"]
+                (told,) = state["files"]
+                self.assertEqual(told["state"], kept_work.ALREADY_WAITING)
+                # Left as it is: the same bytes are not proposed again.
+                await self.ended("done")
+                self.assertEqual(len(self.project.proposals.items), 1)
+                self.assertEqual(self.lines(), "")
+                await self.closed()
+                # Changed again: the new one takes the place of the first.
+                await self.opened(str(uuid4()), str(uuid4()), earlier)
+                await self.write(name, sessions.SIX)
+                await self.ended("done")
+                self.assertEqual(
+                    [item["state"] for item in self.project.proposals.items],
+                    ["replaced", "waiting"],
+                )
+                self.assertIn("Proposed: ", self.lines())
+                self.assertEqual(self.project.files[sessions.TABLE], [sessions.FOUR])
+                await self.closed()
+
     async def test_a_new_version_held_and_not_answered_is_kept(self) -> None:
         """A file published over a project file has no copy in the workspace."""
         self.project.write(sessions.TABLE, sessions.FOUR)
@@ -521,7 +570,7 @@ class SessionTests(RealSession):
         await self.opened(sessions.SESSION, sessions.SPACE, [])
         await self.write(sessions.TABLE, sessions.FIVE)
         with mock.patch.object(
-            work_save, "approved_overwrite", side_effect=OSError("connection lost")
+            waiting_changes, "propose", side_effect=OSError("connection lost")
         ):
             await self.ended()
         self.assertEqual(self.project.files[sessions.TABLE], [sessions.FOUR])

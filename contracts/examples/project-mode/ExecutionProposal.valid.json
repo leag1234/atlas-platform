@@ -1,0 +1,17 @@
+{
+  "session_id": "10000000-0000-4000-8000-000000000001",
+  "request_id": "10000000-0000-4000-8000-000000000001",
+  "generation": 1,
+  "effects": {
+    "file_id": "10000000-0000-4000-8000-000000000001",
+    "folder_id": "10000000-0000-4000-8000-000000000001",
+    "path": "notes.csv",
+    "base_version": "10000000-0000-4000-8000-000000000001",
+    "revision": 0,
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "size_bytes": 7
+  },
+  "strategy": "edited_in_place",
+  "source_version_ids": [],
+  "content": "YSxmb3VyCg=="
+}

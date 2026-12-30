@@ -28,12 +28,14 @@ from services.orchestrator import (
     examiner_govern,
     examiner_turn,
     kept_work,
+    waiting_changes,
     work_save,
     workspace_copies,
 )
 from services.orchestrator import project_document_tools as documents
 from services.orchestrator.code_workspace import WRITE_BYTES_SCRIPT, Workspace
 from services.orchestrator.terminal_client import ProjectPublisher, VerifiedDocument
+import proposals_double
 
 ORG, PROJECT, SESSION, SPACE, FOLDER = (str(uuid4()) for _ in range(5))
 TABLE = "boats.csv"
@@ -54,8 +56,20 @@ class Project:
     def __init__(self) -> None:
         self.files: dict[str, list[bytes]] = {}
         self.approvals: list[dict[str, Any]] = []
+        self.proposals = proposals_double.Proposals(
+            lambda: self.answer, self.accepted, ""
+        )
         self.answer = "allowed"
         self.versions_status = 200
+
+    def accepted(self, name: str, content: bytes) -> dict[str, Any]:
+        """The store writes what the person accepted, with its deliverable."""
+        return {
+            "id": "id-" + name,
+            "relative_path": name,
+            "file_version_id": self.write(name, content),
+            "sha256": digest(content),
+        }
 
     def write(self, name: str, content: bytes) -> str:
         """A new version, whoever writes it; returns its identifier."""
@@ -74,6 +88,9 @@ class Project:
             size_bytes=len(content),
         )
 
+    async def proposed(self, identifier: str, limit: int) -> bytes:
+        return self.proposals.content(identifier)
+
     async def public(
         self, method: str, tail: str, body: bytes = b"", **more: Any
     ) -> tuple[int, dict[str, Any]]:
@@ -83,8 +100,10 @@ class Project:
             return 200, {"items": [{"id": FOLDER, "parent_id": None, "revision": 1}]}
         if tail.startswith("files?"):
             return 200, {"items": [self.file(name) for name in self.files]}
-        if tail.startswith("approvals/"):
-            return 200, {}
+        if tail == "approvals" or tail.startswith("approvals/"):
+            if tail.endswith("/decision"):
+                return 200, {}
+            return self.proposals.public(tail)
         if tail.startswith("files/"):
             name = tail.split("/")[1].removeprefix("id-")
             if not tail.endswith("/versions"):
@@ -97,6 +116,13 @@ class Project:
         raise AssertionError(tail)
 
     async def call(self, operation: str, data: Any) -> dict[str, Any]:
+        if operation == "propose":
+            known = len(self.proposals.items)
+            name = str(data["effects"]["path"])
+            given = self.proposals.propose(data, digest(self.files[name][-1]))
+            if len(self.proposals.items) > known:
+                self.approvals.append(dict(data["effects"]))
+            return given
         if operation == "approvals":
             self.approvals.append(dict(data["effects"]))
             return {"id": f"a{len(self.approvals)}", "action_digest": "d"}
@@ -179,6 +205,7 @@ class SessionCase(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(Workspace, "available", return_value=True),
             mock.patch.object(ProjectPublisher, "publish", publish),
             mock.patch.object(code_tools, "wait_for_approval", answered),
+            mock.patch.object(waiting_changes, "LOOK_SECONDS", 0.0),
         ):
             patched.start()
             self.addCleanup(patched.stop)
@@ -188,6 +215,7 @@ class SessionCase(unittest.IsolatedAsyncioTestCase):
         """One turn of the session: its workspace starts from the base files
         and what the earlier turns left, and is kept when the turn ends."""
         self.generation += 1
+        self.project.proposals.over()
         limits = dict(
             expanded_bytes=10**8,
             archive_entries=1000,
@@ -209,6 +237,8 @@ class SessionCase(unittest.IsolatedAsyncioTestCase):
             execution=self.execution,
             deliverables=[],
             not_published=[],
+            not_published_why={},
+            emit=mock.AsyncMock(),
             proposed=[],
             approvals_unattended=self.chat,
             numbered_copies=self.chat,
@@ -313,7 +343,7 @@ class ProjectTurnTests(SessionCase):
         (approval,) = self.project.approvals
         self.assertEqual(approval["sha256"], digest(FIVE))
         # The answer links that version, and no other.
-        (receipt,) = self.tools.deliverables
+        (receipt,) = self.report["receipts"]
         self.assertEqual(receipt["file_version_id"], TABLE + "@2")
         self.assertEqual(
             work_save.project_file_lines(self.report, ORG, PROJECT, "en"), ""
@@ -460,13 +490,23 @@ class ProjectTurnTests(SessionCase):
         self.assertEqual(len(self.project.approvals), 1)
         self.assertEqual(self.tools.not_published, [TABLE])
 
-    async def test_a_change_after_an_applied_publication_is_asked_again(self) -> None:
-        await self.first_turn()
-        async with self.turn():
-            await self.publish(TABLE, FIVE)
-            await self.write(TABLE, SIX)
-        self.assertEqual(self.project.files[TABLE], [FOUR, FIVE, SIX])
-        self.assertEqual(len(self.project.approvals), 2)
+    async def test_a_change_after_a_proposed_version_takes_its_place(self) -> None:
+        for answer, states, versions in (
+            # Accepted while the turn went on: the next change is asked too.
+            ("allowed", ["allowed", "allowed"], [FOUR, FIVE, SIX]),
+            ("waiting", ["replaced", "waiting"], [FOUR]),
+        ):
+            with self.subTest(answer=answer):
+                self.setUp()
+                await self.first_turn()
+                self.project.answer = answer
+                async with self.turn():
+                    await self.publish(TABLE, FIVE)
+                    await self.write(TABLE, SIX)
+                self.assertEqual(self.project.files[TABLE], versions)
+                self.assertEqual(
+                    [item["state"] for item in self.project.proposals.items], states
+                )
 
     async def test_without_the_start_no_earlier_version_is_written(self) -> None:
         await self.first_turn()
@@ -500,7 +540,7 @@ class ProjectTurnTests(SessionCase):
                 Workspace, "invoke", mock.AsyncMock(side_effect=RuntimeError)
             ):
                 receipt = await self.publish(TABLE, FIVE)
-        self.assertEqual(receipt["file_version_id"], TABLE + "@2")
+        self.assertEqual(receipt["proposed"], {"path": TABLE})
         self.assertEqual(self.reasons(), {TABLE: "published_version_stands"})
         self.assertEqual(self.project.files[TABLE], [FOUR, FIVE])
 

@@ -4,7 +4,7 @@ At the end of a project Work turn, the files the turn created in the workspace
 become project files without approval (docs/17-project-mode.md 4.5: new
 deliverables within the requested task need no approval). Modified existing
 project files are step A2: each one is saved as a new version only after the
-owner approves the overwrite. A project file is modified when this turn
+owner approves the overwrite, during the turn or after it (waiting_changes.py). A project file is modified when this turn
 changed its workspace copy, not when the copy an earlier turn left differs
 from it (workspace_copies.py). Behind ATLAS_WORK_SAVE=1, default off.
 
@@ -51,7 +51,12 @@ from packages.text_deliverables import (
     TEXT_CHARACTER_LIMIT,
     plain_text,
 )
-from services.orchestrator import kept_work, refused_files, workspace_copies
+from services.orchestrator import (
+    kept_work,
+    refused_files,
+    waiting_changes,
+    workspace_copies,
+)
 
 IMAGE_MIMES = {
     ".png": "image/png",
@@ -62,10 +67,8 @@ IMAGE_MIMES = {
 }
 
 MAX_SAVED_FILES = 50
-# The approvals of one turn, together, at most; and the least time a person is
-# given to answer one.
+# The save of the files one turn changed, together, at most.
 APPROVALS_SECONDS = 300.0
-LEAST_APPROVAL_SECONDS = 40.0
 # The largest page of the project listing, and the pages read at most (a
 # bound far above any project the policy quotas allow).
 LISTING_PAGE = 100
@@ -420,8 +423,9 @@ async def approved_overwrite(
     own: bool = False,
     issued: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
-    """An allowed overwrite approval for these effects, or None and the reason.
-    issued, when given, receives the approval as it was asked, allowed or not.
+    """An overwrite approval given on the person's behalf for these effects, or
+    None and the reason. issued, when given, receives the approval as it was
+    asked, allowed or not.
 
     own: the file was created in this turn, and this is Atlas's own next
     version of it (a retry after its self-check). Nobody had it before the
@@ -430,8 +434,9 @@ async def approved_overwrite(
     for a card nobody expected, then the answer explained that the
     regeneration had not been approved.
 
-    Behind the chat (approvals_unattended) it is given on the person's behalf;
-    in project mode the owner answers the approval card.
+    Behind the chat (approvals_unattended) every one is given this way. In
+    project mode the person answers, and the turn does not wait for it:
+    waiting_changes.propose.
     """
     from services.orchestrator.code_tools import wait_for_approval
     from services.retrieval.project_identity import ProjectError
@@ -895,7 +900,10 @@ async def modified_targets(
 
 def approval_pending(approval: dict[str, Any] | None, reason: str) -> bool:
     """Whether an approval nobody answered during the wait can still be
-    answered: it was asked, and its own expiry has not passed."""
+    answered: the store keeps it (waiting_changes.py), or it was asked and its
+    own expiry has not passed."""
+    if approval is not None and reason == waiting_changes.WAITING:
+        return True
     if approval is None or reason != "expired":
         return False
     from datetime import datetime, timezone
@@ -1061,11 +1069,11 @@ async def save_modified_files(
     """Save modified base files as new versions, each behind an overwrite approval.
 
     Project mode 4.5: overwriting existing content requires the owner's
-    approval, so every modified file gets one scoped approval (same broker
-    call and wait loop as request_approval) before its version is posted.
-    Never fails the turn: every outcome is recorded in the report. seconds is
-    what the turn has left for it; a person is not asked what they have no
-    time to answer. stopped: a file the turn left in the middle of a change
+    approval. Each modified file is proposed to the person, and written when
+    they accept, by the store (waiting_changes.py). Behind the chat the
+    approval is given here and the version posted. Never fails the turn: every
+    outcome is recorded in the report. seconds is what the turn has left for
+    it. stopped: a file the turn left in the middle of a change
     (left_unreadable) is not proposed.
     """
     from services.retrieval.project_identity import ProjectError
@@ -1109,7 +1117,10 @@ async def save_modified_files(
             execution, entry, str(entry.get("relative_path")), content
         ):
             cause = kept_work.UNREADABLE
-        elif not unattended and deadline - time.monotonic() < LEAST_APPROVAL_SECONDS:
+        elif (
+            not unattended
+            and deadline - time.monotonic() < waiting_changes.PROPOSE_SECONDS
+        ):
             cause = kept_work.TURN_TIME
         if cause:
             report.setdefault("not_saved", []).append({"path": path, "reason": cause})
@@ -1125,6 +1136,19 @@ async def save_modified_files(
             note_change(report, entry, content, "file_unavailable", path=path)
             continue
         effect = overwrite_effects(file, content)
+        if not unattended:
+            waiting, reason = await waiting_changes.propose(tools, effect, content)
+            reason = reason or waiting_changes.WAITING
+            report.setdefault("not_saved", []).append({"path": path, "reason": reason})
+            note_change(
+                report,
+                entry,
+                content,
+                reason,
+                waiting.approval if waiting is not None else None,
+                path,
+            )
+            continue
         issued: list[dict[str, Any]] = []
         approval, reason = await approved_overwrite(
             execution, tools, effect, deadline, issued=issued
@@ -1234,6 +1258,7 @@ async def save_turn_files(
     )
     if report.get("modified") and contents:
         await save_modified_files(execution, tools, report, contents, seconds=seconds)
+    await waiting_changes.look(tools, report, seconds)
     await kept_work.record(execution, workspace, tools, report, contents)
     log_report(report)
     return report
@@ -1272,6 +1297,7 @@ async def save_stopped_turn_files(
             await save_modified_files(
                 execution, tools, report, contents, seconds=seconds, stopped=True
             )
+        await waiting_changes.look(tools, report, seconds)
     except Exception as error:  # noqa: BLE001 - the new files are saved all the same
         logging.getLogger(__name__).warning(
             "work_save stopped_turn_changes error=%s", type(error).__name__

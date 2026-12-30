@@ -8,9 +8,9 @@ workspace of the earlier session stayed with it. The work started again from
 the original files and ended the same way (production 405).
 
 What is kept: at the end of every turn (record), each change of a project file
-that was not applied (the person declined it or did not answer, the turn had
-no time left to ask, the file does not open as the turn left it), and what a
-turn an exception ended had made. The bytes go to an area of the workspace the
+that was not applied (it waits for the person's answer, who may have declined
+it, the turn had no time left to ask, the file does not open as the turn left
+it), and what a turn an exception ended had made. The bytes go to an area of the workspace the
 harness owns, beside a manifest that says for each file the version it was
 changed from and why it is not applied. The workspace is already kept from one
 turn to the next (ATLAS_WORK_CARRY), with its own expiry.
@@ -19,7 +19,10 @@ What the next turn of the conversation does with it (begin), under the same
 session or another one:
 
 - a change that still applies is put in place, and counts as this turn's own
-  change: the person is asked to approve it when the turn ends;
+  change: the person is asked to approve it when the turn ends. One that waits
+  for their answer already (waiting_changes.py; the store says so, and gives
+  its bytes when no workspace holds them) is not proposed again as it is: only
+  a further change of the file is, and takes its place;
 - a change the person declined, or made from a version that is no longer the
   project's, is never put in place: the project's version stands and the kept
   one stays aside, where the writer can read it;
@@ -66,6 +69,8 @@ DECLINED = "denied"
 UNREADABLE = "unreadable"
 TURN_TIME = "turn_time"
 TURN_FAILED = "turn_failed"
+WAITING = "waiting"
+EXPIRED = "expired"
 # Not worth keeping: the project never stores such a file.
 NEVER = frozenset({"type"})
 
@@ -78,6 +83,12 @@ IN_PLACE = (
     "The file at this path already holds the change. The person is asked to "
     "approve it when this turn ends."
 )
+ALREADY_WAITING = (
+    "The file at this path already holds the change, which waits for the person's "
+    "approval on its card. Do not propose it again; if they ask for more, change "
+    "the file at this path: the new version takes the place of the one that waits. "
+    "Until they accept it, the project file is unchanged."
+)
 UNFINISHED = (
     "The file at this path holds the change, which was stopped in the middle: it "
     "does not open as it is. End or undo the change."
@@ -87,6 +98,8 @@ ASIDE = {
     "copy is only for reference; do not apply it again unless they ask for it.",
     "changed_since": "The project file changed after this copy was made, and its "
     "current version stands. Apply to it what is still needed from this copy.",
+    "replaced": "A later change of this file waits for the person's approval in its "
+    "place. This copy is only for reference.",
     "file_removed": "The project file no longer exists. This copy is only for "
     "reference.",
 }
@@ -148,14 +161,14 @@ def worked(tools: Any, calls: int) -> None:
 def waits(tools: Any, path: str, content: bytes | None) -> bool:
     """Whether this workspace file is an earlier turn's change, as it was put
     in place, that this turn does not ask the approval of: the turn did no
-    work, or the file still does not open."""
+    work, the file still does not open, or the change waits already."""
     if content is None:
         return False
     state = of(tools)
     return any(
         item.path == path
         and not item.aside
-        and (not state.worked or item.reason == UNREADABLE)
+        and (not state.worked or item.reason in (UNREADABLE, WAITING))
         and item.digest == workspace_copies.digest(content)
         for item in state.items
     )
@@ -233,24 +246,29 @@ async def _begin(execution: Any, workspace: Any, tools: Any, earlier: Any) -> No
             )
             for place in (earlier if isinstance(earlier, list) else [])
         ]
-        if not carries or not await workspace.restore_area(carries, AREA):
-            return
-    elif MANIFEST not in start:
-        return
-    listed = _listed(await _read(workspace, MANIFEST))
-    if not listed:
+        held = bool(carries) and await workspace.restore_area(carries, AREA)
+    else:
+        held = MANIFEST in start
+    listed = _listed(await _read(workspace, MANIFEST)) if held else []
+    waiting = await _answers(execution, listed)
+    if not listed and not waiting:
         return
     existing = await work_save.project_file_paths(execution)
     places = {str(entry["file_id"]): key for key, entry in existing.items()}
     names = {str(entry["relative_path"]): entry for entry in existing.values()}
     state = of(tools)
-    for item in listed:
+    for item in [*listed, *waiting]:
+        if not item.path:
+            # The store's own copy: under the file's folder, as a base file is.
+            item.path = places.get(item.file_id, "")
+            item.base = str(existing.get(item.path, {}).get("sha256") or "")
         key = places.get(item.file_id) if item.base else None
         entry = existing[key] if key else names.get(item.name)
         if entry is not None and entry.get("sha256") == item.digest:
             continue
         try:
-            item.content = await _read(workspace, item.store)
+            if not item.content:
+                item.content = await _read(workspace, item.store)
             if workspace_copies.digest(item.content) != item.digest:
                 raise ValueError("kept_bytes_changed")
             if key and item.path not in start:
@@ -275,6 +293,66 @@ async def _begin(execution: Any, workspace: Any, tools: Any, earlier: Any) -> No
     )
 
 
+async def _answers(execution: Any, listed: list[Kept]) -> list[Kept]:
+    """What the person answered since to the changes that waited, and the
+    changes of this conversation that wait with no copy in the workspace
+    (another machine ran the turn, or its copy expired)."""
+    from services.orchestrator import waiting_changes
+
+    known = await waiting_changes.states(execution)
+    if known is None:
+        return []
+    for item in listed:
+        if item.reason != WAITING:
+            continue
+        # The latest first (Proposals.listing).
+        now = next(
+            (
+                found["state"]
+                for found in known.values()
+                if (found["file_id"], found["sha256"]) == (item.file_id, item.digest)
+            ),
+            EXPIRED,
+        )
+        if now == DECLINED:
+            item.reason = DECLINED
+        elif now == "replaced":
+            item.aside = now
+        elif now != WAITING:
+            # Asked again when this turn ends, if the file is still the same.
+            item.reason = EXPIRED
+    held = {
+        item.file_id for item in listed if item.reason != DECLINED and not item.aside
+    }
+    missing = []
+    for identifier, found in known.items():
+        if (
+            found["state"] != WAITING
+            or found["conversation_id"] != execution.session.get("conversation_id")
+            or found["file_id"] in held
+        ):
+            continue
+        try:
+            content = await execution.broker.proposed(
+                identifier, execution.session["effective_limits"]["expanded_bytes"]
+            )
+        except Exception as error:  # noqa: BLE001 - the others are still put back
+            _failed("kept_work_unread", error)
+            continue
+        missing.append(
+            Kept(
+                str(found["path"]),
+                "",
+                str(found["sha256"]),
+                "",
+                WAITING,
+                str(found["file_id"]),
+                content,
+            )
+        )
+    return missing
+
+
 async def _place(
     execution: Any,
     workspace: Any,
@@ -286,7 +364,9 @@ async def _place(
     the project's version. start then says that place holds the project's
     version, so that the kept change is this turn's own."""
     current = str(entry.get("sha256") or "") if entry is not None else ""
-    if item.reason == DECLINED:
+    if item.aside:
+        pass
+    elif item.reason == DECLINED:
         item.aside = DECLINED
     elif item.base and entry is None:
         item.aside = "file_removed"
@@ -327,6 +407,8 @@ def context(tools: Any) -> dict[str, Any]:
                     if item.aside
                     else UNFINISHED
                     if item.reason == UNREADABLE
+                    else ALREADY_WAITING
+                    if item.reason == WAITING
                     else IN_PLACE,
                 }
                 for item in items
@@ -436,6 +518,8 @@ async def _record(
     contents: Mapping[str, bytes],
     proposals: Mapping[str, bytes] | None = None,
 ) -> None:
+    from services.orchestrator import waiting_changes
+
     state = of(tools)
     items, held = await _changes(execution, report, proposals or {})
     held.update(
@@ -454,6 +538,8 @@ async def _record(
             and workspace_copies.digest(now) != item.digest
         ):
             # The turn put the file back as the project holds it.
+            if item.reason == WAITING and workspace_copies.digest(now) == item.base:
+                await waiting_changes.withdraw(tools, item.name, item.file_id, now)
             continue
         items.append(item)
     if not items and not state.items:

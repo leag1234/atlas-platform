@@ -254,7 +254,10 @@ class _Versions:
         proposed = {
             str(row["execution"]["effects"]["sha256"]): row
             for row in asked
-            if row["consumed_at"] is None and row["data"]["session_id"] in sessions
+            if row["consumed_at"] is None
+            and row["data"]["session_id"] in sessions
+            # A newer change of the same file took its place: that one is said.
+            and row["data"]["decision"] != "replaced"
         }
         held = {entry["sha256"] for entry in versions}
         return dict(
@@ -294,7 +297,11 @@ def outcome(approval: dict[str, Any]) -> str:
     """Why a proposed version was not applied, from its approval as it stands."""
     if approval["decision"] == "denied":
         return "declined"
+    if approval["decision"] in {"file_changed", "rights_changed"}:
+        return str(approval["decision"])
     expires = datetime.fromisoformat(str(approval["expires_at"]))
-    if approval["decision"] == "pending" and expires > datetime.now(timezone.utc):
+    if approval["decision"] in {"pending", "waiting"} and expires > datetime.now(
+        timezone.utc
+    ):
         return "awaiting_approval"
     return "expired"

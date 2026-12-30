@@ -17,6 +17,7 @@ from services.retrieval.project_identity import (
     authenticate_broker,
     verify,
 )
+from services.retrieval.project_proposals import sweep
 from services.retrieval.project_scoped_api import store
 from services.retrieval.project_schedules import Schedules
 
@@ -35,6 +36,7 @@ def take_due() -> dict[str, Any]:
     repository = store(os.environ.get("ATLAS_PROJECT_DSN", ""))
     with repository.pool.connection() as db:
         db.execute("SELECT atlas_projects.recover_expired_work_leases(NULL)")
+    sweep()
     with repository.pool.connection() as db:
         candidates = db.execute(
             "SELECT * FROM atlas_projects.scheduled_candidates()"
