@@ -73,6 +73,8 @@ from pathlib import Path, PurePosixPath
 import time
 from typing import Any, Literal, Protocol, cast, get_args
 
+from services.orchestrator.pictures import spelling
+
 Status = Literal["proven", "failed", "not_proven"]
 State = Literal["proven", "partial", "failed", "not_proven", "not_applicable"]
 Role = Literal["exam", "audit", "judge", "look"]
@@ -232,6 +234,10 @@ a real browser, test runs). Read it in full before anything else. Then you work 
 {"look": {"file": "<delivered file>", "page": 1, "question": "..."}}  a vision model looks at one delivered image, or
    at one rendered page of a delivered document, deck, workbook or PDF ("page" counts from 1), and answers a precise
    question. One aspect per question.
+{"look": {"file": "<delivered file>", "page": 1, "text": "<words that must be written there>"}}  the writing of the
+   picture is copied letter by letter, by a reader that is not told these words, and compared with them by code. Use it,
+   never a question, for words an image must hold: asked about a word, the vision model reads the word you name even
+   when a letter is missing. One title, date or sentence per look.
 """
 READ_ACTION = """{"read": {"file": "<delivered text or source file>", "from": 120, "to": 240}}  returns these lines (counted from 1) of
    a delivered text or source file that the observation shows only in part, with their numbers.
@@ -274,7 +280,7 @@ Reply with one JSON object: {"verdicts": [{"id": "A1", "status": "proven|failed|
 - "not_proven": the reply does not let you decide.
 - Wording, order and language of the reply are free unless the person gave them. One verdict per requirement."""
 
-LOOK_SYS = "You look at one image and answer the question precisely and literally. Describe only what is visible. If something asked about is not clearly visible, say so."
+LOOK_SYS = spelling.LOOK
 
 EARLIER_NOTE = (
     "EARLIER DELIVERIES (files delivered after an earlier message and not "
@@ -1401,10 +1407,13 @@ async def _look(
 
     file = _find(files, action.get("file"))
     question = action.get("question")
+    wanted = action.get("text")
+    if not isinstance(wanted, str) or not spelling.letters(wanted):
+        wanted = ""
     if file is None:
         return "[no such delivered file: name it as the observation does]"
-    if not isinstance(question, str) or not question.strip():
-        return '[look needs a "question"]'
+    if not wanted and (not isinstance(question, str) or not question.strip()):
+        return '[look needs a "question", or the "text" that must be written]'
     kind = kind_of(file.name)
     raw = file.content
     if kind != "image":
@@ -1423,11 +1432,14 @@ async def _look(
             )
         raw = laid_out.images[page - 1]
     try:
-        picture, kind = await asyncio.to_thread(_picture, raw)
+        picture, kind = await asyncio.to_thread(
+            spelling.enlarged if wanted else _picture, raw
+        )
     except Exception as error:  # noqa: BLE001 - a file that is not a picture
         return f"[the picture could not be opened: {type(error).__name__}]"
+    asked = spelling.COPY if wanted else str(question).strip()[:1000]
     content = [
-        {"type": "text", "text": question.strip()[:1000]},
+        {"type": "text", "text": asked},
         {
             "type": "image_url",
             "image_url": {
@@ -1450,6 +1462,8 @@ async def _look(
         cause = usage.failed[-1].cause if len(usage.failed) > before else "failed"
         could_not_run.append("look:" + cause)
         return _unavailable("the look", Unavailable(cause))
+    if wanted:
+        return _bounded(spelling.said(wanted, spelling.lines(answer)))
     return _bounded(answer.strip())
 
 

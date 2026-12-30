@@ -1033,6 +1033,28 @@ class JudgementTests(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertGreaterEqual(max(opened.size), 400)
 
+    async def test_words_in_a_picture_are_copied_unseen_and_compared(self) -> None:
+        action = {"look": {"file": "flag.png", "text": "Lantern Walk"}}
+        for copied, expected in (
+            ("L-A-N-T-R-E-N W-A-L-K", 'reads "lantren"'),
+            ("L-A-N-T-E-R-N W-A-L-K", "letter for letter"),
+        ):
+            model = FakeModel(
+                judge=[action, verdicts(C1="proven", C2="proven")], look=[copied]
+            )
+            result = await examiner.examine(
+                MESSAGES,
+                [Delivered("flag.png", flag_image(), 1)],
+                model,
+                FakeInstruments(),
+                exam=EXAM,
+            )
+            self.assertIn(expected, result.rounds[0].output)
+            role, sent = model.seen[1]
+            self.assertEqual(role, "look")
+            # The reader is never told what should be written.
+            self.assertNotIn("Lantern", json.dumps(sent))
+
     async def test_a_look_asks_the_vision_role_about_one_picture(self) -> None:
         action = {"look": {"file": "flag.png", "question": "Which colours?"}}
         model = FakeModel(
