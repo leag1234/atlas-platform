@@ -74,7 +74,19 @@ class HiddenProfileOrchestratorTests(unittest.TestCase):
             self.assertEqual(code_profile(), "atlas-glm")
             script = bytes(project_asset("client.js").body).decode()
             self.assertIn('window.atlasProjectWorkProfile = "atlas-glm"', script)
-        for wrong in ("atlas-unknown", "mistral"):
+        served = {
+            "ATLAS_WORK_PROFILE": "atlas-mistral",
+            "ATLAS_HIDDEN_PROFILES": "atlas-mistral,atlas-examiner",
+        }
+        with patch.dict(os.environ, served):
+            self.assertEqual(code_profile(), "atlas-mistral")
+        # Reserved to the service's own role: nobody writes with it.
+        with (
+            patch.dict(os.environ, served | {"ATLAS_WORK_PROFILE": "atlas-examiner"}),
+            self.assertRaisesRegex(ValueError, "invalid_work_profile"),
+        ):
+            code_profile()
+        for wrong in ("atlas-unknown", "mistral", "atlas-mistral"):
             with (
                 self.subTest(wrong=wrong),
                 patch.dict(os.environ, {"ATLAS_WORK_PROFILE": wrong}),

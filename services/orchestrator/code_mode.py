@@ -82,11 +82,14 @@ def requested_suffix(text: str, routed: Any) -> str | None:
 
 def code_profile() -> str:
     """The profile that writes a Work turn when nobody chose one: `work_profile` in
-    routing.yaml, or the public profile the operator names in ATLAS_WORK_PROFILE."""
+    routing.yaml, or the one the operator names in ATLAS_WORK_PROFILE, any profile a
+    person could choose on this instance."""
+    from packages.profiles import selectable_profile
+
     routing = yaml.safe_load(Path("services/model-gateway/routing.yaml").read_text())
     named = os.environ.get("ATLAS_WORK_PROFILE", "").strip()
     profile = named or str(routing["work_profile"])
-    if profile not in routing["public_profiles"]:
+    if not selectable_profile(profile):
         raise ValueError("invalid_work_profile")
     return profile
 

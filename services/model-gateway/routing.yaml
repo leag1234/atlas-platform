@@ -208,7 +208,7 @@ picture_roles:
 # 15 requests three times each: documents, tables and pictures, turns stopped before the end
 # 1 of 33 with atlas-qwen, 7 of 34 with atlas-glm; programs, 3 of 29 and 12 of 31, delivered
 # test suites passing 11 of 12 and 12 of 12, mean cost of a turn 0.21 and 0.45 EUR.
-# ATLAS_WORK_PROFILE names another public profile.
+# ATLAS_WORK_PROFILE names another profile served here (infra/instances/common.env does).
 work_profile: atlas-qwen
 
 # Who takes a Work turn over when its writer repeats itself or gives nothing usable
