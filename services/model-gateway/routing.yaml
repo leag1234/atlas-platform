@@ -203,6 +203,14 @@ picture_roles:
   examiner: atlas-examiner
   examiner_second: atlas-qwen
 
+# Who writes the Work turns nobody chose a model for: the project page, its scheduled runs,
+# the code API (services/orchestrator/code_mode.code_profile). Measured 2026-12-30 on staging,
+# 15 requests three times each: documents, tables and pictures, turns stopped before the end
+# 1 of 33 with atlas-qwen, 7 of 34 with atlas-glm; programs, 3 of 29 and 12 of 31, delivered
+# test suites passing 11 of 12 and 12 of 12, mean cost of a turn 0.21 and 0.45 EUR.
+# ATLAS_WORK_PROFILE names another public profile.
+work_profile: atlas-qwen
+
 # Who takes a Work turn over when its writer repeats itself or gives nothing usable
 # (services/orchestrator/takeover.py), in order: the first one served here of another model
 # family than the writer, and of none of the examiner's readers while there is one.

@@ -66,8 +66,21 @@ class HiddenProfileOrchestratorTests(unittest.TestCase):
                 self.assertIn(
                     "window.atlasProjectWorkProfile = " + f'"{code_profile()}"', script
                 )
-                self.assertEqual(code_profile(), visible[1])
+                self.assertEqual(code_profile(), "atlas-qwen")
                 self.assertEqual(extended_profiles(), ())
+
+    def test_the_operator_names_who_writes_the_work_turns(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_WORK_PROFILE": "atlas-glm"}):
+            self.assertEqual(code_profile(), "atlas-glm")
+            script = bytes(project_asset("client.js").body).decode()
+            self.assertIn('window.atlasProjectWorkProfile = "atlas-glm"', script)
+        for wrong in ("atlas-unknown", "mistral"):
+            with (
+                self.subTest(wrong=wrong),
+                patch.dict(os.environ, {"ATLAS_WORK_PROFILE": wrong}),
+                self.assertRaisesRegex(ValueError, "invalid_work_profile"),
+            ):
+                code_profile()
 
     def test_webui_configure_only_touches_visible_profiles(self) -> None:
         calls: list[tuple[str, dict[str, object] | None]] = []

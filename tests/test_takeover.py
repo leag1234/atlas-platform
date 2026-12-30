@@ -15,6 +15,7 @@ from unittest import mock
 
 from packages import privacy
 from packages.limits import ProviderFailure, unusable_answer
+from services.orchestrator.code_mode import code_profile
 from services.orchestrator import (
     code_mode,
     examiner,
@@ -44,6 +45,8 @@ SERVED = {
     "ATLAS_DEFAULT_PROFILE": MISTRAL,
     "ATLAS_PROVIDER": "",
     "ATLAS_WRITER_TAKEOVERS": "",
+    # These turns are written by atlas-glm; the default writer has its own test.
+    "ATLAS_WORK_PROFILE": GLM,
     "ATLAS_PRIVACY_MINIMUM": "",
     "ATLAS_EXAMINER_PROFILE": "",
     "ATLAS_EXAMINER_SECOND_PROFILE": "",
@@ -396,6 +399,19 @@ class RefusedTests(Served):
             request.__dict__["approvals_unattended"] = True
 
         await self.refused("profile_named", change=chosen)
+
+    async def test_the_default_writer_of_the_projects_is_relayed(self) -> None:
+        def asked(request: ChatRequest) -> None:
+            request.model = QWEN
+
+        with mock.patch.dict(os.environ, {"ATLAS_WORK_PROFILE": ""}):
+            self.assertEqual(code_profile(), QWEN)
+            finished = [PUBLISH, "Done."]
+            scripts = {QWEN: STUCK, GLM: finished, MISTRAL: finished}
+            turn = await Turn(scripts, change=asked).run()
+        self.assertEqual(turn.result.state, "done")
+        self.assertEqual(turn.events[0]["from_profile"], QWEN)
+        self.assertIn(turn.events[0]["to_profile"], (GLM, MISTRAL))
 
     async def test_nobody_configured(self) -> None:
         with mock.patch.dict(os.environ, {"ATLAS_WRITER_TAKEOVERS": "off"}):
