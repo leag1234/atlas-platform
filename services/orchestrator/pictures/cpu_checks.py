@@ -13,12 +13,10 @@ again (cpu_turn.checked_pictures); outcome says what the retries gave.
 
 from __future__ import annotations
 
-from base64 import b64decode
 import json
 from decimal import Decimal
 from typing import Any
 
-from services.orchestrator.pictures import spelling
 from services.orchestrator.pictures.texts import text
 
 MAX_TOKENS = 300
@@ -161,42 +159,6 @@ async def check(
         if not shown and found
     }
     return missed, gaps
-
-
-async def misspelled(
-    wanted: str,
-    image: str,
-    profile: str,
-    spend: Any,
-    call: Any,
-    errors: list[str],
-) -> str | None:
-    """What is wrong with the words asked inside a picture (base64 PNG), ""
-    when they are written as asked and alone; None when nobody could read it."""
-    from services.orchestrator.pictures.turn import _budget, _code
-
-    payload = {
-        "messages": spelling.messages(b64decode(image)),
-        "tools": [],
-        "profile": profile,
-        "max_tokens": spelling.COPY_TOKENS,
-        "timeout": CHECK_SECONDS,
-        "budget_eur": _budget(min(CHECK_BUDGET, spend.remaining())),
-        "sampling_temperature": 0.0,
-        "single_attempt": True,
-        "local_enabled": False,
-    }
-    try:
-        reply = await call(payload, CHECK_SECONDS + 5)
-    except Exception as error:  # noqa: BLE001 - said as unread
-        errors.append("picture_spelling_" + _code(error))
-        return None
-    spend.settle(reply)
-    copied = spelling.lines(str(reply.get("text") or ""))
-    found = spelling.compare(wanted, copied)
-    if found.written and not found.others:
-        return ""
-    return spelling.said(wanted, copied)
 
 
 def items(language: str, checks: list[str]) -> str:

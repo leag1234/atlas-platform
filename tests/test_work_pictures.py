@@ -23,7 +23,6 @@ from PIL import Image
 
 from packages.doc_render.schema import Content
 from services.orchestrator import work_pictures
-from services.orchestrator.pictures import spelling
 from services.orchestrator.pictures.cpu_server import Rendered
 from services.orchestrator.presentation_delivery import build_project_document
 from services.orchestrator.project_document_input import normalize
@@ -137,8 +136,11 @@ class WorkPictureTests(unittest.IsolatedAsyncioTestCase):
 
         async def reply(*args: Any, **kwargs: Any) -> dict[str, Any]:
             nonlocal picture
-            picture += 1
             payload = args[0] if args else kwargs["payload"]
+            if payload["messages"][0]["content"] == work_pictures.SCENE:
+                scene = {"description": "a bare hill", "style": "flat colours"}
+                return {"text": json.dumps(scene), "cost_eur": "0.0001"}
+            picture += 1
             text = payload["messages"][1]["content"][0]["text"]
             statements = json.loads(text.removeprefix("Statements: "))
             missed = (
@@ -331,31 +333,31 @@ class WorkPictureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["pictures"][0]["checked"], "does_not_match")
         self.assertIn("do not clearly show", result["note"])
 
-    async def test_a_picture_with_garbled_lettering_is_left_out(self) -> None:
-        # Staging -91: a poster's bicycle came with pseudo-words baked in.
+    async def test_a_picture_with_false_letters_is_kept_and_said(self) -> None:
+        # A good illustration thrown away for a few letters left the poster to
+        # polygons drawn by a script: it is kept, with what is wrong.
         tools = tools_for("subject|chat-h", deadline=self.clock[0] + 600)
         server = FakeServer(self.clock)
-        result = await work_pictures.execute(
-            tools,
-            items(1),
-            900,
-            server=server,
-            call=self.checker(
-                (work_pictures.WRITING_SHOWN,),
-                (work_pictures.WRITING_SHOWN,),
-                (work_pictures.WRITING_SHOWN,),
-            ),
-        )
-        # Writing found: drawn twice more, with blank surfaces asked.
+        with mock.patch.object(
+            work_pictures, "plan_profiles", return_value=[("atlas-fast", 20.0)]
+        ):
+            result = await work_pictures.execute(
+                tools,
+                items(1),
+                900,
+                server=server,
+                call=self.checker(*[(work_pictures.WRITING_SHOWN,)] * 3),
+            )
+        # Writing found: drawn twice more, from the scene said without it.
         self.assertEqual(len(server.prompts), 3)
-        self.assertNotIn(work_pictures.BLANK_SURFACES, server.prompts[0])
-        self.assertTrue(server.prompts[1].endswith(work_pictures.BLANK_SURFACES))
-        self.assertEqual(result["pictures"], [])
-        self.assertEqual(result["left_out"], ["item 0"])
-        self.assertNotIn("not_drawn", result)
-        self.assertEqual(tools.pictures_pending, ["item 0"])
-        self.assertIn("unreadable lettering", result["note"])
         self.assertTrue(server.prompts[0].endswith(work_pictures.NO_LETTERING))
+        self.assertTrue(server.prompts[1].startswith("a bare hill. flat colours."))
+        self.assertTrue(server.prompts[1].endswith(work_pictures.BLANK_SURFACES))
+        self.assertEqual(server.prompts[1], server.prompts[2])
+        self.assertEqual(len(result["pictures"]), 1)
+        self.assertEqual(tools.pictures_pending, [])
+        self.assertIn("false letters", result["note"])
+        self.assertIn("item 0", result["note"])
 
     async def test_writing_found_twice_is_drawn_a_third_time(self) -> None:
         # A subject that carries print by nature (a ledger page) came with
@@ -376,7 +378,7 @@ class WorkPictureTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(server.prompts), 4)
         self.assertEqual(len(result["pictures"]), 2)
-        self.assertNotIn("left_out", result)
+        self.assertNotIn("note", result)
         self.assertEqual(tools.pictures_pending, [])
 
     async def test_no_third_draw_without_the_time_for_it(self) -> None:
@@ -393,7 +395,7 @@ class WorkPictureTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
         self.assertEqual(len(server.prompts), 2)
-        self.assertEqual(result["left_out"], ["item 0"])
+        self.assertIn("false letters", result["note"])
 
     async def test_the_writing_check_states_presence_so_a_doubt_keeps_the_picture(
         self,
@@ -407,66 +409,71 @@ class WorkPictureTests(unittest.IsolatedAsyncioTestCase):
             tools, items(2), 900, server=FakeServer(self.clock), call=check
         )
         self.assertEqual(len(result["pictures"]), 2)
-        self.assertNotIn("left_out", result)
+        self.assertNotIn("note", result)
         statements = check.await_args_list[0].args[0]["messages"][1]["content"][0][
             "text"
         ]
         self.assertIn("clearly contains letters", statements)
         self.assertNotIn("contains no letters", statements)
 
-    def reader(self, *copies: str) -> AsyncMock:
-        """The checker, and the letters copied from each picture in turn."""
-        checker, left = self.checker(), list(copies)
-
-        async def reply(payload: dict[str, Any], seconds: float) -> dict[str, Any]:
-            if payload["messages"][0]["content"] != spelling.LOOK:
-                return dict(await checker(payload, seconds))
-            self.assertNotIn("OPEN", payload["messages"][1]["content"][0]["text"])
-            return {"text": left.pop(0), "cost_eur": "0.0004"}
-
-        return AsyncMock(side_effect=reply)
-
-    async def draw_sign(self, *copies: str) -> tuple[FakeServer, dict[str, Any]]:
-        server = FakeServer(self.clock)
-        sign = {"label": "sign", "description": "a shop sign", "text": "OPEN"}
+    async def draw_card(
+        self, tools: Any, text: Any, *missed: tuple[str, ...]
+    ) -> tuple[ShapeServer, dict[str, Any]]:
+        server = ShapeServer(self.clock)
+        card = {"label": "card", "description": "a fox in the snow", "shape": "2:3"}
         output = await work_pictures.execute(
-            tools_for("subject|chat-i", deadline=self.clock[0] + 600),
-            json.dumps({"items": [sign]}),
+            tools,
+            json.dumps({"items": [{**card, "text": text}]}),
             900,
             server=server,
-            call=self.reader(*copies),
+            call=self.checker(*missed),
         )
         return server, output
 
-    async def test_words_asked_inside_a_picture_are_copied_and_compared(self) -> None:
-        server, output = await self.draw_sign("O-P-E-N")
+    async def test_the_words_asked_are_set_by_code_from_the_first_draw(self) -> None:
+        tools = tools_for("subject|chat-i", deadline=self.clock[0] + 600)
+        lines = [{"words": "FÊTE DU LAC"}, {"words": "3 mai", "size": "small"}]
+        server, output = await self.draw_card(tools, lines)
+        # The image model never hears of the words: it would misspell them.
         self.assertEqual(len(server.prompts), 1)
-        self.assertIn('reads "OPEN"', server.prompts[0])
-        self.assertEqual(output["pictures"][0]["writing"], "as asked")
+        self.assertNotIn("LAC", server.prompts[0])
+        self.assertTrue(server.prompts[0].endswith(work_pictures.ROOM))
+        (picture,) = output["pictures"]
+        self.assertEqual(picture["writing"], "set by code")
+        folder = work_pictures.conversation_dir(tools)
+        assert folder is not None
+        scene = folder / (picture["reference"] + work_pictures.SCENE_SUFFIX)
+        self.assertNotEqual(
+            scene.read_bytes(), work_pictures.original(tools, picture["reference"])
+        )
 
-    async def test_a_misspelled_picture_is_drawn_again(self) -> None:
-        server, output = await self.draw_sign("O-P-N", "O-P-E-N")
-        self.assertEqual(len(server.prompts), 2)
-        self.assertEqual(output["pictures"][0]["writing"], "as asked")
+    async def test_other_words_are_set_again_on_the_same_drawing(self) -> None:
+        # Asked with another date, the same item came back with the old one.
+        tools = tools_for("subject|chat-m", deadline=self.clock[0] + 600)
+        _, first = await self.draw_card(tools, "3 MAI")
+        server, second = await self.draw_card(tools, "4 MAI")
+        self.assertEqual(server.prompts, [])
+        old, new = (o["pictures"][0]["reference"] for o in (first, second))
+        self.assertNotEqual(old, new)
+        folder = work_pictures.conversation_dir(tools)
+        assert folder is not None
+        scenes = [
+            (folder / (name + work_pictures.SCENE_SUFFIX)).read_bytes()
+            for name in (old, new)
+        ]
+        self.assertEqual(scenes[0], scenes[1])
+        self.assertNotEqual(
+            work_pictures.original(tools, old), work_pictures.original(tools, new)
+        )
+        # The same words again: the picture as it is.
+        _, third = await self.draw_card(tools, "4 MAI")
+        self.assertEqual(third["pictures"][0]["reference"], new)
 
-    async def test_words_misspelled_twice_are_set_by_code(self) -> None:
-        with mock.patch.object(
-            work_pictures, "words_set", AsyncMock(return_value=png("white"))
-        ) as words_set:
-            server, output = await self.draw_sign("O-P-N", "O-E-N B-L-U")
-        self.assertEqual(len(server.prompts), 3)
-        self.assertIn("no text", server.prompts[2])
-        self.assertNotIn("OPEN", server.prompts[2])
-        self.assertEqual(words_set.await_args.args[1], "OPEN")  # type: ignore[union-attr]
-        self.assertEqual(output["pictures"][0]["writing"], "set by code")
-
-    async def test_code_sets_the_words_on_the_picture(self) -> None:
-        output = io.BytesIO()
-        Image.new("RGB", (768, 768), "white").save(output, "PNG")
-        plain = base64.b64encode(output.getvalue()).decode()
-        with_words = await work_pictures.words_set(plain, "OPEN")
-        assert with_words is not None
-        self.assertNotEqual(with_words, plain)
+    async def test_words_the_font_cannot_write_are_said(self) -> None:
+        tools = tools_for("subject|chat-n", deadline=self.clock[0] + 600)
+        _, output = await self.draw_card(tools, "\u6625\u796d\u308a")
+        self.assertEqual(output["pictures"][0]["writing"], "not set")
+        self.assertIn("could not be set", output["note"])
 
     async def test_an_unavailable_server_is_said_never_replaced(self) -> None:
         server = DownServer(self.clock)

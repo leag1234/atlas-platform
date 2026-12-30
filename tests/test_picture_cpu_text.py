@@ -180,6 +180,40 @@ class TextSettingTests(unittest.TestCase):
         self.assertGreater(bottom - top, text_setting.band_height(768, 1))
         self.assertLessEqual(bottom, 768 // 4 + 12)
 
+    def test_lines_keep_their_sizes_and_the_ink_of_the_picture(self) -> None:
+        picture = Image.new("RGB", (832, 1248), (243, 234, 214))
+        ImageDraw.Draw(picture).rectangle((0, 700, 832, 1248), fill=(18, 60, 40))
+        done, placement = text_setting.set_words(
+            picture, ["LAKE DAY", "9 July", "North pier"], [1.0, 0.65, 0.45]
+        )
+        sizes = placement["sizes"]
+        self.assertEqual(placement["lines"], ["LAKE DAY", "9 July", "North pier"])
+        self.assertGreater(sizes[0], sizes[1])
+        self.assertGreater(sizes[1], sizes[2])
+        self.assertLess(placement["box"][3], 700)
+        ink = tuple(int(placement["fill"][i : i + 2], 16) for i in (1, 3, 5))
+        self.assertLess(max(abs(a - b) for a, b in zip(ink, (18, 60, 40))), 8)
+        self.assertGreaterEqual(placement["contrast"], text_setting.CONTRAST)
+        self.assertEqual(done.size, picture.size)
+        svg = text_setting.svg_elements(placement)
+        for size in sizes:
+            self.assertIn(f'font-size="{size}"', svg)
+
+    def test_sized_lines_touch_no_drawn_thing(self) -> None:
+        # A place name ran into the kite under it: the block of words was as
+        # tall as the emptiest band, whatever stood at its lower edge.
+        for top in (260, 340, 460):
+            picture = Image.new("RGB", (640, 960), (120, 190, 235))
+            draw = ImageDraw.Draw(picture)
+            draw.polygon([(330, top), (600, top + 90), (400, 700)], fill=(210, 40, 30))
+            draw.rectangle((0, 700, 640, 960), fill=(20, 80, 150))
+            with self.subTest(top=top):
+                _, placement = text_setting.set_words(
+                    picture, ["River Day", "12 June", "Old Mill"], [1.0, 0.65, 0.65]
+                )
+                self.assertLess(placement["baselines"][-1], top)
+                self.assertGreaterEqual(placement["size"], 40)
+
     def test_ink_and_plate_follow_the_background(self) -> None:
         dark = np.full((40, 200, 3), 30, dtype=np.uint8)
         self.assertEqual(text_setting.ink(dark)["fill"], "#ffffff")

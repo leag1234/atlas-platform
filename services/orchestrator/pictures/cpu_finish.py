@@ -205,7 +205,8 @@ def document(
 
 def finish_picture(payload: dict[str, Any]) -> dict[str, Any]:
     """{"image" (base64 PNG), "title", "labels", "points", "text"} -> image,
-    thumb, svg. "text": the lines of words to set (no labels then)."""
+    thumb, svg. "text": the lines of words to set (no labels then); "scales":
+    the size of each line as a share of the largest (all alike without it)."""
     raw = str(payload.get("image") or "")
     if len(raw) > MAX_INPUT_BYTES * 4 // 3 + 4:
         raise ValueError("picture_too_large")
@@ -237,7 +238,8 @@ def finish_picture(payload: dict[str, Any]) -> dict[str, Any]:
     words = [str(line) for line in payload.get("text") or [] if str(line).strip()]
     placement: dict[str, Any] = {}
     if words and not labels:
-        picture, placement = text_setting.set_words(base, words)
+        scales = [float(scale) for scale in payload.get("scales") or []]
+        picture, placement = text_setting.set_words(base, words, scales or None)
         report = {"text": placement}
     title = str(payload.get("title") or "")
     return {

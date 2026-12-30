@@ -12,6 +12,8 @@ as the diagram labels are set:
 3. the colour: dark or white ink, whichever contrasts most with the
    background under the words; when the darkest or lightest part of that
    background gives less than 4.5:1 (WCAG AA), a plate goes behind them.
+   Lines given with their sizes (a title, its date, its place) keep them, and
+   take the picture's own darkest or lightest colour when it contrasts as well.
 
 The font is Liberation Sans Bold (SIL Open Font License 1.1), which covers
 Latin, Greek and Cyrillic, so accents, apostrophes and quotation marks are
@@ -41,6 +43,16 @@ WIDTH_SHARE = 0.9
 DARK = (28, 28, 34)
 LIGHT = (255, 255, 255)
 PLATE_OPACITY = 0.86
+# A colour of the picture can be the ink when it covers this much of it.
+OWN_INK_SHARE = 0.01
+# A step of grey that belongs to a drawn thing, the side of the cells it is
+# looked for in, and the share of such cells under words on a calm part.
+EDGE = 0.16
+CELL = 12
+CALM = 0.003
+# What a smaller title must gain in calm to be preferred when no place is calm
+# (a sky full of clouds): the share of cells per point of size.
+SMALLER = 0.002
 # Share of the picture height a band takes for one line, then for each more.
 BAND_FIRST = 0.15
 BAND_MORE = 0.08
@@ -213,6 +225,100 @@ def fit(words: list[str], width: float, height: float) -> tuple[int, list[str]]:
     return MIN_SIZE, lines
 
 
+def _sized(
+    words: list[str], scales: list[float], size: int, width: float
+) -> tuple[list[int], list[str], float] | None:
+    """(size of each line, lines, widest) with the largest line at `size`; a
+    line too wide is broken at spaces, one break at most (more is a smaller
+    title). None when it does not hold in the width."""
+    sizes: list[int] = []
+    lines: list[str] = []
+    widest = 0.0
+    for line, scale in zip(words, scales):
+        own = max(MIN_SIZE, round(size * scale))
+        face = font(own)
+        if face is None:
+            return None
+        parts = _wrap(face, line, width)
+        widest = max([widest, *(face.getlength(part) for part in parts)])
+        sizes += [own] * len(parts)
+        lines += parts
+    if size > MIN_SIZE and (len(lines) > len(words) + 1 or widest > width):
+        return None
+    return sizes, lines, widest
+
+
+def calm_place(
+    picture: Image.Image, words: list[str], scales: list[float]
+) -> tuple[list[int], list[str], float, float] | None:
+    """(sizes, lines, widest, top): the largest block of these lines that lies
+    on a calm part of the picture, touching no drawn thing; when none is calm,
+    the best of the size and of the calm."""
+    width, height = picture.size
+    grey = np.asarray(picture.convert("L"), dtype=np.float64) / 255.0
+    drawn = np.zeros(grey.shape)
+    drawn[:-1, :-1] = (
+        np.abs(np.diff(grey, axis=1))[:-1, :] + np.abs(np.diff(grey, axis=0))[:, :-1]
+    ) > EDGE
+    # By cells: the outline of a large plain shape is few pixels, many cells.
+    tiles = drawn[: height // CELL * CELL, : width // CELL * CELL]
+    tiles = tiles.reshape(height // CELL, CELL, width // CELL, CELL)
+    touched = np.repeat(tiles.max(axis=(1, 3)), CELL, axis=0)
+    touched = np.repeat(touched, CELL, axis=1)
+    drawn[: touched.shape[0], : touched.shape[1]] = touched
+    edge = int(height * 0.03)
+    last: tuple[float, tuple[list[int], list[str], float, float]] | None = None
+    for size in range(MAX_SIZE, MIN_SIZE - 1, -4):
+        laid = _sized(words, scales, size, width * WIDTH_SHARE)
+        if laid is None:
+            continue
+        sizes, lines, widest = laid
+        block = sum(sizes) * LINE_HEIGHT
+        if block > height * BAND_MOST and size > MIN_SIZE + 3:
+            continue
+        pad = max(sizes) * 0.35
+        left = int(max(0.0, (width - widest) / 2 - pad))
+        rows = drawn[:, left : width - left].mean(axis=1)
+        above = np.concatenate([[0.0], np.cumsum(rows)])
+        tall = int(block + pad)
+        best: tuple[float, int] | None = None
+        for top in range(edge, max(edge + 1, height - tall - edge), 4):
+            busy = float((above[min(height, top + tall)] - above[top]) / tall)
+            centre = abs((top + tall / 2) / height - 0.5) * 2.0
+            score = busy + 1e-3 * (1.0 - centre)
+            if best is None or score < best[0]:
+                best = (score, top)
+        assert best is not None
+        found = (sizes, lines, widest, best[1] + pad / 2)
+        if best[0] <= CALM:
+            return found
+        cost = best[0] - SMALLER * size
+        if last is None or cost < last[0]:
+            last = (cost, found)
+    return last[1] if last else None
+
+
+def own_ink(picture: Image.Image, region: np.ndarray) -> tuple[str, float] | None:
+    """The picture's own colour that reads best over `region`, with its worst
+    contrast; None when none reads well (then ink() decides)."""
+    values = luminance(region.reshape(-1, 3).astype(np.float64))
+    ends = [float(np.percentile(values, share)) for share in (5, 95)]
+    small = picture.convert("RGB").resize((96, 96), Image.Resampling.NEAREST)
+    small = small.quantize(16, kmeans=3)
+    palette = small.getpalette() or []
+    best: tuple[str, float] | None = None
+    for count, index in small.getcolors() or []:
+        assert isinstance(index, int)
+        colour = tuple(palette[3 * index : 3 * index + 3])
+        if count < OWN_INK_SHARE * 96 * 96 or len(colour) != 3:
+            continue
+        own = float(luminance(np.array(colour, dtype=np.float64)))
+        worst = min(contrast(own, end) for end in ends)
+        if worst >= CONTRAST and (best is None or worst > best[1]):
+            best = (_hex((colour[0], colour[1], colour[2])), round(worst, 2))
+    return best
+
+
 def _hex(colour: tuple[int, int, int]) -> str:
     return "#{:02x}{:02x}{:02x}".format(*colour)
 
@@ -248,14 +354,24 @@ def ink(region: np.ndarray) -> dict[str, Any]:
 
 
 def set_words(
-    picture: Image.Image, words: list[str]
+    picture: Image.Image, words: list[str], scales: list[float] | None = None
 ) -> tuple[Image.Image, dict[str, Any]]:
-    """The picture with the words set, and their placement (for the SVG)."""
+    """The picture with the words set, and their placement (for the SVG);
+    `scales`: the size of each line as a share of the largest."""
     picture = picture.convert("RGB")
     width, height = picture.size
-    words = [" ".join(line.split()) for line in words if line.strip()]
+    if scales is not None and len(scales) != len(words):
+        raise ValueError("scales_mismatch")
+    given = [
+        (" ".join(line.split()), scale)
+        for line, scale in zip(words, scales or [1.0] * len(words))
+        if line.strip()
+    ]
+    words = [line for line, _ in given]
     if not words:
         return picture, {}
+    if scales is not None:
+        return _set_sized(picture, words, [scale for _, scale in given])
     # As many band lines as the words need at a size that fits such a band.
     count = len(words)
     while True:
@@ -292,7 +408,72 @@ def set_words(
         int(box[1]) : max(int(box[3]), int(box[1]) + 1),
         int(box[0]) : max(int(box[2]), int(box[0]) + 1),
     ]
+    placement = {
+        "lines": lines,
+        "size": size,
+        "x": round(width / 2, 1),
+        "baselines": [round(b, 1) for b in baselines],
+        "box": [round(v, 1) for v in box],
+        "band": [top, bottom],
+        "band_detail": round(busy, 4),
+        "missing": missing_glyphs(face, "".join(lines)),
+        **ink(region),
+    }
+    return _drawn(picture, placement, [size] * len(lines)), placement
+
+
+def _set_sized(
+    picture: Image.Image, words: list[str], scales: list[float]
+) -> tuple[Image.Image, dict[str, Any]]:
+    """set_words for lines of several sizes, on a calm part of the picture."""
+    width, height = picture.size
+    place = calm_place(picture, words, scales)
+    if place is None:
+        return picture, {"error": "font_missing"}
+    sizes, lines, _, cursor = place
+    faces = [font(size) for size in sizes]
+    start, baselines, widest = cursor, [], 0.0
+    for face, size, line in zip(faces, sizes, lines):
+        assert face is not None
+        ascent, descent = face.getmetrics()
+        step = size * LINE_HEIGHT
+        baselines.append(round(cursor + (step - (ascent + descent)) / 2 + ascent, 1))
+        widest = max(widest, face.getlength(line))
+        cursor += step
+    pad = max(sizes) * 0.35
+    box = [
+        round(max(0.0, width / 2 - widest / 2 - pad), 1),
+        round(max(0.0, start - pad * 0.4), 1),
+        round(min(float(width), width / 2 + widest / 2 + pad), 1),
+        round(min(float(height), cursor + pad * 0.4), 1),
+    ]
+    region = np.asarray(picture)[
+        int(box[1]) : int(box[3]) + 1, int(box[0]) : int(box[2]) + 1
+    ]
     choice = ink(region)
+    own = own_ink(picture, region)
+    if own is not None:
+        choice = {"fill": own[0], "contrast": own[1], "plate": None}
+    first = faces[0]
+    assert first is not None
+    placement = {
+        "lines": lines,
+        "size": max(sizes),
+        "sizes": sizes,
+        "x": round(width / 2, 1),
+        "baselines": baselines,
+        "box": box,
+        "missing": missing_glyphs(first, "".join(lines)),
+        **choice,
+    }
+    return _drawn(picture, placement, sizes), placement
+
+
+def _drawn(
+    picture: Image.Image, placement: dict[str, Any], sizes: list[int]
+) -> Image.Image:
+    """The picture with the plate and the words of a placement."""
+    choice, box, size = placement, placement["box"], placement["size"]
     canvas = picture.convert("RGBA")
     if choice["plate"]:
         overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
@@ -304,20 +485,10 @@ def set_words(
         canvas = Image.alpha_composite(canvas, overlay)
     draw = ImageDraw.Draw(canvas)
     fill = tuple(int(choice["fill"][i : i + 2], 16) for i in (1, 3, 5))
-    for line, baseline in zip(lines, baselines):
-        draw.text((width / 2, baseline), line, font=face, fill=fill, anchor="ms")
-    placement = {
-        "lines": lines,
-        "size": size,
-        "x": round(width / 2, 1),
-        "baselines": [round(b, 1) for b in baselines],
-        "box": [round(v, 1) for v in box],
-        "band": [top, bottom],
-        "band_detail": round(busy, 4),
-        "missing": missing_glyphs(face, "".join(lines)),
-        **choice,
-    }
-    return canvas.convert("RGB"), placement
+    middle = picture.width / 2
+    for line, baseline, own in zip(placement["lines"], placement["baselines"], sizes):
+        draw.text((middle, baseline), line, font=font(own), fill=fill, anchor="ms")
+    return canvas.convert("RGB")
 
 
 def svg_elements(placement: dict[str, Any]) -> str:
@@ -335,11 +506,12 @@ def svg_elements(placement: dict[str, Any]) -> str:
             f'fill="{placement["plate"]}" '
             f'fill-opacity="{placement.get("plate_opacity", 1)}"/>'
         )
-    for line, baseline in zip(placement["lines"], placement["baselines"]):
+    sizes = placement.get("sizes") or [placement["size"]] * len(placement["lines"])
+    for line, baseline, size in zip(placement["lines"], placement["baselines"], sizes):
         parts.append(
             f'<text x="{placement["x"]}" y="{baseline}" text-anchor="middle" '
             f'font-family={quoteattr(SVG_FONT)} font-weight="bold" '
-            f'font-size="{placement["size"]}" fill="{placement["fill"]}">'
+            f'font-size="{size}" fill="{placement["fill"]}">'
             f"{escape(line)}</text>"
         )
     return '<g class="words">' + "".join(parts) + "</g>"
