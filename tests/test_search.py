@@ -1,4 +1,5 @@
 import unittest
+from typing import Any
 from unittest.mock import patch
 
 from packages.ports import atlas_ports
@@ -61,6 +62,45 @@ class SearchTests(unittest.TestCase):
             gateway, "post", return_value={"vectors": [[1.0]], "revision": "rev"}
         ):
             self.assertEqual(gateway.embed(["x"], "query"), ([[1.0]], "rev"))
+
+    def test_a_document_of_any_length_is_embedded_in_batches(self) -> None:
+        from gateway_cpu import validate_texts
+
+        gateway = Gateway(atlas_ports().url("gateway"))
+        sent: list[int] = []
+
+        def service(operation: str, payload: dict[str, Any]) -> object:
+            texts = payload["texts"]
+            validate_texts(texts, 32)
+            sent.append(len(texts))
+            return {
+                "vectors": [[float(text.split()[0]), 1.0] for text in texts],
+                "revision": "rev",
+            }
+
+        for texts, expected in (
+            ([f"{i} lighthouse log" for i in range(1, 78)], [32, 32, 13]),
+            ([f"{i} " + "x" * 30_000 for i in range(1, 7)], [4, 2]),
+            (["1 short"], [1]),
+        ):
+            sent.clear()
+            with patch.object(gateway, "post", side_effect=service):
+                vectors, revision = gateway.embed(texts, "document")
+            self.assertEqual(sent, expected)
+            self.assertEqual(
+                [v[0] for v in vectors], [float(i + 1) for i in range(len(texts))]
+            )
+            self.assertEqual(revision, "rev")
+
+    def test_batches_of_two_revisions_are_never_mixed(self) -> None:
+        gateway = Gateway(atlas_ports().url("gateway"))
+        answers = [
+            {"vectors": [[1.0]] * 32, "revision": "one"},
+            {"vectors": [[1.0]] * 8, "revision": "two"},
+        ]
+        with patch.object(gateway, "post", side_effect=answers):
+            with self.assertRaisesRegex(ValueError, "index_revision"):
+                gateway.embed(["tide"] * 40, "document")
 
     def test_http_and_score_validation(self) -> None:
         import io
