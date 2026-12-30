@@ -2367,7 +2367,11 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
       }
     } else if (data.type === "limit") s.note = t("limit");
     else if (data.type === "error") { fail((data.code === "local_busy" && data.privacy === "strict") ? "strictBusy" : ERRORS[data.code] || "unavailable"); return; }
-    else if (data.type === "done") { complete(); return; }
+    else if (data.type === "done") {
+      // The language heard: the next dictation starts writing in it, and still listens.
+      if (/^[a-z]{2}$/.test(data.language || "")) try { localStorage.setItem("atlas-dictation-heard", data.language); } catch { /* the next one starts by listening */ }
+      complete(); return;
+    }
     render();
     if (data.type === "partial" || data.type === "final" || data.type === "revised" || data.type === "cleaned") showLive();
   };
@@ -2422,13 +2426,15 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
       let chosen = "";
       try { chosen = localStorage.getItem("atlas-dictation-language") || ""; } catch { chosen = ""; }
       const code = /^[a-z]{2}$/.test(chosen) ? chosen : null;
+      let expected = null;
+      try { expected = localStorage.getItem("atlas-dictation-heard"); } catch { expected = null; }
       // The conversation id lets the server apply the level chosen for this conversation.
       const chat = (location.pathname.match(/^\/c\/([A-Za-z0-9:_-]{1,120})$/) || [])[1] || "";
       // The level the privacy selector shows: the server never goes below it (a new
       // conversation has no id yet; its level is the pending choice).
       const shown = document.documentElement.dataset.atlasPrivacy;
       const privacy = shown === "strict" || shown === "enhanced" || shown === "standard" ? shown : null;
-      socket.send(JSON.stringify({ type: "start", engine: "auto", dictation_language: code, languages: [locale(), ...(navigator.languages || [])], scope: scope(), chat, privacy, cleanup: true }));
+      socket.send(JSON.stringify({ type: "start", engine: "auto", dictation_language: code, expected_language: expected, languages: [locale(), ...(navigator.languages || [])], scope: scope(), chat, privacy, cleanup: true }));
       // Audio is sent from the start: the server reads it once its engine is ready.
       capture.port.onmessage = ({ data }) => { if (s === current && (s.state === "starting" || s.state === "live") && socket.readyState === WebSocket.OPEN) socket.send(data.pcm); };
     };
