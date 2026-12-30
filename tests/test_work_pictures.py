@@ -59,6 +59,32 @@ class FakeServer:
         return [Rendered(png(colour), 0.01, self.per, 0.0, 0.1)]
 
 
+class ShapeServer(FakeServer):
+    """Draws the shape it is given, unless it is an older, square only server."""
+
+    def __init__(self, clock: list[float], shapes: bool = True) -> None:
+        super().__init__(clock)
+        self.draws, self.asked = shapes, list[tuple[int, int] | None]()
+
+    async def health(self) -> dict[str, Any]:
+        return {**await super().health(), **({"shapes": True} if self.draws else {})}
+
+    async def render_set(
+        self,
+        prompt: str,
+        seeds: list[int],
+        wait: float,
+        shape: tuple[int, int] | None = None,
+    ) -> list[Rendered]:
+        self.asked.append(shape)
+        (drawn,) = await super().render_set(prompt, seeds, wait)
+        width, height = shape or (1, 1)
+        output = io.BytesIO()
+        Image.new("RGB", (width * 40, height * 40), "teal").save(output, "PNG")
+        drawn.image = base64.b64encode(output.getvalue()).decode()
+        return [drawn]
+
+
 class DownServer(FakeServer):
     async def health(self) -> dict[str, Any]:
         raise OSError("down")
@@ -226,6 +252,66 @@ class WorkPictureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(again["pictures"]), 5)
         self.assertEqual(sum(p["reused"] for p in again["pictures"]), 2)
         self.assertEqual(len(server.prompts), 3)
+
+    async def draw_shape(
+        self, server: ShapeServer, shape: str | None, scope: str = "subject|shape"
+    ) -> dict[str, Any]:
+        item = {"label": "windmill", "description": "an old windmill on a hill"}
+        return await work_pictures.execute(
+            tools_for(scope, deadline=self.clock[0] + 600),
+            json.dumps({"items": [item | ({"shape": shape} if shape else {})]}),
+            300.0,
+            server=server,
+            call=self.checker(),
+        )
+
+    async def test_a_picture_is_drawn_in_the_shape_it_must_fill(self) -> None:
+        server = ShapeServer(self.clock)
+        for given in ("2:3", "1000 x 1500", "1 : 1.5"):
+            drawn = await self.draw_shape(server, given, f"subject|{given}")
+            self.assertEqual(server.asked[-1], (2, 3))
+            self.assertEqual(drawn["pictures"][0]["size"], "80x120")
+            self.assertNotIn("note", drawn)
+        await self.draw_shape(server, None, "subject|none")
+        self.assertIsNone(server.asked[-1])
+
+    async def test_another_shape_is_another_picture(self) -> None:
+        server = ShapeServer(self.clock)
+        first = (await self.draw_shape(server, "2:3"))["pictures"][0]
+        again = (await self.draw_shape(server, "4:6"))["pictures"][0]
+        self.assertTrue(again["reused"])
+        self.assertEqual(again["reference"], first["reference"])
+        unsaid = (await self.draw_shape(server, None))["pictures"][0]
+        self.assertEqual(unsaid["reference"], first["reference"])
+        wide = (await self.draw_shape(server, "16:9"))["pictures"][0]
+        self.assertFalse(wide["reused"])
+        self.assertEqual(server.asked, [(2, 3), (16, 9)])
+
+    async def test_a_server_that_draws_squares_only_is_said(self) -> None:
+        server = ShapeServer(self.clock, shapes=False)
+        drawn = await self.draw_shape(server, "2:3")
+        self.assertEqual(server.asked, [None])
+        self.assertIn("windmill came square", drawn["note"])
+        # Asked again, it is not drawn again: it would be the same square.
+        again = await self.draw_shape(server, "2:3")
+        self.assertTrue(again["pictures"][0]["reused"])
+
+    def test_a_shape_that_is_none_is_refused_with_what_is_expected(self) -> None:
+        for shape in ("tall", "2:0", "2:3:4"):
+            with self.assertRaisesRegex(ValueError, "width:height"):
+                work_pictures.arguments_of(
+                    json.dumps(
+                        {"items": [{"label": "a", "description": "b", "shape": shape}]}
+                    )
+                )
+
+    def test_the_plan_carries_the_shape(self) -> None:
+        plan = work_pictures.parse_plan(
+            '{"pictures": [{"label": "a", "description": "b", "text": "", '
+            '"shape": "9:16"}, {"label": "c", "description": "d"}]}'
+        )
+        assert plan is not None
+        self.assertEqual([p.shape for p in plan.pictures], ["9:16", ""])
 
     async def test_a_picture_that_misses_its_item_is_redrawn_once(self) -> None:
         tools = tools_for("subject|chat-c", deadline=self.clock[0] + 600)
