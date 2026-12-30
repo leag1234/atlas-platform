@@ -1703,6 +1703,7 @@ class Governed(Examination):
                     judge_seconds=max(1.0, seconds - (judging - started)),
                     material=material,
                     versions=getattr(tools, "file_versions", None),
+                    language=self.language,
                 )
                 self.spent("judgement", time.monotonic() - judging)
                 result.observe_seconds = watched

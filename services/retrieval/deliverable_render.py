@@ -152,13 +152,16 @@ for data, (w, h) in result:
 if not kept:
     raise SystemExit("render_size")
 # The share of each page's height its text and pictures span (form.py): how
-# full the printed pages are, for the size checks of the ledger.
+# full the printed pages are, for the size checks of the ledger. And the text
+# drawn past the edge of its page.
 try:
     from packages.doc_render.form import measure
-    filled = list(measure(pdf.read_bytes()).filled())
+    form = measure(pdf.read_bytes())
+    filled = list(form.filled())
+    outside = [(page.number, text[:200]) for page in form.pages for text in page.outside][:40]
 except Exception:
-    filled = []
-sys.stdout.write(json.dumps(dict(pages=pages, landscape=landscape, images=kept, filled=filled)))
+    filled, outside = [], []
+sys.stdout.write(json.dumps(dict(pages=pages, landscape=landscape, images=kept, filled=filled, outside=outside)))
 """
 
 
@@ -181,6 +184,8 @@ class Rendered:
     # The share of each printed page's height its content spans (form.py),
     # when it could be measured.
     filled: tuple[float, ...] = ()
+    # The text drawn past the edge of its page, with the page's number.
+    outside: tuple[tuple[int, str], ...] = ()
 
 
 def render_id(deliverable_id: str) -> str:
@@ -318,13 +323,17 @@ def render_pages(
                 min(1.0, max(0.0, float(share)))
                 for share in (value.get("filled") or [])[:MAX_PAGES]
             )
+            outside = tuple(
+                (int(number), str(text))
+                for number, text in (value.get("outside") or [])[:MAX_PAGES]
+            )
         except (ValueError, KeyError, TypeError):
             raise RenderUnavailable("malformed_output") from None
         if not pages or len(pages) > MAX_PAGES or total < len(pages):
             raise RenderUnavailable("malformed_output")
         if any(not page.jpeg.startswith(b"\xff\xd8\xff") for page in pages):
             raise RenderUnavailable("malformed_output")
-        return Rendered(pages, total, landscape, filled)
+        return Rendered(pages, total, landscape, filled, outside)
     finally:
         if work is not None:
             shutil.rmtree(work, ignore_errors=True)
