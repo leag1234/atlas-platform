@@ -669,10 +669,18 @@ def _sheet(
             texts = texts[1:]
     elif not result.title and number == 1 and texts:
         result.title = texts[0]
-    if texts:
-        section.heading = texts[0]
-        for text in texts[1:]:
-            section.add("paragraph", text)
+    if tab and tab != str(number) and not (texts and _names_sheet(texts[0], tab)):
+        # A workbook made another way names its sheets on their tabs only: the
+        # tab is the heading, and the texts stay texts. Read without it, the
+        # sheets of a budget came back as "1", "2"... and its new version was
+        # published under these names (2026-12-30).
+        section.heading = tab
+        if number == 1 and texts and texts[0].strip("*") == result.title.strip("*"):
+            texts = texts[1:]  # the title is written again as the title
+    elif texts:
+        section.heading, texts = texts[0], texts[1:]
+    for text in texts:
+        section.add("paragraph", text)
     if section.order and section.order[0][0] == "table":
         # The input writes a section's texts before its tables.
         section.order = [o for o in section.order if o[0] != "table"] + [
