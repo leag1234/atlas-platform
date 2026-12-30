@@ -1095,6 +1095,32 @@ class JudgementTests(unittest.IsolatedAsyncioTestCase):
             [("app", 0), ("app", 4)],
         )
 
+    def test_a_picture_to_look_at_fits_in_the_request(self) -> None:
+        import os
+
+        from PIL import Image
+
+        def raw(image: Any) -> bytes:
+            output = io.BytesIO()
+            image.save(output, "PNG")
+            return output.getvalue()
+
+        flat = Image.new("RGB", (1800, 1200), "#c0572b")
+        detailed = Image.frombytes("RGB", (1800, 1400), os.urandom(1800 * 1400 * 3))
+        for name, image, kind in (
+            ("flat", flat, "image/png"),
+            ("detailed", detailed, "image/jpeg"),
+        ):
+            with self.subTest(name):
+                picture, sent = examiner._picture(raw(image))
+                self.assertEqual(sent, kind)
+                self.assertLessEqual(len(picture), examiner.LOOK_BYTES)
+                with Image.open(io.BytesIO(picture)) as opened:
+                    self.assertAlmostEqual(
+                        opened.width / opened.height, image.width / image.height, 1
+                    )
+                    self.assertGreaterEqual(max(opened.size), 400)
+
     async def test_a_look_asks_the_vision_role_about_one_picture(self) -> None:
         action = {"look": {"file": "flag.png", "question": "Which colours?"}}
         model = FakeModel(
