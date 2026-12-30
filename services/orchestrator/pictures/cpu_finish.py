@@ -218,8 +218,11 @@ def finish_picture(payload: dict[str, Any]) -> dict[str, Any]:
     if opened.format != "PNG" or max(opened.size) > 2 * PICTURE_PX:
         raise ValueError("invalid_picture")
     picture: Image.Image = opened.convert("RGB")
-    if picture.size != (PICTURE_PX, PICTURE_PX):
-        picture = picture.resize((PICTURE_PX, PICTURE_PX), Image.Resampling.LANCZOS)
+    # The pixels of the usual square, in the shape the picture was drawn.
+    scale = PICTURE_PX / (picture.width * picture.height) ** 0.5
+    size = (round(picture.width * scale), round(picture.height * scale))
+    if picture.size != size:
+        picture = picture.resize(size, Image.Resampling.LANCZOS)
     report: dict[str, Any] = {}
     labels = [str(label) for label in payload.get("labels") or []]
     raw_points = payload.get("points") or {}

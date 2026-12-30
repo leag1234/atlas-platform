@@ -3,13 +3,17 @@ first served jobs, admitted only when they fit the caller's wait."""
 
 from __future__ import annotations
 
+import base64
 import importlib.util
+import io
 import sys
 import threading
 import time
 import unittest
 from pathlib import Path
 from typing import Any
+
+from PIL import Image
 
 GATE = Path(__file__).resolve().parents[1] / "infra/pictures-cpu/gate.py"
 
@@ -32,6 +36,39 @@ class Clock:
 
     def __call__(self) -> float:
         return self.now
+
+
+class ShapeTests(unittest.TestCase):
+    def test_every_shape_has_the_pixels_of_a_square(self) -> None:
+        square = gate.DRAW_PX**2
+        for width, height in ((1, 1), (2, 3), (3, 2), (16, 9), (1, 2), (210, 297)):
+            drawn = gate.drawing_size(width, height)
+            self.assertAlmostEqual(drawn[0] * drawn[1] / square, 1, delta=0.05)
+            self.assertAlmostEqual(
+                (drawn[0] / drawn[1]) / (width / height), 1, delta=0.05
+            )
+            self.assertEqual([side % gate.SIDE_STEP for side in drawn], [0, 0])
+        self.assertEqual(gate.drawing_size(1, 1), (512, 512))
+
+    def test_a_longer_shape_stops_at_the_widest(self) -> None:
+        self.assertEqual(gate.drawing_size(5, 1), gate.drawing_size(2, 1))
+        self.assertEqual(gate.drawing_size(1, 9), gate.drawing_size(1, 2))
+
+    def test_a_shape_that_is_none_is_refused(self) -> None:
+        for shape in ((0, 1), (-2, 3), (float("nan"), 1), (1, float("inf"))):
+            with self.assertRaises(ValueError):
+                gate.drawing_size(*shape)
+
+    def test_the_engine_draws_and_the_reference_keeps_the_shape(self) -> None:
+        body = gate.engine_body("A lighthouse.", 7, None, gate.drawing_size(2, 3))
+        self.assertEqual((body["width"], body["height"]), gate.drawing_size(2, 3))
+        output = io.BytesIO()
+        Image.new("RGB", (400, 600), "teal").save(output, "PNG")
+        reference = base64.b64encode(output.getvalue()).decode()
+        redrawn, size = gate.reference_picture(reference)
+        self.assertEqual(size, gate.drawing_size(2, 3))
+        with Image.open(io.BytesIO(base64.b64decode(redrawn))) as picture:
+            self.assertEqual(picture.size, size)
 
 
 class QueueTests(unittest.TestCase):

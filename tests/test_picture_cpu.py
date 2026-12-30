@@ -319,6 +319,17 @@ class FilterTests(unittest.TestCase):
 
 
 class FinishTests(unittest.TestCase):
+    def test_a_picture_keeps_the_shape_it_was_drawn_in(self) -> None:
+        output = io.BytesIO()
+        Image.new("RGB", (624, 936), "teal").save(output, "PNG")
+        drawn = base64.b64encode(output.getvalue()).decode()
+        result = cpu_finish.finish_picture({"image": drawn, "title": "A pier"})
+        with Image.open(
+            io.BytesIO(base64.b64decode(result["image"]["data"]))
+        ) as picture:
+            self.assertAlmostEqual(picture.width / picture.height, 2 / 3, delta=0.01)
+            self.assertAlmostEqual(picture.width * picture.height, 768**2, delta=999)
+
     def test_plain_picture(self) -> None:
         result = cpu_finish.finish_picture({"image": png(), "title": "Un <banc>"})
         image = Image.open(io.BytesIO(base64.b64decode(result["image"]["data"])))

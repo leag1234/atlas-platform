@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from decimal import Decimal
+from fractions import Fraction
 import hashlib
 import io
 import json
@@ -67,11 +68,15 @@ DESCRIPTION = (
     "menu with each dish, slides presenting animals, a catalogue) or as image "
     "files of their own (a poster, an illustration, the panels of a comic). "
     "Emoji and symbols are not pictures: use them only when the person asks for "
-    "emoji. The fields are items (1 to 16, each with label, description and "
-    "optional text) and optional style; nothing else. Give each item a "
+    "emoji. The fields are items (1 to 16, each with label, description, "
+    "optional text and optional shape) and optional style; nothing else. Give each item a "
     "short label (the word or name as the document shows it) and a "
     "description in English of what the picture shows, concrete and visual; "
-    "give the common look (style) once. A picture holds no writing: titles, "
+    "give the common look (style) once. Give the shape the picture must fill, "
+    "width:height, between 1:2 and 2:1 (2:3 for an upright poster, 16:9 for a "
+    "wide scene; square without it): a picture drawn in its final shape needs "
+    "no margins and no crop. Something longer than that is composed of several "
+    "pictures. A picture holds no writing: titles, "
     "dates and names go in the document's text; set text only when the "
     "person asks for words inside the picture. The tool returns a reference per "
     "picture drawn: place each one in its section of publish_document as a "
@@ -102,6 +107,22 @@ def fitting(limit: int) -> BeforeValidator:
     return BeforeValidator(cut)
 
 
+def proportions(value: object) -> object:
+    """A shape as writers give it ("2:3", "2x3", "1000 x 1500"), as "2:3"."""
+    if not isinstance(value, str) or not value.strip():
+        return value or ""
+    found = [Fraction(side) for side in re.findall(r"\d+(?:\.\d+)?", value)]
+    if len(found) != 2 or not all(0 < side < 10**5 for side in found):
+        return value
+    ratio = found[0] / found[1]
+    return f"{ratio.numerator}:{ratio.denominator}"
+
+
+def sides(shape: str) -> tuple[int, int]:
+    width, height = shape.split(":")
+    return int(width), int(height)
+
+
 class Item(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -110,6 +131,9 @@ class Item(BaseModel):
     # Words to show inside the picture, only when the person asks for them;
     # otherwise the picture holds no writing (see lettering()).
     text: str = Field(default="", max_length=120)
+    shape: Annotated[str, BeforeValidator(proportions)] = Field(
+        default="", pattern=r"^([1-9]\d*:[1-9]\d*)?$", max_length=20
+    )
 
 
 # The image model letters badly: a poster's bicycle came with garbled
@@ -184,10 +208,11 @@ EXPECTED = (
     "make_pictures takes exactly these fields: items, a list of 1 to 16 "
     "objects, each with label (1 to 120 characters: the item as the file or "
     "caption names it), description (1 to 600 characters, in English: what the "
-    "picture shows) and optional text (at most 120 characters: words drawn "
-    "inside the picture, only when the person asks for them); and optional "
+    "picture shows), optional text (at most 120 characters: words drawn "
+    "inside the picture, only when the person asks for them) and optional "
+    "shape (width:height, such as 2:3); and optional "
     "style (at most 300 characters: the shared look). No other field, at the "
-    "top or in an item: a layout, a size, a format or a file name belongs to "
+    "top or in an item: a layout, a size in pixels or a file name belongs to "
     "the file that shows the pictures (publish_document, or a command that "
     "composes them)."
 )
@@ -306,11 +331,16 @@ def _earlier_pictures(
             and (folder / (str(entry.get("reference")) + ".jpg")).is_file()
         )
 
+    def fills(entry: dict[str, str], item: Item) -> bool:
+        """Another shape asked is another picture; a follow-up that does not
+        say the shape again takes the picture as it is."""
+        return item.shape in ("", entry.get("shape", ""))
+
     found: dict[int, dict[str, str]] = {}
     taken: set[str] = set()
     for position, item in enumerate(items):
         key = _item_key(item, "")
-        if key in index and drawn(index[key]):
+        if key in index and drawn(index[key]) and fills(index[key], item):
             found[position] = index[key]
             taken.add(key)
     candidates: dict[int, list[str]] = {}
@@ -322,6 +352,7 @@ def _earlier_pictures(
             for key, entry in index.items()
             if key not in taken
             and drawn(entry)
+            and fills(entry, item)
             and _same_item(item.label, str(entry.get("label", "")))
         ]
     for position, keys in candidates.items():
@@ -364,6 +395,7 @@ def _save(
     jpeg: bytes,
     checked: str,
     original: bytes = b"",
+    shape: str = "",
 ) -> str:
     """Keep a picture: the JPEG documents place, and the drawn PNG (original)
     an image file delivers at its full size."""
@@ -377,7 +409,12 @@ def _save(
             os.fchmod(output.fileno(), 0o600)
             output.write(raw)
     index = _index(folder)
-    index[key] = {"reference": reference, "label": label, "checked": checked}
+    index[key] = {
+        "reference": reference,
+        "label": label,
+        "checked": checked,
+        "shape": shape,
+    }
     staged = folder / "index.json.tmp"
     staged.write_text(json.dumps(index))
     staged.chmod(0o600)
@@ -479,6 +516,17 @@ def _jpeg(png_base64: str) -> bytes:
         output = io.BytesIO()
         picture.save(output, "JPEG", quality=QUALITY, optimize=True)
         return output.getvalue()
+
+
+def measured(png: bytes) -> str:
+    """The size of a drawn picture, as its file has it; empty if unreadable."""
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(png)) as image:
+            return f"{image.width}x{image.height}"
+    except (OSError, ValueError):
+        return ""
 
 
 def _png(png_base64: str) -> bytes:
@@ -641,6 +689,9 @@ async def execute(
     errors: list[str] = []
     drawn = 0
     omitted: list[str] = []
+    # Asked of a server that draws squares only: drawn square, and said.
+    shaped = status.get("shapes") is True
+    squares: list[str] = []
     for count, (position, item, key) in enumerate(todo):
         left = end - time.monotonic()
         # The first picture also waits for the jobs queued before it.
@@ -662,7 +713,10 @@ async def execute(
             seed = int.from_bytes(os.urandom(4), "big") % 2**31
             try:
                 rendered = await server.render_set(
-                    prompt, [seed], max(5.0, end - time.monotonic())
+                    prompt,
+                    [seed],
+                    max(5.0, end - time.monotonic()),
+                    **({"shape": sides(item.shape)} if shaped and item.shape else {}),
                 )
             except Exception as error:  # noqa: BLE001 - the rest is said as left
                 errors.append(str(getattr(error, "code", type(error).__name__)))
@@ -709,6 +763,7 @@ async def execute(
             if errors and errors[-1] not in {"picture_filtered_or_missing"}:
                 break
             continue
+        png = _png(picture.image)
         reference = await asyncio.to_thread(
             _save,
             folder,
@@ -716,11 +771,16 @@ async def execute(
             item.label,
             _jpeg(picture.image),
             verdict,
-            _png(picture.image),
+            png,
+            item.shape,
         )
+        if not shaped and item.shape and len(set(sides(item.shape))) == 2:
+            squares.append(item.label)
         results[position] = dict(
             label=item.label, reference=reference, checked=verdict, reused=False
         )
+        if size := measured(png):
+            results[position]["size"] = size
         drawn += 1
         if drawn == len(todo):
             continue  # the next status is the document's own
@@ -759,6 +819,12 @@ async def execute(
             "These pictures do not clearly show their item after a redraw: "
             + ", ".join(mismatched)
             + ". The answer must say so."
+        )
+    if squares:
+        notes.append(
+            "Only square pictures can be drawn here: "
+            + ", ".join(squares)
+            + " came square. Fill the shape asked when composing the file."
         )
     if omitted:
         output["left_out"] = omitted
@@ -833,8 +899,9 @@ PLAN_SYSTEM = (
     "most 25 words, describing the subject only, never writing (titles, dates "
     "and names belong to the file's text, not to the picture); text holds "
     "words to show inside the picture only when the person asks for words in "
-    "the picture, else it is empty. Reply with "
-    'JSON only: {"pictures": [{"label": "...", "description": "...", "text": ""}], '
+    "the picture, else it is empty; shape is the width:height the picture must "
+    "fill, between 1:2 and 2:1 (empty when nothing says it). Reply with "
+    'JSON only: {"pictures": [{"label": "...", "description": "...", "text": "", "shape": ""}], '
     '"style": "one shared look in English, or empty", "emoji_requested": false}'
     ", at most 16 pictures."
 )

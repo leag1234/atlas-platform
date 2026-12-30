@@ -1361,7 +1361,8 @@ class GateEditTests(unittest.TestCase):
     def test_gate_checks_and_resizes_the_reference(self) -> None:
         from test_picture_cpu_gate import gate
 
-        reference = gate.reference_picture(png(size=300))
+        reference, size = gate.reference_picture(png(size=300))
+        self.assertEqual(size, (512, 512))
         picture = Image.open(io.BytesIO(base64.b64decode(reference)))
         self.assertEqual(picture.size, (gate.DRAW_PX, gate.DRAW_PX))
         for bad in ("bm90IGFuIGltYWdl", "***", png(size=8)):

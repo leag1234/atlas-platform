@@ -5,11 +5,13 @@ the image engine (sd-server, listening on the container's loopback only),
 loads the content classifier once, and serves two authenticated endpoints:
 
   GET  /v1/health  -> {"ready", "queue" (pictures still to draw), "jobs",
-                        "seconds_per_image", "seconds_per_edit", "edit",
+                        "seconds_per_image", "seconds_per_edit", "edit", "shapes",
                         "busy_seconds", "model"}
   POST /v1/render  {"prompt", "seeds": [1 to 4 seeds], "max_wait_seconds",
-                    "reference" (optional base64 PNG or JPEG)}
-                   -> {"images": [{"seed", "image" (base64 PNG, 768 px),
+                    "shape": [width, height] (optional proportions, square
+                    when absent), "reference" (optional base64 PNG or JPEG)}
+                   -> {"images": [{"seed", "image" (base64 PNG, as many pixels
+                       as a 768 px square),
                        "nsfw" (0..1), "render_seconds", "filter_seconds"}],
                        "queue_seconds", "expected_seconds", "model"}
                    (the older {"prompt", "seed"} form answers one picture)
@@ -30,8 +32,10 @@ is about 3.5 s faster). A job is admitted only when the wait it would have
 server, its own pictures) fits its max_wait_seconds; otherwise it gets 503
 {"code": "busy", "expected_seconds"} at once, so that the caller falls back
 without waiting. A job whose caller has given up (past its wait and a grace)
-is dropped instead of drawn. Sizes, steps and guidance are fixed here, never
-taken from the request. The engine and the classifier run offline: the
+is dropped instead of drawn. The number of pixels, the steps and the guidance
+are fixed here, never taken from the request: a shape changes the proportions
+only, between 1:2 and 2:1, and takes the time of a square (measured 2026-12-30:
+19 to 21 s for each shape). An edit keeps the shape of its reference. The engine and the classifier run offline: the
 container has no outbound network (install.sh).
 """
 
@@ -78,6 +82,10 @@ MAX_REFERENCE_PX = 2048
 FIRST_EDIT_ESTIMATE = 2.2 * FIRST_ESTIMATE
 DRAW_PX = 512
 SHOW_PX = 768
+# Width over height, at most and (inverted) at least; the engine draws sides
+# that are multiples of SIDE_STEP.
+WIDEST = 2.0
+SIDE_STEP = 16
 ENGINE_SECONDS = 600
 # Measured settings (spike round 25): 4 steps for the 4-bit model, 8 for the
 # fallback model, guidance 1, 512 px drawn then a Lanczos enlargement to 768.
@@ -290,9 +298,21 @@ def _watch(engine: subprocess.Popen[bytes]) -> None:
     os._exit(1)
 
 
-def reference_picture(data: str) -> str:
-    """The reference picture redrawn at the drawing size (base64 PNG);
-    ValueError when it is not a PNG or JPEG picture of a sane size."""
+def drawing_size(width: float, height: float) -> tuple[int, int]:
+    """The sides to draw for these proportions, with the pixels of a square."""
+    if not (0 < width < 1e6 and 0 < height < 1e6):
+        raise ValueError("invalid_shape")
+    ratio = min(WIDEST, max(1 / WIDEST, width / height))
+
+    def side(length: float) -> int:
+        return SIDE_STEP * round(length / SIDE_STEP)
+
+    return side(DRAW_PX * ratio**0.5), side(DRAW_PX / ratio**0.5)
+
+
+def reference_picture(data: str) -> tuple[str, tuple[int, int]]:
+    """The reference picture redrawn at the drawing size (base64 PNG) and that
+    size; ValueError when it is not a PNG or JPEG picture of a sane size."""
     from PIL import Image
 
     try:
@@ -303,23 +323,27 @@ def reference_picture(data: str) -> str:
         width, height = picture.size
         if not (16 <= width <= MAX_REFERENCE_PX and 16 <= height <= MAX_REFERENCE_PX):
             raise ValueError("reference_size")
-        picture = picture.convert("RGB").resize(
-            (DRAW_PX, DRAW_PX), Image.Resampling.LANCZOS
-        )
+        size = drawing_size(width, height)
+        picture = picture.convert("RGB").resize(size, Image.Resampling.LANCZOS)
     except (OSError, ValueError, Image.DecompressionBombError) as error:
         raise ValueError("invalid_reference") from error
     buffer = io.BytesIO()
     picture.save(buffer, "PNG")
-    return base64.b64encode(buffer.getvalue()).decode("ascii")
+    return base64.b64encode(buffer.getvalue()).decode("ascii"), size
 
 
-def engine_body(prompt: str, seed: int, reference: str | None = None) -> dict[str, Any]:
+def engine_body(
+    prompt: str,
+    seed: int,
+    reference: str | None = None,
+    size: tuple[int, int] = (DRAW_PX, DRAW_PX),
+) -> dict[str, Any]:
     """The engine request; with a reference picture (already checked), an edit."""
     body: dict[str, Any] = {
         "prompt": prompt,
         "negative_prompt": "",
-        "width": DRAW_PX,
-        "height": DRAW_PX,
+        "width": size[0],
+        "height": size[1],
         "steps": MODELS[MODEL]["steps"],
         "cfg_scale": 1.0,
         "seed": seed,
@@ -330,16 +354,22 @@ def engine_body(prompt: str, seed: int, reference: str | None = None) -> dict[st
     return body
 
 
-def render(prompt: str, seed: int, reference: str | None = None) -> dict[str, Any]:
+def render(
+    prompt: str,
+    seed: int,
+    reference: str | None = None,
+    size: tuple[int, int] = (DRAW_PX, DRAW_PX),
+) -> dict[str, Any]:
     from PIL import Image
 
     started = time.monotonic()
-    body = engine_body(prompt, seed, reference)
+    body = engine_body(prompt, seed, reference, size)
     reply = _engine_call("/sdapi/v1/txt2img", body, ENGINE_SECONDS)
     drawn = time.monotonic()
     picture = Image.open(io.BytesIO(base64.b64decode(reply["images"][0])))
     picture = picture.convert("RGB").resize(
-        (SHOW_PX, SHOW_PX), Image.Resampling.LANCZOS
+        (size[0] * SHOW_PX // DRAW_PX, size[1] * SHOW_PX // DRAW_PX),
+        Image.Resampling.LANCZOS,
     )
     score = _nsfw(picture)
     buffer = io.BytesIO()
@@ -394,6 +424,7 @@ class Handler(BaseHTTPRequestHandler):
                 "seconds_per_image": _queue.per_image,
                 "seconds_per_edit": _queue.per_edit,
                 "edit": MODELS[MODEL].get("edit", False),
+                "shapes": True,
                 "busy_seconds": round(_queue.busy_seconds(), 1),
                 "model": MODEL,
             }
@@ -413,13 +444,14 @@ class Handler(BaseHTTPRequestHandler):
             request = json.loads(self.rfile.read(length))
             if length > MAX_BODY_BYTES and "reference" not in request:
                 raise ValueError("body_too_large")
+            size = drawing_size(*map(float, request.get("shape") or (1, 1)))
             reference = request.get("reference")
             if reference is not None:
                 if not MODELS[MODEL].get("edit", False) or not isinstance(
                     reference, str
                 ):
                     raise ValueError("no_edit")
-                reference = reference_picture(reference)
+                reference, size = reference_picture(reference)
             prompt = str(request["prompt"]).strip()
             single = "seeds" not in request
             seeds = (
@@ -467,7 +499,7 @@ class Handler(BaseHTTPRequestHandler):
                     break  # the caller is gone: do not draw the rest
                 _queue.start_image(edit=reference is not None)
                 started = time.monotonic()
-                result = render(prompt, seed, reference)
+                result = render(prompt, seed, reference, size)
                 _queue.image_done(job, time.monotonic() - started)
                 result["seed"] = seed
                 images.append(result)

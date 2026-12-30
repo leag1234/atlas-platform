@@ -160,6 +160,11 @@ def edits(status: dict[str, Any]) -> bool:
     return status.get("edit") is True
 
 
+def shapes(status: dict[str, Any]) -> bool:
+    """The server draws other shapes than a square (its health says so)."""
+    return status.get("shapes") is True
+
+
 def expected_wait(status: dict[str, Any], pictures: int, edit: bool = False) -> float:
     """Seconds until `pictures` more pictures would be drawn, from the
     server's own measure (busy_seconds, seconds_per_image or, for an edit,
@@ -205,12 +210,17 @@ def _rendered(item: dict[str, Any], queue_seconds: float) -> Rendered:
 
 
 async def render_set(
-    prompt: str, seeds: list[int], max_wait: float
+    prompt: str,
+    seeds: list[int],
+    max_wait: float,
+    shape: tuple[int, int] | None = None,
 ) -> list[Rendered | None]:
     """The pictures of `prompt`, one per seed, drawn one after the other as
     one job. The server admits the job only if it expects to finish within
     `max_wait` seconds (else CpuServerError "picture_cpu_busy" at once); a
-    picture it could not draw is None.
+    picture it could not draw is None. `shape` is the proportions (width,
+    height) of the pictures, for a server that draws them (shapes); without it
+    they are square.
 
     A server still on the one-picture form (it answers 400 to a job) is
     asked for each picture in turn, within the same wait."""
@@ -219,7 +229,12 @@ async def render_set(
         reply = await _call(
             "POST",
             "/v1/render",
-            {"prompt": prompt, "seeds": seeds, "max_wait_seconds": round(max_wait, 1)},
+            {
+                "prompt": prompt,
+                "seeds": seeds,
+                "max_wait_seconds": round(max_wait, 1),
+                **({"shape": list(shape)} if shape is not None else {}),
+            },
             max_wait + GRACE_SECONDS,
         )
     except CpuServerError as error:
