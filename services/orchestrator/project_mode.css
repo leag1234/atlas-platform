@@ -92,6 +92,8 @@
 .atlas-project-file-card > div {display:flex;gap:16px;align-items:center;}
 .atlas-project-file-card button,.atlas-project-file-card a {font-size:12px;text-decoration:none;}
 .atlas-project-file-card a:hover {text-decoration:underline;}
+.atlas-project-file-card > .atlas-project-file-version {order:1;flex-basis:100%;font-size:12px;line-height:1.45;color:var(--project-muted);}
+.atlas-project-file-card[data-older] > div {order:2;flex-basis:100%;flex-wrap:wrap;gap:8px 16px;}
 .atlas-project-memory {font-size:13px;overflow-wrap:anywhere;}
 .atlas-project-history {flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;margin-bottom:20px;}
 .atlas-project-turn {margin:0 auto 28px;max-width:800px;overflow-wrap:anywhere;}
@@ -231,9 +233,11 @@ body.atlas-project-open #atlas-ui-selector {display:none;}
 #atlas-project .atlas-project-file-card {min-height:0;height:auto;align-content:start;align-self:start;}
 #atlas-project .atlas-project-file-card a {color:var(--atlas-accent,#1f7534);font-weight:500;}
 html.dark #atlas-project .atlas-project-file-card a {color:var(--atlas-accent,#8bd49a);}
+#atlas-project .atlas-project-file-card a.atlas-project-file-earlier {color:var(--project-muted);font-weight:400;}
 
 #atlas-project .atlas-project-right .atlas-project-file-card {grid-template-columns:auto minmax(0,1fr) auto;gap:8px;padding:12px;}
 #atlas-project .atlas-project-file-card > [data-remove] {grid-column:3;grid-row:1;}
+#atlas-project .atlas-project-right .atlas-project-file-card > .atlas-project-file-version {grid-column:1/-1;order:0;}
 
 /* Scheduled tasks retain the panel's compact mobile flow. */
 .atlas-project-scheduled-task { padding: 12px 0; border-top: 1px solid var(--project-line); overflow-wrap: anywhere; }

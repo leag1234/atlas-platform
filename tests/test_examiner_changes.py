@@ -751,11 +751,9 @@ class WorkbookTests(unittest.IsolatedAsyncioTestCase):
         text = outcome.item.reponse
         self.assertTrue(text.startswith("Evidence reply."))
         self.assertIn("2 of 2 proven", text)
-        self.assertIn(
-            "Not applied to the project: subsidies.xlsx. The project file is "
-            "unchanged.",
-            text,
-        )
+        (line,) = [line for line in text.split("\n") if "subsidies.xlsx" in line]
+        self.assertTrue(line.startswith("Not saved: "), line)
+        self.assertIn("This change was declined; the project file is unchanged.", line)
         (stored,) = outcome.stored
         self.assertEqual(
             stored["delivered"],
@@ -778,11 +776,10 @@ class WorkbookTests(unittest.IsolatedAsyncioTestCase):
         given = outcome.reply()
         self.assertEqual(given["changes_awaiting_the_persons_approval"], [BOOK])
         self.assertNotIn("changes_not_applied_to_the_project", given)
-        self.assertIn(
-            "En attente d’approbation : subsidies.xlsx. Le fichier du projet "
-            "reste inchangé tant que la modification n’est pas approuvée.",
-            outcome.item.reponse,
-        )
+        lines = outcome.item.reponse.split("\n")
+        (line,) = [line for line in lines if "subsidies.xlsx" in line]
+        self.assertTrue(line.startswith("Non enregistré : "), line)
+        self.assertIn("La proposition a expiré sans réponse", line)
         self.assertEqual(
             outcome.stored[0]["delivered"][0]["state"], "awaiting_approval"
         )
@@ -1245,21 +1242,6 @@ class PartsTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn(
             "- d.md: changed version of an existing project file, examined", text
-        )
-
-    def test_the_block_tells_awaiting_and_unapplied_changes_apart(self) -> None:
-        result = examiner.Result("not_proven")
-        block = examiner_govern.status_block(
-            "en", result, awaiting=["a.md"], unapplied=["b.md", "c.md"]
-        )
-        self.assertEqual(
-            block.splitlines()[1:],
-            [
-                "Awaiting approval: a.md. The project file is unchanged until the "
-                "change is approved.",
-                "Not applied to the project: b.md, c.md. The project file is "
-                "unchanged.",
-            ],
         )
 
 

@@ -2486,6 +2486,90 @@ paths:
               schema:
                 type: string
                 format: binary
+  /api/atlas/orgs/{org}/projects/{project}/deliverables/{deliverable}:
+    get:
+      operationId: get_api_atlas_orgs_org_projects_project_deliverables_deliverable
+      summary: One deliverable, with its place among the versions of its file
+      x-roles:
+      - viewer
+      - editor
+      - owner
+      parameters:
+      - name: org
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: project
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: deliverable
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Deliverable'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '410':
+          $ref: '#/components/responses/Error410'
+        '413':
+          $ref: '#/components/responses/Error413'
+        '416':
+          $ref: '#/components/responses/Error416'
+        '422':
+          $ref: '#/components/responses/Error422'
+        '428':
+          $ref: '#/components/responses/Error428'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '502':
+          $ref: '#/components/responses/Error502'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '504':
+          $ref: '#/components/responses/Error504'
+        '206':
+          description: Authorized bytes; one bounded range only, at most effective upload_bytes per range.
+          headers:
+            Cache-Control:
+              schema:
+                const: private, no-store
+            Content-Type:
+              schema:
+                type: string
+            Content-Length:
+              schema:
+                type: integer
+                minimum: 0
+            Content-Range:
+              schema:
+                type: string
+            Accept-Ranges:
+              schema:
+                const: bytes
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
   /api/atlas/orgs/{org}/projects/{project}/deliverables/{deliverable}/download:
     get:
       operationId: get_api_atlas_orgs_org_projects_project_deliverables_deliverable_download
@@ -7965,6 +8049,9 @@ components:
           - ready
           - failed
           - excluded
+        deliverable:
+          $ref: '#/components/schemas/Deliverable'
+          description: Only in the answer to a version a Work turn saved over a file. What the turn gives the person.
       required:
       - id
       - created_at
@@ -8702,6 +8789,36 @@ components:
         sha256:
           type: string
           pattern: ^[a-f0-9]{64}$
+        file_id:
+          type: string
+          format: uuid
+        relative_path:
+          type: string
+          minLength: 1
+        version:
+          description: The place of this version among those of its file. Older than the current one when
+            its number is below count; GET files/{file_id}/content without a version gives the current one.
+          type: object
+          additionalProperties: false
+          properties:
+            number:
+              type: integer
+              minimum: 1
+            count:
+              type: integer
+              minimum: 1
+            current_version_id:
+              type: string
+              format: uuid
+            current_at:
+              type: string
+              format: date-time
+              pattern: Z$
+          required:
+          - number
+          - count
+          - current_version_id
+          - current_at
       required:
       - id
       - created_at

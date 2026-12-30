@@ -24,7 +24,8 @@ session or another one:
   project's, is never put in place: the project's version stands and the kept
   one stays aside, where the writer can read it;
 - either way the writer is told what is kept, where, and why (context), and
-  the person reads in the answer what is still kept and not applied (lines).
+  the person reads in the answer what is still kept and not applied
+  (file_states.py).
 
 A turn that did no work (it only answered) asks for no approval: what was kept
 stays kept. A turn the person stopped keeps nothing more than before.
@@ -37,7 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 import json
 import logging
@@ -346,7 +347,7 @@ async def record(
 ) -> None:
     """Keep what this turn changed and the project does not hold, with what an
     earlier one left and still stands. report["kept"] then names the files the
-    person is told of (lines)."""
+    person is told of (file_states.py)."""
     from services.orchestrator.code_workspace import work_carry_enabled
 
     if not work_carry_enabled():
@@ -513,29 +514,3 @@ async def rescue(
             await _record(execution, workspace, tools, report, contents, proposals)
     except Exception as error:  # noqa: BLE001 - the turn's own end goes on
         _failed("kept_work_unwritten", error)
-
-
-def said_apart(reason: str) -> bool:
-    """Whether the lines below say why a file was not saved."""
-    return reason in {UNREADABLE, TURN_TIME}
-
-
-def lines(report: Mapping[str, Any], lang: str) -> str:
-    """What is kept and not applied, in the person's language; "" when nothing
-    is. A change the person declined is not proposed again."""
-    from packages.addressing import addressed_table
-    from services.orchestrator.work_progress import PLAN_LABELS
-
-    words = addressed_table(PLAN_LABELS.get(lang, PLAN_LABELS["en"]), lang)
-    kept: Sequence[Kept] = [
-        item for item in report.get("kept") or [] if isinstance(item, Kept)
-    ]
-    text = ""
-    for label, items in (
-        ("kept_unreadable", [i for i in kept if i.reason == UNREADABLE]),
-        ("kept_changes", [i for i in kept if i.reason not in {UNREADABLE, DECLINED}]),
-    ):
-        if items:
-            names = ", ".join(f"`{item.name}`" for item in items)
-            text += "\n\n" + words[label].format(files=names)
-    return text

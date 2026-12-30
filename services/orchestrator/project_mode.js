@@ -546,8 +546,74 @@ const atlasId = () =>
     pendingTurn.question.hidden = listed;
     transcript.append(pendingTurn.article);
   }
+  // What a turn gives is shown as one card per file, whatever way the file reached the project: the
+  // turn's own deliverables (of one file written twice, the last), those its answer links, and the
+  // project files its answer links by their own route.
+  const over = turn => ['completed','failed','cancelled','stale'].includes(turn.state);
+  const answerTexts = turn => turn.content_refs.filter(ref => ref.kind !== 'question' && ref.text).map(ref => ref.text);
+  const fileRoute = /\/files\/([0-9a-f-]{36})\/content(?:\?version=([0-9a-f-]{36}))?(?:#atlas-file=([a-z]+))?$/;
+  function fileLinked(href) {
+    let url; try { url = new URL(href, location.origin); } catch { return null; }
+    const match = url.origin === location.origin && url.pathname.startsWith(base() + '/') && (url.pathname + url.search + url.hash).match(fileRoute);
+    return match ? {file:match[1], version:match[2] || null, state:match[3] || null} : null;
+  }
+  const answerLinks = text => [...text.matchAll(/\[([^\[\]]+)\]\(([^)\s]+)\)/g)];
+  function cardsOf(turn) {
+    const listed = panelData?.deliverables || [], texts = answerTexts(turn), latest = new Map();
+    for (const item of listed) if (item.turn_id === turn.request_id || item.request_id === turn.request_id) {
+      const key = item.file_id || item.id, held = latest.get(key);
+      if (!held || (item.version?.number || 0) >= (held.version?.number || 0)) latest.set(key, item);
+    }
+    const superseded = listed.filter(item => (item.turn_id === turn.request_id || item.request_id === turn.request_id) && ![...latest.values()].includes(item));
+    const cards = listed.filter(item => [...latest.values()].includes(item) || (!superseded.includes(item) && texts.some(text => text.includes(item.download_route))));
+    for (const text of texts) for (const [, , href] of answerLinks(text)) {
+      const linked = fileLinked(href), file = linked && !linked.state && files.find(f => f.id === linked.file);
+      if (!file) continue;
+      const version = linked.version || file.version_id;
+      if (cards.some(card => card.file_version_id === version)) continue;
+      cards.push(listed.find(item => item.file_version_id === version) || {id:file.id, file_id:file.id, file_version_id:version, relative_path:file.relative_path, mime:file.mime, size_bytes:version === file.version_id ? file.size_bytes : null, download_route:`${base()}/files/${file.id}/content?version=${version}`});
+    }
+    return cards;
+  }
+  // The overwrites asked in this conversation: of each turn and file, the last one.
+  function overwrites() {
+    const found = new Map();
+    for (const event of [...events.values()].sort((a,b) => a.seq - b.seq)) {
+      const value = event.version && event.output?.approval;
+      if (!value || value.action_kind !== 'overwrite' || (event.conversation_id && event.conversation_id !== scope.conversation)) continue;
+      const file = value.version_refs?.[0]?.file_id || value.paths[0];
+      found.set(`${event.request_id} ${file}`, {request:event.request_id, file, value});
+    }
+    return [...found.values()];
+  }
+  const fileLink = (name, id) => files.some(file => file.id === id) ? `[${name.replace(/[\[\]]/g, '')}](${base()}/files/${id}/content)` : '`' + name + '`';
+  // A line that says a file was not saved holds until a later turn saves it or proposes it again.
+  function withFileStates(text, turn, asked) {
+    const later = new Set(turns.slice(turns.indexOf(turn) + 1).map(next => next.request_id));
+    return text.split('\n').map(line => {
+      for (const [, name, href] of answerLinks(line)) {
+        const linked = fileLinked(href);
+        if (!linked?.state) continue;
+        const saved = (panelData?.deliverables || []).filter(item => item.file_id === linked.file && later.has(item.turn_id)).sort((a,b) => (b.version?.number || 0) - (a.version?.number || 0))[0];
+        if (saved) return t('fileSavedLater').replace('{file}', fileLink(name, linked.file)).replace('{n}', saved.version?.number || '');
+        if (asked.some(ask => ask.file === linked.file && later.has(ask.request))) return t('fileAskedLater').replace('{file}', fileLink(name, linked.file));
+      }
+      return line;
+    }).join('\n');
+  }
+  // What a finished turn had asked and its answer does not say (the turn was stopped, or failed).
+  function unsaidStates(turn, asked, cards) {
+    if (!over(turn)) return [];
+    const texts = answerTexts(turn), said = new Set(texts.flatMap(answerLinks).map(([, , href]) => fileLinked(href)?.file).filter(Boolean));
+    const named = path => turn.state === 'completed' && texts.some(text => text.includes(path.split('/').pop()));
+    return asked.filter(ask => ask.request === turn.request_id && !said.has(ask.file) && !named(ask.value.paths[0]) && !cards.some(card => card.file_id === ask.file)).map(({file, value}) => {
+      const decision = approvalDecision(value, true);
+      return ['allowed','pending'].includes(decision) ? '' : t(decision === 'denied' ? 'fileDeclined' : 'fileExpired').replace('{file}', fileLink(value.paths[0], file)).replace(/\)\./, `#atlas-file=${decision === 'denied' ? 'declined' : 'expired'}).`);
+    }).filter(Boolean);
+  }
   function renderTurns() {
     transcript.replaceChildren();
+    const asked = overwrites();
     for (const turn of turns) {
       const questions = turn.content_refs.filter(ref => ref.kind === 'question' && ref.text);
       if (questions.length) {
@@ -561,19 +627,20 @@ const atlasId = () =>
       // An imported app link repeats the link already written in the answer text: show it once.
       const appTarget = ref => ref.text.match(/\]\((\/api\/atlas\/artifacts\/[0-9a-f]{32}\/versions\/\d+\/open)[#)]/)?.[1];
       const repeated = ref => ref.kind === 'artifact_link' && appTarget(ref) && answers.some(other => other.kind !== 'artifact_link' && other.text.includes(appTarget(ref)));
-      answers.filter(ref => !repeated(ref)).forEach(ref => article.append(prose(withoutFileLinks(ref.text), 'answer')));
+      const cards = cardsOf(turn);
+      for (const text of [...answers.filter(ref => !repeated(ref)).map(ref => ref.text), ...unsaidStates(turn, asked, cards)]) article.append(prose(withFileStates(withoutFileLinks(text, cards), turn, asked), 'answer'));
       const steps = [...events.values()].filter(e => e.version && e.request_id === turn.request_id && (!e.conversation_id || e.conversation_id === scope.conversation));
       if (steps.length) {
         const group = node('details', null, 'atlas-project-disclosure'); group.dataset.steps = turn.request_id;
         group.append(node('summary', `${t('steps')} (${steps.length})`));
-        const terminal = ['completed','failed','cancelled'].includes(turn.state);
+        const terminal = over(turn);
         for (const step of steps.sort((a,b) => a.seq - b.seq)) {
           const state = step.status || step.state || 'running';
           group.append(node('p', t(terminal && ['running','ready','awaiting_approval'].includes(state) ? turn.state : state)));
         }
         article.append(group);
       }
-      for (const item of panelData?.deliverables || []) if (item.turn_id === turn.request_id || item.request_id === turn.request_id || turn.content_refs.some(ref => ref.text?.includes(item.download_route))) article.append(fileCard(item));
+      for (const item of cards) article.append(fileCard(item));
       if (turn.usage) {
         // Amounts are rounded in the user's locale (a raw float showed 0.018945800000000002).
         // A call the provider never measured was set aside at its highest price: the cost is then
@@ -599,11 +666,19 @@ const atlasId = () =>
     keepPendingTurn();
     openLatestApp();
   }
-  function withoutFileLinks(text) {
+  function withoutFileLinks(text, shown) {
+    // A project file linked by its own route has its card under the answer: a line that only
+    // introduces the link goes with it, a sentence keeps the name.
+    text = text.split('\n').flatMap(line => {
+      const links = answerLinks(line).filter(([, , href]) => { const linked = fileLinked(href); return linked && !linked.state && shown.some(card => card.file_id === linked.file); });
+      if (!links.length) return [line];
+      const rest = links.reduce((left, [whole]) => left.replace(whole, ''), line).trim();
+      return !rest || rest.endsWith(':') ? [] : [links.reduce((left, [whole, name]) => left.replace(whole, name), line)];
+    }).join('\n');
     const cards = panelData?.deliverables || [];
     const routes = new Set(cards.flatMap(item => [item.download_route, item.download_route?.replace(/\/download$/, '/preview')]));
     const ids = new Set(cards.map(item => item.id));
-    const names = cards.flatMap(item => [files.find(file => file.version_id === item.file_version_id)?.relative_path, item.filename]).filter(Boolean).map(name => name.split('/').pop().replace(/[*_`]/g,''));
+    const names = cards.flatMap(item => [item.relative_path, files.find(file => file.version_id === item.file_version_id)?.relative_path, item.filename]).filter(Boolean).map(name => name.split('/').pop().replace(/[*_`]/g,''));
     return text.replace(/\bchunk\s+`?[a-f0-9]{32,64}`?\s*:\s*/gi, '').replace(/^.*(?:mémoire|memory|record|identifiant).*\b[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\b.*$/gim, '').replace(/\[([^\[\]]+)\]\(([^)]+)\)/g, (match, label, href) => {
       try {
         const path = new URL(href,location.origin).pathname, artifact = path.match(/\/deliverables\/([^/]+)\/(?:download|preview)$/);
@@ -806,13 +881,19 @@ const atlasId = () =>
     renderTurns();
     transcript.querySelectorAll('details[data-steps]').forEach(n => {n.open = opened.has(n.dataset.steps);});
     activity.replaceChildren();
-    const approvals = new Map(), asked = new Map();
+    const approvals = new Map(), asked = new Map(), last = overwrites();
     for (const event of [...events.values()].sort((a,b) => a.seq - b.seq)) {
       if (!turns.some(turn => turn.request_id === event.request_id) && !liveRequests.has(event.request_id)) continue;
       if (event.conversation_id && event.conversation_id !== scope.conversation) continue;
       if (event.version && event.output?.approval) { approvals.set(event.output.approval.id, event.output.approval); asked.set(event.output.approval.id, event.request_id); }
     }
-    for (const [id, value] of approvals) activity.append(approval(value, turns.some(turn => turn.request_id === asked.get(id) && ['completed','failed','cancelled'].includes(turn.state))));
+    for (const [id, value] of approvals) {
+      const finished = turns.some(turn => turn.request_id === asked.get(id) && over(turn));
+      // The change of a file has one card, the last asked, while it can be answered. Then its turn says
+      // it: the card of the version saved, or one line (withFileStates).
+      if (value.action_kind === 'overwrite' && (!last.some(ask => ask.value.id === id) || (finished && approvalDecision(value, finished) !== 'pending'))) continue;
+      activity.append(approval(value, finished));
+    }
   }
   // A card shows the decision as recorded: the latest event's, else the work
   // session's record. A request no longer pending in its own session, once its
@@ -890,7 +971,10 @@ const atlasId = () =>
       try {
         await replay(); await restoreSession();
         if (session) { const id = session.id, value = await api(base() + '/work-sessions/' + id); if (session?.id === id) { session = value; controls(); } }
+        const running = turns.filter(turn => !over(turn)).map(turn => turn.id);
         await refreshTurns();
+        // A turn this page only watches has ended: what it saved is read again.
+        if (!sending && running.some(id => turns.some(turn => turn.id === id && over(turn)))) { files = await list(base() + '/files'); await panels(); }
         if(panelData && !root.querySelector('dialog[open]') && (!panelData.scheduledAt || Date.now()-panelData.scheduledAt>15000)) {
           panelData.scheduled=await api(base()+'/scheduled-tasks?limit=100');panelData.scheduledAt=Date.now();renderPanels();renderTurns();
         }
@@ -1048,12 +1132,28 @@ const atlasId = () =>
     selected.delete(item.version_id); [files, folders] = await Promise.all([list(base() + '/files'), list(base() + '/folders')]);
     await panels(); say(t('saved'));
   }
+  function fileSize(bytes) {
+    const [value, unit] = bytes < 1000 ? [bytes,'byte'] : bytes < 1e6 ? [bytes / 1000,'kilobyte'] : [bytes / 1e6,'megabyte'];
+    return new Intl.NumberFormat(window.atlasProjectLocale.language(), {style:'unit', unit, unitDisplay:unit === 'byte' ? 'long' : 'short', maximumFractionDigits:1}).format(value);
+  }
+  // A card holds one version of a file. Once the project has a newer one the card says so, and offers
+  // the current version first; the version it was made for stays downloadable.
   function fileCard(item) {
-    const file = files.find(f => f.version_id === item.file_version_id), card = node('section', null, 'atlas-project-file-card'); card.dataset.deliverable = item.id;
-    const name = (file?.relative_path || item.filename || t('files')).split('/').pop();
-    card.append(node('span', name.split('.').pop().toUpperCase(), 'atlas-project-file-type'), node('strong',name)); card.querySelector('strong').title = name;
-    const actions = node('div'); const download = node('a',t('download')); download.href = projectURL(item.download_route); download.download = name;
-    actions.append(button('preview', () => previewDeliverable(item)),download); card.append(actions); return card;
+    const file = files.find(f => f.version_id === item.file_version_id), current = files.find(f => f.id === item.file_id);
+    const card = node('section', null, 'atlas-project-file-card'); card.dataset.deliverable = item.id;
+    const name = (item.relative_path || file?.relative_path || item.filename || t('files')).split('/').pop();
+    card.append(node('span', name.split('.').pop().toUpperCase(), 'atlas-project-file-type'), node('strong',name)); card.querySelector('strong').title = item.relative_path || name;
+    const {number, count, current_at} = item.version || {}, older = !!current && (number < count || current.version_id !== item.file_version_id);
+    const fill = text => text.replaceAll('{n}', number).replaceAll('{count}', count).replace('{when}', () => new Intl.DateTimeFormat(window.atlasProjectLocale.language(), {dateStyle:'long', timeStyle:'short'}).format(new Date(current_at)));
+    const facts = [older ? fill(t(number < count ? 'versionEarlier' : 'versionReplaced')) : count > 1 ? fill(t('versionCurrent')) : '', !older && Number.isFinite(item.size_bytes) ? fileSize(item.size_bytes) : ''].filter(Boolean).join(' · ');
+    if (facts) card.append(node('small', facts, 'atlas-project-file-version'));
+    if (item.version) card.dataset.version = `${number}/${count}`;
+    if (older) card.dataset.older = '';
+    const actions = node('div');
+    const download = (key, href, cls) => { const link = node('a', fill(t(key)), cls); link.href = projectURL(href); link.download = name; return link; };
+    if (older) actions.append(button('previewCurrent', () => previewFile(files.find(f => f.id === item.file_id))), download('downloadCurrent', `${base()}/files/${item.file_id}/content`), download(number ? 'downloadVersion' : 'downloadEarlier', item.download_route, 'atlas-project-file-earlier'));
+    else actions.append(button('preview', () => file && item.id === file.id ? previewFile(file) : previewDeliverable(item)), download('download', item.download_route));
+    card.append(actions); return card;
   }
   function scheduleWords(value) {
     const s = value.schedule, weekday = new Intl.DateTimeFormat(window.atlasProjectLocale.language(), {weekday:'long',timeZone:'UTC'}).format(new Date(Date.UTC(2026,0,5+s.weekday)));
@@ -1152,7 +1252,8 @@ const atlasId = () =>
       if (file.origin) row.append(node('p', `${t('Source')}: ${file.origin}`, 'atlas-project-detail'));
       filePanel.append(row);
     }
-    for (const item of deliverables.filter(d => !files.some(f => f.version_id === d.file_version_id))) filePanel.append(fileCard(item));
+    // The panel shows the project as it is: each file once, in its current version.
+    for (const item of deliverables.filter(d => !files.some(f => f.version_id === d.file_version_id || f.id === d.file_id))) filePanel.append(fileCard(item));
     const repositorySection = node('section',null,'atlas-project-panel'); repositorySection.dataset.panel = 'repository';
     const repositoryHeading = node('div',null,'atlas-project-panel-heading'); repositoryHeading.append(node('h2',t('repository')));
     if (projectInfo.role === 'owner' || projectInfo.role === 'editor') repositoryHeading.append(button('repository',repositoryPanel));

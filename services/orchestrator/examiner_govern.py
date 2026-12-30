@@ -708,15 +708,12 @@ def status_block(
     restored: Sequence[str] = (),
     not_restored: Sequence[str] = (),
     stopped: str = "",
-    awaiting: Sequence[str] = (),
-    unapplied: Sequence[str] = (),
     unkept: Sequence[str] = (),
 ) -> str:
     """The status code adds to the reply: counts, then the statement of each
     check that failed or could not be verified, in the person's language
-    (the statements are the exam's own, written in that language); then the
-    changes of project files that await the person's approval or were not
-    applied, as the approvals really stand."""
+    (the statements are the exam's own, written in that language). How each
+    changed project file stands is said once, by file_states.lines."""
     from packages.addressing import addressed_table
     from services.orchestrator.work_progress import PLAN_LABELS
 
@@ -774,10 +771,6 @@ def status_block(
         )
     if stopped and examiner.judged(result):
         lines.append(words["examined_stopped"].format(reason=stopped))
-    if awaiting:
-        lines.append(words["examined_awaiting"].format(files=", ".join(awaiting)))
-    if unapplied:
-        lines.append(words["examined_not_applied"].format(files=", ".join(unapplied)))
     return "\n".join(lines)
 
 
@@ -1841,8 +1834,6 @@ class Governed(Examination):
                 restored=self.restored,
                 not_restored=self.not_restored,
                 stopped=stopped_words,
-                awaiting=self.awaiting,
-                unapplied=[entry["file"] for entry in self.unapplied],
                 unkept=self.unkept,
             )
         )
@@ -2164,6 +2155,8 @@ class Governed(Examination):
         awaits approval only while its approval is still pending in the Work
         session; any other change that was not applied is said as such. The
         writer's words are never read for this."""
+        from services.orchestrator.work_save import approval_pending
+
         pending: set[str] = set()
         changes = self.collector.changes
         if any(change.approval for change in changes.values()):
@@ -2176,7 +2169,9 @@ class Governed(Examination):
                 pending = {
                     str(item.get("id"))
                     for item in (listed if isinstance(listed, list) else [])
-                    if isinstance(item, dict) and item.get("decision") == "pending"
+                    if isinstance(item, dict)
+                    and item.get("decision") == "pending"
+                    and approval_pending(item, "expired")
                 }
             except Exception as error:  # noqa: BLE001 - then nothing is awaited
                 log.warning("examiner_approvals_unread error=%s", type(error).__name__)

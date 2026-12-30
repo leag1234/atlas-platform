@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from packages.doc_render.calculated import COLUMN, MISSING, ROW, Finding, finding
 from packages.doc_render.renderer import RENDERED_SUFFIXES
 from packages.doc_render.schema import Content
-from services.orchestrator import file_versions, workspace_copies
+from services.orchestrator import exact_files, file_versions, workspace_copies
 from services.orchestrator.project_document_input import (
     DocumentInput,
     explained,
@@ -174,6 +174,14 @@ WORKSPACE_FORM = (
 )
 
 
+def publication_schema() -> dict[str, Any]:
+    """The arguments of publish_document as declared: a file to write, or the
+    files the project already holds (exact_files.py)."""
+    schema = ModelPublish.model_json_schema()
+    schema["properties"]["files"] = exact_files.FILES
+    return schema
+
+
 def declarations() -> list[dict[str, object]]:
     from services.orchestrator import office_build
 
@@ -184,9 +192,9 @@ def declarations() -> list[dict[str, object]]:
                 name=name,
                 description=DESCRIPTIONS[name]
                 + (WORKSPACE_FORM if name == "publish_document" else ""),
-                parameters=(
-                    ModelPublish if name == "publish_document" else schema
-                ).model_json_schema(),
+                parameters=publication_schema()
+                if name == "publish_document"
+                else schema.model_json_schema(),
             ),
         )
         for name, schema in SCHEMAS.items()
@@ -207,6 +215,7 @@ DESCRIPTIONS["publish_document"] += (
     "delivered byte for byte, with its charts, images, styles and formulas. Send content "
     "only to have the file written from that content."
 )
+DESCRIPTIONS["publish_document"] += exact_files.USE
 DESCRIPTIONS["publish_document"] += (
     " An SVG picture (.svg) is a text file too: send its complete markup as "
     "content, one well-formed <svg> element with no DOCTYPE; the words it "
@@ -226,7 +235,12 @@ DESCRIPTIONS["publish_document"] += (
     "request) are delivered: scripts, test renders and other working files stay "
     "in the workspace."
 )
-PUBLISHED_SUFFIXES = (*RENDERED_SUFFIXES, *TEXT_MIMES, *IMAGE_FORMATS)
+PUBLISHED_SUFFIXES = (
+    *RENDERED_SUFFIXES,
+    *TEXT_MIMES,
+    *IMAGE_FORMATS,
+    exact_files.ARCHIVE,
+)
 UNSUPPORTED_FORMAT = (
     "unsupported_format: publish_document cannot write {suffix} files. It "
     "writes {formats}: publish the file in one of them, or say plainly that "
@@ -700,6 +714,15 @@ async def _execute(
         and value.get("restore") is not None
     ):
         return await file_versions.restore(tools, value, timeout)
+    if (
+        name == "publish_document"
+        and isinstance(value, dict)
+        and (
+            value.get("files") is not None
+            or str(value.get("path", "")).lower().endswith(exact_files.ARCHIVE)
+        )
+    ):
+        return await exact_files.publish(tools, value, timeout)
     markdown_input = (
         name == "publish_document"
         and isinstance(value, dict)
@@ -1915,6 +1938,7 @@ async def deliver(
         except RevisionNotApproved as refused:
             if refused.path not in tools.not_published:
                 tools.not_published.append(refused.path)
+                getattr(tools, "not_published_why", {})[refused.path] = refused.reason
             return dict(
                 not_published=dict(path=refused.path, reason=refused.reason),
                 note=NOT_APPROVED.format(path=refused.path, reason=refused.reason),

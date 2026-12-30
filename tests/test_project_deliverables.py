@@ -2209,7 +2209,7 @@ class ProjectDeliverableTests(ProjectWorkTests):
         from services.orchestrator.code_tools import WorkTools
         from services.orchestrator.code_worker import perform
         from services.orchestrator.loop import Call
-        from services.orchestrator.work_save import not_saved_line, not_saved_paths
+        from services.orchestrator import file_states
 
         self.publication_setup()
         acquired = self.acquire()
@@ -2351,9 +2351,9 @@ class ProjectDeliverableTests(ProjectWorkTests):
         self.assertEqual(declined["not_published"]["reason"], "denied")
         self.assertEqual(project.not_published, ["Field_Notes.docx"])
         # The answer names the file left unchanged (code_mode end of turn).
-        unsaved = not_saved_paths({"not_saved": []}, project)
-        self.assertEqual(unsaved, ["Field_Notes.docx"])
-        self.assertIn("approbation refusée", not_saved_line("fr") + ", ".join(unsaved))
+        said = file_states.lines({}, project, self.org, self.project, "fr")
+        self.assertEqual(said.count("Field_Notes.docx"), 1)
+        self.assertIn("a été refusée", said)
         self.assertEqual(replies[1]["deliverable"]["relative_path"], "Field_Notes.docx")
         self.assertIn("saved as its new version", replies[1]["note"])
         self.assertIn("Download Field_Notes.docx", replies[2]["text"])

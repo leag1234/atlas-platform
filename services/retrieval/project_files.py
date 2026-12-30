@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from urllib.parse import quote
 
 from psycopg.types.json import Jsonb
 
+from packages.file_archive import ArchiveError, listed
 from packages.picture_copy import COPY_MIME, MAX_PIXELS
 from packages.text_deliverables import (
     CODE_MIMES,
@@ -92,6 +94,8 @@ PUBLICATION_MIMES = {
     ".jpeg": "image/jpeg",
     ".webp": "image/webp",
     ".gif": "image/gif",
+    # Files kept together, as they are (packages/file_archive.py).
+    ".zip": "application/zip",
     **TEXT_MIMES,
     **CODE_MIMES,
 }
@@ -243,6 +247,14 @@ def reopen_artifact(content: bytes, suffix: str) -> bytes:
                 "invalid_image", "Artifact verification failed: invalid_image"
             ) from None
         return content
+    if suffix == ".zip":
+        # Its preview is the list of what it holds; nothing is extracted.
+        try:
+            return listed(content).encode()
+        except (ArchiveError, zipfile.BadZipFile):
+            raise ArtifactRefused(
+                "artifact_unreadable", "Artifact verification failed"
+            ) from None
     try:
         result = subprocess.run(
             [sys.executable, "-c", REOPEN_PROGRAM, suffix],
@@ -890,13 +902,36 @@ class ProjectFiles:
                 origin="work",
                 verified_mime=published_mime(suffix),
             )
+        return self.record_deliverable(
+            file,
+            session["id"],
+            metadata["turn_id"],
+            metadata["source_version_ids"],
+            metadata["strategy"],
+            validation,
+            preview,
+            preview_mime,
+        )
+
+    def record_deliverable(
+        self,
+        file: dict[str, Any],
+        session: str,
+        turn: str,
+        sources: list[str],
+        strategy: str,
+        validation: dict[str, Any],
+        preview: bytes | None,
+        preview_mime: str | None,
+    ) -> dict[str, Any]:
+        """What a turn gave the person: the current version of this file."""
         value = dict(
             self.new(),
             file_version_id=file["version_id"],
-            session_id=session["id"],
-            turn_id=metadata["turn_id"],
-            source_version_ids=metadata["source_version_ids"],
-            strategy=metadata["strategy"],
+            session_id=session,
+            turn_id=turn,
+            source_version_ids=sources,
+            strategy=strategy,
             validation=validation,
             published_at=timestamp(),
             visibility="project",
@@ -931,12 +966,72 @@ class ProjectFiles:
             private["preview_id"] = derived["id"]
         self.put("deliverable", value, file["version_id"], private=private)
         for identifier in [value["id"], *([private["preview_id"]] if private else [])]:
-            for source in [file["version_id"], *metadata["source_version_ids"]]:
+            for source in [file["version_id"], *sources]:
                 self.db.execute(
                     "INSERT INTO atlas_projects.resource_sources VALUES(%s,%s,%s,%s)",
                     (self.org, self.project, identifier, source),
                 )
         return value
+
+    def deliver_saved(
+        self, identifier: str, approval_id: str, content: bytes
+    ) -> dict[str, Any] | None:
+        """The deliverable of the version a Work turn just wrote over a project
+        file with this approval, or None.
+
+        A file changed in the workspace was saved as a version and nothing
+        else: the conversation showed no card for it, and the only card of
+        that name still gave the bytes of the first delivery. What a turn
+        saves is a deliverable, whatever the path that saved it.
+
+        A version whose bytes do not open in the format of its name stays
+        saved, as before, without one; no source is recorded (the version it
+        replaces may expire, and would take the deliverable with it).
+        """
+        row = self.db.execute(
+            "SELECT data,execution FROM atlas_projects.file_approvals WHERE org_id=%s AND project_id=%s AND id=%s",
+            (self.org, self.project, approval_id),
+        ).fetchone()
+        if row is None or not row["execution"]:
+            return None
+        file = self.get("file", identifier)
+        suffix = Path(file["relative_path"]).suffix.lower()
+        try:
+            preview: bytes | None = verified_artifact(content, suffix)
+        except ArtifactRefused:
+            return None
+        if is_picture(suffix) or len(preview or b"") > PREVIEW_LIMIT:
+            preview = None
+        if preview is not None:
+            try:
+                for resource in ("derived_bytes", "stored_bytes"):
+                    self.scope.check_quota(resource, len(preview))
+            except ProjectError:
+                # The person's change is saved; only its preview is not kept.
+                preview = None
+        session = self.get("work_session", row["data"]["session_id"])
+        turn = str(row["execution"]["request_id"])
+        self.publication_context = dict(
+            request_id=turn,
+            session_id=session["id"],
+            conversation_id=session["conversation_id"],
+        )
+        return self.record_deliverable(
+            file,
+            session["id"],
+            turn,
+            [],
+            "edited_in_place",
+            dict(
+                status="passed",
+                verifier_exit=0,
+                checks=["package_readable"],
+                warnings=[],
+                artifact_sha256=file["sha256"],
+            ),
+            preview,
+            None if preview is None else "text/plain",
+        )
 
     def published_version(
         self, file: dict[str, Any], content: bytes, suffix: str, event: str

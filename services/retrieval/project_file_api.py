@@ -20,6 +20,7 @@ from services.retrieval.project_file_inputs import (
 from services.retrieval.project_files import PREVIEW_LIMIT, ProjectFiles
 from services.retrieval.project_identity import ProjectError
 from services.retrieval.project_store import Scope
+from services.retrieval.project_versions import placed
 
 
 def multipart(
@@ -236,6 +237,12 @@ def execute_files(
                     job = files.job("ingestion", [version["id"]])
                     ScopedProjectDocuments(files).ingest(file, content, job)
                     version = files.get("version", version["id"])
+                    delivered = files.deliver_saved(
+                        identifier, fields["approval_id"], content
+                    )
+                    if delivered is not None:
+                        (delivered,) = placed(files, [delivered])
+                        version = dict(version, deliverable=delivered)
                 return 201, version
         if tail[2:] == ["extraction"] and method == "GET":
             from services.retrieval.project_documents import ScopedProjectDocuments
@@ -280,7 +287,10 @@ def execute_files(
                 by_hand and len(tail) == 2 and "approval_id" not in query,
             )
     if tail == ["deliverables"] and method == "GET":
-        return 200, dict(items=files.listing("deliverable"), next_cursor=None)
+        items = placed(files, files.listing("deliverable"))
+        return 200, dict(items=items, next_cursor=None)
+    if len(tail) == 2 and tail[0] == "deliverables" and method == "GET":
+        return 200, placed(files, [files.deliverable(tail[1])])[0]
     if (
         len(tail) == 3
         and tail[0] == "deliverables"

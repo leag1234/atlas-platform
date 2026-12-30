@@ -730,3 +730,6 @@ html.dark .atlas-plan-steps li[data-status="failed"] .atlas-plan-mark { color:#f
 /* Version and build as the account menu's last line (brand-ui.js). */
 html:root body .atlas-menu-version { margin:.25rem .75rem .125rem; padding-top:.375rem; border-top:1px solid rgb(0 0 0 / .06); font-size:.75rem; line-height:1rem; color:rgb(107 114 128); user-select:text; overflow-wrap:anywhere; }
 html:root.dark body .atlas-menu-version { border-top-color:rgb(255 255 255 / .08); color:rgb(156 163 175); }
+
+/* Said beside a file link once the file has a newer version. */
+.atlas-file-version { font-size: .875em; opacity: .8; }

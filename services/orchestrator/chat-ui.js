@@ -211,7 +211,48 @@ const atlasId = () =>
   document.addEventListener('click', event => { const link = event.target instanceof Element ? event.target.closest('a[href]') : null; if (link) fileLink(link); }, true);
   let fileScan = 0;
   new MutationObserver(() => { if (!fileScan) fileScan = requestAnimationFrame(() => { fileScan = 0; fileLinks(); }); }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['href', 'target'] });
-  window.atlasFileLinks = { scan: fileLinks, routes: FILE_ROUTES };
+
+  // A file link of an answer keeps giving the version it was made for. Once the file has a newer one,
+  // the link says so and the current version is offered beside it (the project page says it on its cards).
+  // One request per file, asked again when a new file is delivered in the page: it may be the next version.
+  const DELIVERED = /^\/api\/atlas\/orgs\/[^/]+\/projects\/[^/]+\/deliverables\/([0-9a-f-]{36})\/download$/;
+  const VERSION_WORDS = {
+    en: ['version {n} of {count}', 'current version'], fr: ['version {n} sur {count}', 'version actuelle'],
+    de: ['Version {n} von {count}', 'aktuelle Version'], es: ['versión {n} de {count}', 'versión actual'],
+    it: ['versione {n} di {count}', 'versione attuale'],
+  };
+  const placesOf = new Map();
+  const versionPlace = route => {
+    if (!placesOf.has(route)) placesOf.set(route, fetch(route, { credentials: 'same-origin' }).then(reply => reply.ok ? reply.json() : null).catch(() => null));
+    return placesOf.get(route);
+  };
+  const sayVersion = (link, route, value) => {
+    const beside = link.nextElementSibling?.matches('[data-atlas-file-version]') ? link.nextElementSibling : null;
+    const place = value?.version, older = !!place && place.number < place.count;
+    const key = older ? `${place.number}/${place.count}` : '';
+    if ((beside?.dataset.atlasFileVersion || '') === key) return;
+    beside?.remove();
+    if (!older) return;
+    const language = (localStorage.getItem('locale') || navigator.language || 'en').replaceAll('"', '').split('-')[0];
+    const [said, current] = VERSION_WORDS[language] || VERSION_WORDS.en;
+    const note = document.createElement('span'), latest = document.createElement('a');
+    note.dataset.atlasFileVersion = key; note.className = 'atlas-file-version';
+    latest.href = route.replace(/\/deliverables\/.*$/, `/files/${value.file_id}/content`); latest.textContent = current; latest.setAttribute('download', '');
+    note.append(` (${said.replace('{n}', place.number).replace('{count}', place.count)} · `, latest, ')');
+    link.after(note);
+  };
+  const fileVersions = () => {
+    const found = [];
+    for (const link of document.querySelectorAll('.chat-assistant a[href*="/deliverables/"]')) {
+      const url = new URL(link.href, window.location.href);
+      if (url.origin === window.location.origin && DELIVERED.test(url.pathname)) found.push([link, url.pathname.replace(/\/download$/, '')]);
+    }
+    if (found.some(([, route]) => !placesOf.has(route))) placesOf.clear();
+    for (const [link, route] of found) versionPlace(route).then(value => { if (link.isConnected) sayVersion(link, route, value); });
+  };
+  let versionScan = 0;
+  new MutationObserver(() => { if (!versionScan) versionScan = setTimeout(() => { versionScan = 0; fileVersions(); }, 300); }).observe(document.documentElement, { childList: true, subtree: true });
+  window.atlasFileLinks = { scan: fileLinks, routes: FILE_ROUTES, versions: fileVersions };
 
   let activeCancellation = null;
   const stopMark = () => {
