@@ -178,13 +178,21 @@ class ServerlessPolicy:
 
         Sources, last wins: the model's routing capabilities (`reasoning_effort`),
         the selected provider preset (`reasoning_efforts`), then the JSON object
-        in ATLAS_REASONING_EFFORTS ({"<model id>": "none|low|medium|high"}).
+        in ATLAS_REASONING_EFFORTS ({"<model id>": "none|low|medium|high"}), or
+        the same as <model id>=<effort>, separated by commas (an instance's
+        settings file holds no quotes).
         """
         preset = (selected() or {}).get("reasoning_efforts") or {}
         raw = os.environ.get("ATLAS_REASONING_EFFORTS", "").strip()
         try:
-            overrides = json.loads(raw) if raw else {}
-        except json.JSONDecodeError:
+            if raw and raw[0] not in "{[":
+                pairs = [pair.partition("=") for pair in raw.split(",")]
+                overrides = {
+                    model.strip(): effort.strip() for model, _, effort in pairs
+                }
+            else:
+                overrides = json.loads(raw) if raw else {}
+        except ValueError:
             raise ValueError("invalid_reasoning_efforts") from None
         if not isinstance(overrides, dict) or not isinstance(preset, dict):
             raise ValueError("invalid_reasoning_efforts")
