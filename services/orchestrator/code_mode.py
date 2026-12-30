@@ -22,6 +22,7 @@ from services.orchestrator import (
     file_versions,
     kept_work,
     refused_files,
+    takeover,
     workspace_copies,
 )
 from services.orchestrator.chat_schema import ChatRequest
@@ -157,8 +158,11 @@ class CodeModel(GatewayModel):
             raise
 
 
-def configure_work_model(model: CodeModel, request: ChatRequest) -> None:
+def configure_work_model(
+    model: CodeModel, request: ChatRequest, profile: str = ""
+) -> None:
     """One request configuration for public Work and its measurement adapter.
+    profile: another one than the request's, for a turn it takes over.
 
     Work is the path that writes files, often a whole file as the argument of
     one tool call: it gets the output room of a file turn, as an app does
@@ -170,7 +174,7 @@ def configure_work_model(model: CodeModel, request: ChatRequest) -> None:
     from services.orchestrator.app_turn import output_tokens
 
     model.configure_quality(
-        request.model,
+        profile or request.model,
         max(request.max_tokens, output_tokens()),
         produces_files=True,
     )
@@ -453,6 +457,10 @@ def work_failure_category(reason: str, *, tool_failure: bool) -> str | None:
         # cost_budget, output_budget, timeout_budget): said as the limit it
         # is, never as an unexplained stop.
         return "time_limit" if reason.startswith("timeout") else "budget"
+    # A stop nobody named: its own code is said, so that it can be.
+    logging.getLogger(__name__).warning(
+        json.dumps({"event": "work_stop_unnamed", "reason": reason[:40]})
+    )
     return "other"
 
 
@@ -681,7 +689,8 @@ async def _turn(
         strict=getattr(model, "privacy", "") == "strict",
         seconds=limits.wall_clock,
     )
-    result = await run(
+    work = partial(
+        run,
         Query(
             question=redact(request.user_text),
             lang=request.lang,
@@ -739,6 +748,14 @@ async def _turn(
         else partial(refused_files.at_final, tools)
         if isinstance(tools, WorkTools)
         else None,
+    )
+    # A writer the loop stops for repeating itself is relayed once by another
+    # model, within the same turn (takeover.py).
+    relay = tools.takeover if isinstance(tools, WorkTools) else None
+    result = (
+        await relay.run(limits, lambda carried: work(carried=carried))
+        if isinstance(relay, takeover.Takeover)
+        else await work()
     )
     assert isinstance(result, CodeResult)
     # While the examiner's evidence decides, the reply is written from it
@@ -1946,6 +1963,7 @@ async def process_work(
                     status="completed",
                     output={"source": "repository instructions"},
                 )
+            tools.takeover = takeover.Takeover(request, model, tools, examination)
             result = await execute_turn(
                 request,
                 model,
@@ -2286,6 +2304,9 @@ async def process_work(
             # No waiting here: the judgement is handed to its own task. A turn
             # that failed or stopped is examined too.
             examination.finish(tools, model, terminal)
+        if isinstance(tools.takeover, takeover.Takeover):
+            pending = getattr(tools.selection, "deliverable_pending", None)
+            tools.takeover.ended(terminal, bool(callable(pending) and pending()))
         if not ended and terminal == "failed" and not interrupted:
             # An exception ended the turn before its files were saved.
             try:

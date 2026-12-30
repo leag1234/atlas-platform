@@ -85,9 +85,11 @@ class AssistantBridgeTests(unittest.TestCase):
             )
         )
         self.sent: list[dict[str, Any]] = []
+        self.named: list[object] = []
 
         async def fake_chat(request: Any) -> StreamingResponse:
             self.sent.append(json.loads(request._body))
+            self.named.append(getattr(request.state, "profile_named", None))
             return assistant_stream()
 
         self.enterContext(patch("services.orchestrator.chat_api.chat", fake_chat))
@@ -139,6 +141,23 @@ class AssistantBridgeTests(unittest.TestCase):
             )
             self.assertEqual(reply.status_code, 200, reply.text)
             self.assertEqual(self.sent[-1]["model"], "atlas-qwen")
+
+    def test_a_profile_the_client_names_is_known_as_such(self) -> None:
+        # No other model may take its turn over (takeover.py).
+        said = [{"role": "user", "content": "Hi"}]
+        for path, body in (
+            ("chat/completions", {"messages": said}),
+            ("responses", {"input": "Hi"}),
+            ("messages", {"messages": said, "max_tokens": 100}),
+        ):
+            for model, named in (("atlas", False), ("atlas-qwen", True)):
+                reply = self.client.post(
+                    "/api/atlas/v1/" + path,
+                    headers=dict(self.openai, **{"anthropic-version": "2023-06-01"}),
+                    json={"model": model, **body},
+                )
+                self.assertEqual(reply.status_code, 200, reply.text)
+                self.assertIs(self.named[-1], named, (path, model))
 
     def test_responses(self) -> None:
         reply = self.client.post(

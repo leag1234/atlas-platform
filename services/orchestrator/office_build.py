@@ -15,7 +15,8 @@ engine runs scripts in its own container (no network, read-only, own job
 directory): a script is written by the model, which a web page read in the turn
 may try to steer. A script error is caught inside the script and written into
 the file under a marker, because the engine reports only its exit code: the
-message comes back to the model so it can correct the script.
+message comes back to the model, with the line of the script it is about, so it
+can correct the script.
 """
 
 from __future__ import annotations
@@ -32,6 +33,43 @@ import aiohttp
 
 # What the caught error is written under, in the built file.
 MARKER = "ATLAS_SCRIPT_ERROR"
+# What the place of the error in the script follows, after the message.
+PLACE = "ATLAS_SCRIPT_LINE"
+# Finds the line of the script an error is about. An error raised while the
+# script runs names it in its stack. A syntax error does not: "Unexpected
+# identifier" came back alone, and a writer sent four scripts in a row without
+# knowing what to correct (staging 2026-12-29). A text is parsed from its
+# start, so the line is the first one from which the script read up to there
+# fails for the same reason; it is only parsed, never run. Whatever this meets,
+# the message alone comes back, as before.
+_LOCATE = (
+    """function (script, error) {
+  try {
+    var lines = script.split("\\n");
+    var reason = function (count) {
+      try { new Function(lines.slice(0, count).join("\\n")); return ""; }
+      catch (found) { return String(found); }
+    };
+    var line = 0;
+    if (reason(lines.length) === String(error)) {
+      var low = 1, high = lines.length;
+      while (low < high) {
+        var middle = Math.floor((low + high) / 2);
+        if (reason(middle) === String(error)) { high = middle; }
+        else { low = middle + 1; }
+      }
+      line = low;
+    } else {
+      var place = /eval at [^\\n]*<anonymous>:(\\d+):\\d+/.exec(String(error.stack));
+      line = place ? Number(place[1]) : 0;
+    }
+    if (line < 1 || line > lines.length) { return ""; }
+    var text = lines[line - 1].replace(/\\s+/g, " ").trim().slice(0, 200);
+    return " %s " + line + ": " + text;
+  } catch (unknown) { return ""; }
+}"""
+    % PLACE
+)
 # The longest script accepted, in characters.
 SCRIPT_LIMIT = 120_000
 
@@ -45,19 +83,19 @@ def _caught(suffix: str) -> str:
     if suffix == ".xlsx":
         return (
             f'Api.AddSheet("{MARKER}");'
-            f' Api.GetSheet("{MARKER}").GetRange("A1").SetValue("{MARKER} " + error);'
+            f' Api.GetSheet("{MARKER}").GetRange("A1").SetValue("{MARKER} " + failed);'
         )
     if suffix == ".docx":
         return (
             "var note = Api.CreateParagraph();"
-            f' note.AddText("{MARKER} " + error);'
+            f' note.AddText("{MARKER} " + failed);'
             " Api.GetDocument().Push(note);"
         )
     return (
         "var slide = Api.CreateSlide();"
         ' var shape = Api.CreateShape("rect", 8000000, 1000000,'
         " Api.CreateNoFill(), Api.CreateStroke(0, Api.CreateNoFill()));"
-        f' shape.GetDocContent().GetElement(0).AddText("{MARKER} " + error);'
+        f' shape.GetDocContent().GetElement(0).AddText("{MARKER} " + failed);'
         " slide.AddObject(shape); Api.GetPresentation().AddSlide(slide);"
     )
 
@@ -70,9 +108,11 @@ def full_script(body: str, suffix: str) -> str:
         # Through eval, a syntax error is caught as well: written inline, it
         # stopped the whole script and the engine reported only its exit code
         # (staging 369, five failed builds in a row with nothing to correct).
+        f"var atlasScript = {json.dumps(body)};\n"
         "try {\n"
-        f"eval({json.dumps(body)});\n"
+        "eval(atlasScript);\n"
         "} catch (error) {\n"
+        f"var failed = String(error) + ({_LOCATE})(atlasScript, error);\n"
         f"{_caught(suffix)}\n"
         "}\n"
         "Api.Save();\n"
@@ -97,10 +137,24 @@ def script_error(raw: bytes) -> str | None:
                 start = text.find(MARKER)
                 if start >= 0:
                     found = text[start + len(MARKER) :].split("<", 1)[0]
-                    return html.unescape(found).strip()[:500] or "unknown error"
+                    return html.unescape(found).strip()[:700] or "unknown error"
     except zipfile.BadZipFile:
         return None
     return None
+
+
+def explained(error: str) -> str:
+    """What the writer is told of a script error: the message, then the line it
+    is about on a line of its own, so that the same error met on another line
+    is still the same error (tool_failures.error_code)."""
+    message, located, place = error.partition(" " + PLACE + " ")
+    said = (
+        f"script_error: {message}. Correct the script and call build_office_file again."
+    )
+    if not located:
+        return said
+    line, _, text = place.partition(": ")
+    return f"{said}\nThe error is at line {line} of the script: {text}"
 
 
 def numbers_as_text(raw: bytes) -> str | None:

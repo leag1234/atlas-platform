@@ -585,6 +585,8 @@ async def chat(request: Request) -> Response:
             return error(400, "invalid_request", param=str(exc))
         if name == "atlas":
             raw["model"] = default_profile()
+        # A profile the client names is the one that answers (takeover.py).
+        request.state.profile_named = name != "atlas"
         raw["atlas_ui"] = False
         request._body = json.dumps(raw).encode()
         from services.orchestrator.chat_api import chat as assistant_chat

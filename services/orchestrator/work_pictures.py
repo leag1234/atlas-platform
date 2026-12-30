@@ -35,10 +35,10 @@ import os
 from pathlib import Path
 import re
 import time
-from typing import Any
+from typing import Annotated, Any
 import unicodedata
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 NAME = "make_pictures"
 REFERENCE = re.compile(r"picture-[0-9a-f]{12}")
@@ -88,11 +88,25 @@ DESCRIPTION = (
 )
 
 
+def fitting(limit: int) -> BeforeValidator:
+    """A text of the drawing longer than limit, cut at a word: a writer does
+    not count characters, and a rich description was refused with every other
+    item of the call, several times in a row. What comes last in it is the
+    detail; the check of the picture reads the same text."""
+
+    def cut(value: object) -> object:
+        if not isinstance(value, str) or len(value) <= limit:
+            return value
+        return value[: limit + 1].rsplit(None, 1)[0][:limit]
+
+    return BeforeValidator(cut)
+
+
 class Item(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     label: str = Field(min_length=1, max_length=120)
-    description: str = Field(min_length=1, max_length=600)
+    description: Annotated[str, fitting(600)] = Field(min_length=1, max_length=600)
     # Words to show inside the picture, only when the person asks for them;
     # otherwise the picture holds no writing (see lettering()).
     text: str = Field(default="", max_length=120)
@@ -162,7 +176,7 @@ class MakePictures(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     items: list[Item] = Field(min_length=1, max_length=16)
-    style: str = Field(default="", max_length=300)
+    style: Annotated[str, fitting(300)] = Field(default="", max_length=300)
 
 
 # What a refused call is told: the whole expected shape, with its limits.

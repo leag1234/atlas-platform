@@ -105,7 +105,8 @@ class ClearingPolicyTests(unittest.TestCase):
                 self.assertIn(name, selection.names)
                 self.assertIn("reopen_result", selection.names)
                 self.assertIn("update_plan", selection.names)
-                self.assertIn("request_approval", selection.names)
+                # No tool takes the approval it returns.
+                self.assertNotIn("request_approval", selection.names)
                 AgentRequest.model_validate(
                     dict(
                         messages=[dict(role="user", content="Continue")],

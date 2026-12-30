@@ -443,6 +443,8 @@ async def run_turn(
         "ATLAS_STABLE": "0",
         "ATLAS_WORK_ENGINE": "",
         "ATLAS_HIDDEN_PROFILES": "",
+        # Nobody relays the writer here (test_takeover.py).
+        "ATLAS_WRITER_TAKEOVERS": "off",
         "ATLAS_PROVIDER": "",
         "ATLAS_EXAMINER_PROFILE": "",
         "ATLAS_EXAMINER_SECOND_PROFILE": "",

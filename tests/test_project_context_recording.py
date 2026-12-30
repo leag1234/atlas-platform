@@ -17,6 +17,7 @@ from uuid import UUID
 
 from packages import tool_results
 from packages.context_usage import measure, parts, register
+from services.orchestrator import work_tool_selection
 from services.orchestrator.code_mode import CodeModel, execute_turn
 from services.orchestrator.code_tools import CodeTools
 from services.orchestrator.chat_schema import ChatRequest
@@ -139,7 +140,19 @@ class ProjectContextRecordingTests(unittest.IsolatedAsyncioTestCase):
             binding["request_id"],
             binding["generation"],
         )
+        # The cassette also holds the approval tool, offered at that time.
+        self.enterContext(
+            patch.object(
+                work_tool_selection,
+                "CORE",
+                ("update_plan", "request_approval", "switch_tool_group"),
+            )
+        )
         selection = WorkToolSelection("documents")
+        switch: Any = selection.catalog["switch_tool_group"]["function"]
+        switch["description"] = switch["description"].replace(
+            "Keeps plan and", "Keeps plan, approval and"
+        )
         selection.reopen_enabled = True
         tools = RecordedTools(evidence["tool_rows"], selection)
         history = ExactHistory(evidence["model_rows"])

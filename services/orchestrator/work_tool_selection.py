@@ -1,6 +1,6 @@
 """REQ-PROJ-05: deterministic, per-turn Work declarations within gateway capacity.
 
-Three tools are always available: plan, exact approval, and group switching.
+Two tools are always available: plan and group switching.
 Documents cover reading/comparing/converting and publishing;
 spreadsheets/presentations include command-based inspection; code covers
 repository scratch edits/tests; files covers discovery/organization.
@@ -34,7 +34,12 @@ Group = Literal[
     "research",
     "remote",
 ]
-CORE = ("update_plan", "request_approval", "switch_tool_group")
+# request_approval is not offered: no tool takes the approval it returns, and
+# what needs one asks for it by itself (a publication over a file, the save of
+# the turn's files, a forge or a machine action). Offered at every step, it was
+# only called with arguments it refuses, again and again (production
+# 2026-12-30).
+CORE = ("update_plan", "switch_tool_group")
 # The gateway accepts at most this many tool declarations per step
 # (model-gateway agent_provider.AgentRequest.tools).
 GATEWAY_CAPACITY = 16
@@ -371,7 +376,7 @@ class WorkToolSelection:
             type="function",
             function=dict(
                 name="switch_tool_group",
-                description="Select tools for the next step. Valid groups: documents (read/compare/convert/publish), spreadsheets or presentations (read/convert/commands/publish), code (read/search/edit/write/run_command), files (list/read/search/write/organize). Keeps plan, approval and reopen_result tools. Supply optional focus with any tool from the selected group to bring it into the four available group slots. Does not grant permissions.",
+                description="Select tools for the next step. Valid groups: documents (read/compare/convert/publish), spreadsheets or presentations (read/convert/commands/publish), code (read/search/edit/write/run_command), files (list/read/search/write/organize). Keeps plan and reopen_result tools. Supply optional focus with any tool from the selected group to bring it into the four available group slots. Does not grant permissions.",
                 parameters=switch_schema,
             ),
         )

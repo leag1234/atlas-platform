@@ -203,6 +203,12 @@ picture_roles:
   examiner: atlas-examiner
   examiner_second: atlas-qwen
 
+# Who takes a Work turn over when its writer repeats itself or gives nothing usable
+# (services/orchestrator/takeover.py), in order: the first one served here of another model
+# family than the writer, and of none of the examiner's readers while there is one.
+# ATLAS_WRITER_TAKEOVERS overrides the list ("off": nobody).
+writer_takeovers: [atlas-glm, atlas-mistral, atlas-qwen]
+
 # The public profile a role above runs on where its own profile is not enabled
 # (ATLAS_HIDDEN_PROFILES): read by packages/profiles.picture_profile. A role without an entry
 # has no profile there, as before.

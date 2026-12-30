@@ -993,7 +993,10 @@ async def stream_quality(
             if index or answer_started:
                 if malformed_name is not None:
                     raise MalformedToolCall(malformed_name.measured, index)
-                raise RuntimeError("invalid_tool_arguments")
+                # Named, as any other answer nothing can be done with.
+                raise ProviderFailure(
+                    "invalid_tool_arguments", str(result.get("finish_reason")), index
+                )
         malformed = is_history_answer(str(result.get("text", "")))
         if malformed:
             logging.getLogger(__name__).warning(

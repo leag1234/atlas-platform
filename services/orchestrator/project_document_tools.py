@@ -232,6 +232,13 @@ UNSUPPORTED_FORMAT = (
     "writes {formats}: publish the file in one of them, or say plainly that "
     "this format cannot be delivered."
 )
+# Where the turn saves its workspace, a file of another type needs no
+# publication: a source file was sent to publish_document twice in a row.
+SAVED_WITHOUT = (
+    " If the project is meant to hold the file as it is (a source file, for "
+    "one), write it in the workspace: it is saved with the project when the "
+    "turn ends, without any publication."
+)
 
 UNKNOWN_REFERENCE = (
     "unknown_file_reference: file_id and version must be the two identifiers of "
@@ -550,6 +557,42 @@ def reading_extension(path: str) -> str:
     return ".txt" if text else suffix
 
 
+UNKNOWN_INPUT = (
+    "No file of this session has file_id {file_id} and version {version}. "
+    "The ones it has: {known}. Use one of them, or leave this file out; a file "
+    "of the workspace is named by its path, never by identifiers."
+)
+# The files a refusal lists, at most.
+INPUTS_LISTED = 20
+
+
+def unknown_input(
+    execution: Any,
+    file_id: str,
+    version: str,
+    receipts: list[dict[str, Any]] | None,
+) -> str:
+    """The refusal of a file reference nothing answers to, with those that
+    exist: "not found" alone was sent again and again (staging 2026-12-29)."""
+    known = [
+        (item.get("relative_path"), item.get("file_id"), item.get("version_id"))
+        for item in execution.session["base_file_versions"]
+    ] + [
+        (item.get("relative_path"), item.get("id"), item.get("file_version_id"))
+        for item in receipts or []
+        if item.get("turn_id") == execution.request_id
+    ]
+    return UNKNOWN_INPUT.format(
+        file_id=file_id,
+        version=version,
+        known="; ".join(
+            f"{name + ': ' if name else ''}file_id {identifier}, version {number}"
+            for name, identifier, number in known[:INPUTS_LISTED]
+        )
+        or "none",
+    )
+
+
 async def resolve(
     execution: Any,
     value: dict[str, Any],
@@ -573,7 +616,9 @@ async def resolve(
             for receipt in (receipts or [])
         )
     ):
-        raise ProjectError(404, "not_found")
+        raise ProjectError(
+            404, "not_found", unknown_input(execution, file_id, version, receipts)
+        )
     await execution.check()
     own_receipt = next(
         (
@@ -674,10 +719,13 @@ async def _execute(
         # act on (staging -184, four refusals in a row).
         asked = PurePosixPath(str(value.get("path", ""))).suffix.lower()
         if asked and asked not in PUBLISHED_SUFFIXES:
+            from services.orchestrator import work_save
+
             raise ValueError(
                 UNSUPPORTED_FORMAT.format(
                     suffix=asked, formats=", ".join(PUBLISHED_SUFFIXES)
                 )
+                + (SAVED_WITHOUT if work_save.enabled() else "")
             )
     if name == "publish_document" and image_output(value):
         await tools.execution.check()
@@ -809,9 +857,7 @@ async def build_and_publish(
     raw = await office_build.build(args["script"], suffix, timeout)
     error = office_build.script_error(raw)
     if error is not None:
-        raise ValueError(
-            f"script_error: {error}. Correct the script and call build_office_file again."
-        )
+        raise ValueError(office_build.explained(error))
     if suffix == ".xlsx":
         cell = await asyncio.to_thread(office_build.numbers_as_text, raw)
         if cell is not None:

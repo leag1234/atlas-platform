@@ -131,6 +131,8 @@ class ChatRequest(VisionInput):
     file_version_ids: list[str] = Field(default_factory=list)
     _skill_catalog: Any = PrivateAttr(default=None)
     _api_key_request: bool = PrivateAttr(default=False)
+    # The API client named the profile that answers, instead of the assistant.
+    _profile_named: bool = PrivateAttr(default=False)
     _scheduled_run: bool = PrivateAttr(default=False)
     _scheduled_target: str | None = PrivateAttr(default=None)
     _project_subject: str | None = PrivateAttr(default=None)

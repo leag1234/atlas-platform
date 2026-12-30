@@ -35,7 +35,7 @@ class WorkSelectionTests(unittest.IsolatedAsyncioTestCase):
             tools = selection.declarations()
             self.assertLessEqual(len(tools), 16)
             names = [f["name"] for t in tools if isinstance(f := t["function"], dict)]
-            self.assertEqual(names[:3], list(CORE))
+            self.assertEqual(names[:2], list(CORE))
             self.assertEqual(len(names), len(set(names)))
             AgentRequest.model_validate(
                 dict(
@@ -63,7 +63,7 @@ class WorkSelectionTests(unittest.IsolatedAsyncioTestCase):
         names = [
             f["name"] for t in declarations if isinstance(f := t["function"], dict)
         ]
-        self.assertEqual(names[:3], list(CORE))
+        self.assertEqual(names[:2], list(CORE))
         for name in (
             "reopen_result",
             "project_memory",
@@ -265,7 +265,10 @@ class WorkSelectionTests(unittest.IsolatedAsyncioTestCase):
         execution.check = AsyncMock()
         execution.broker.call = AsyncMock()
         tools = WorkTools(MagicMock(), execution)
+        # A step that offers it, which none of the groups does any more.
         tools.selection = WorkToolSelection("documents")
+        tools.selection.groups["documents"] += ("request_approval",)
+        tools.selection.focus = "request_approval"
         with patch.object(tools, "emit", new=AsyncMock()):
             result = await tools.execute(
                 Call(

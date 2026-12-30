@@ -195,6 +195,8 @@ async def serve(request: Request, raw: dict[str, Any], protocol: str) -> Respons
         return missing
     body = assistant_body(raw, protocol)
     limit = output_limit(raw, protocol)
+    # A profile the client names is the one that answers (takeover.py).
+    request.state.profile_named = raw["model"] != "atlas"
     request._body = json.dumps(body).encode()
     reply = await assistant_chat(request)
     if not isinstance(reply, StreamingResponse) or reply.status_code != 200:

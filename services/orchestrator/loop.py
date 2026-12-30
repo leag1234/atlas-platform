@@ -255,6 +255,28 @@ class CodeResult(Result):
 Message = dict[str, object]
 
 
+@dataclass
+class Carried:
+    """What stays of a Work turn when another writer goes on with it
+    (takeover.py): the loop runs again on it, within the same deadline, cost
+    and counts, from the person's request instead of the first conversation."""
+
+    result: Result
+    deadline: float | None = None
+    counts: Counter[str] = field(default_factory=Counter)
+    retrieved: set[str] = field(default_factory=set)
+    tool_urls: set[str] = field(default_factory=set)
+    # The messages the turn started with (the same objects: session_context.py
+    # knows the question by identity), and those given while it ran.
+    opening: list[Message] = field(default_factory=list)
+    given: list[Message] = field(default_factory=list)
+    # The last request of the turn itself the writer had to answer.
+    asked: str = ""
+    closing_given: bool = False
+    # What the next writer is told (takeover.briefing).
+    brief: list[Message] = field(default_factory=list)
+
+
 class Model(Protocol):
     def estimate(self, messages: list[Message]) -> Reservation: ...
     async def complete(self, messages: list[Message], timeout: float) -> Turn: ...
@@ -382,14 +404,19 @@ async def run(
     context_messages: Callable[[], list[Message]] | None = None,
     examine: Callable[[str, list[str], float], Awaitable[tuple[str | None, Decimal]]]
     | None = None,
+    carried: Carried | None = None,
 ) -> Result:
-    result = CodeResult() if limits.code_mode else Result()
-    deadline = clock() + limits.wall_clock
+    if carried is None:
+        carried = Carried(CodeResult() if limits.code_mode else Result())
+    result = carried.result
+    if carried.deadline is None:
+        carried.deadline = clock() + limits.wall_clock
+    deadline = carried.deadline
     from services.orchestrator import computation_claims
 
     if (turn_deeds := computation_claims.current.get()) is not None:
         turn_deeds.offered |= offered_tools(model)
-    messages: list[Message] = [
+    carried.opening = carried.opening or [
         {"role": "system", "content": system},
         *(history or []),
         {
@@ -410,7 +437,8 @@ async def run(
             ),
         },
     ]
-    counts: Counter[str] = Counter()
+    messages = list(carried.opening)
+    counts = carried.counts
     recent: list[tuple[str, str]] = []
     nudged: set[tuple[str, str]] = set()
     # Chat: the output of each call that ran, by tool and arguments, for the same
@@ -456,16 +484,22 @@ async def run(
     # The answer the number check sent back, its gap count and the publications
     # made so far: kept if the revision is worse and no file changed since.
     number_review: tuple[str, int, int] | None = None
-    retrieved: set[str] = set()
-    tool_urls: set[str] = set()
+    retrieved, tool_urls = carried.retrieved, carried.tool_urls
     answer_parts: list[str] = []
     last_plan: tuple[str, Message] | None = None
     previous_call: tuple[str, str] | None = None
     # The same plan sent again and again (Work): its repeats in a row, and
     # whether the closing instruction of a published file was given.
     plan_repeats = 0
-    closing_given = False
+    closing_given = carried.closing_given
     skills_inserted = 0
+    if carried.brief:
+        # The next writer reads what the first one was given on the way, then
+        # what stopped it, last.
+        if skill_messages is not None:
+            messages.extend(dict(m) for m in skill_messages)
+            skills_inserted = len(skill_messages)
+        messages.extend([*carried.given, *carried.brief])
     # Work only: the same tool failing the same way, whatever its arguments.
     failures = RepeatedFailures() if limits.code_mode else None
 
@@ -678,7 +712,9 @@ async def run(
             # Context of the turn that exists only now (the examiner's exam, the
             # state the previous turn left: examiner_govern.py), each given once.
             if context_messages is not None:
-                messages.extend(dict(m) for m in context_messages())
+                told = [dict(m) for m in context_messages()]
+                carried.given.extend(told)
+                messages.extend(told)
             # What the person sent while this answer was being written, before the
             # next step (owner 2026-12-22): taken into account now, the work goes on.
             from services.orchestrator.cancellation import take_notes
@@ -692,6 +728,7 @@ async def run(
                         "do not restart it):\n\n" + added,
                     }
                 )
+                carried.given.append(messages[-1])
             planned = bool(initial_calls)
             if initial_calls:
                 turn = Turn("", initial_calls, Reservation(0, Decimal(0)))
@@ -1015,6 +1052,7 @@ async def run(
                             result.cost += examination_cost
                             examining += clock() - examination_started
                         if step is not None:
+                            carried.asked = step
                             messages.append(
                                 {"role": "assistant", "content": complete_text}
                             )
@@ -1068,6 +1106,7 @@ async def run(
                         # call: the guards tell progress from a repeated answer.
                         step = before_final(list(counts.elements()))
                         if step is not None:
+                            carried.asked = step
                             messages.append(
                                 {"role": "assistant", "content": complete_text}
                             )
@@ -1330,7 +1369,9 @@ async def run(
                             closing_given,
                         )
                         if not closing_given:
-                            raise Stop(STEP_LIMIT_CODE)
+                            # Named by what it is: as a step limit, which it
+                            # is not, it was recorded as "other".
+                            raise Stop("loop_detected")
                         result.text = "".join(answer_parts).strip() or (
                             PLAN_DELIVERED.get(query.lang, PLAN_DELIVERED["en"])
                         )
@@ -1804,7 +1845,8 @@ async def run(
             if after_tools is not None and executed:
                 step = after_tools(executed)
                 if step is not None:
-                    closing_given = True
+                    closing_given = carried.closing_given = True
+                    carried.asked = step
                     messages.append({"role": "user", "content": step})
     except Stop as exc:
         if reviewed_answer is not None:
