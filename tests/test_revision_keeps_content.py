@@ -130,6 +130,54 @@ class ReadbackTests(unittest.TestCase):
         self.assertEqual(len(document.sections), 1)
         self.assertEqual(document.sections[0].bullets, bullets)
 
+    def test_the_sheets_of_a_workbook_made_another_way_keep_their_names(self) -> None:
+        from io import BytesIO
+
+        from openpyxl import Workbook, load_workbook
+
+        book = Workbook()
+        book.remove(book.worksheets[0])
+        for name in ("Spring", "Summer"):
+            sheet = book.create_sheet(name)
+            for row in (("Crop", "Crates"), ("Plums", 12), ("Pears", 30)):
+                sheet.append(row)
+        book["Summer"].append(())
+        book["Summer"].append(("Counted on the last day",))
+        total = book.create_sheet("Year")
+        total.append(("Season", "Crates"))
+        total.append(("Spring", "=SUM(Spring!B2:B3)"))
+        total.append(("Summer", "=SUM(Summer!B2:B3)"))
+        stored = BytesIO()
+        book.save(stored)
+
+        document = readback.read(stored.getvalue(), ".xlsx")
+        self.assertEqual(
+            [section.heading for section in document.sections],
+            ["Spring", "Summer", "Year"],
+        )
+        self.assertEqual(document.sections[1].paragraphs, ["Counted on the last day"])
+        written = readback.editable(document) | {"title": "Harvest"}
+        again = load_workbook(BytesIO(build(written, ".xlsx")))
+        self.assertEqual(again.sheetnames, ["Spring", "Summer", "Year"])
+        self.assertEqual(again["Year"]["B2"].value, "=SUM(Spring!B2:B3)")
+
+    def test_a_title_above_a_table_does_not_name_its_sheet(self) -> None:
+        from io import BytesIO
+
+        from openpyxl import Workbook
+
+        book = Workbook()
+        sheet = book.worksheets[0]
+        sheet.title = "Summary"
+        for row in (("Orchard accounts",), (), ("Item", "Euros"), ("Crates", 80)):
+            sheet.append(row)
+        stored = BytesIO()
+        book.save(stored)
+        document = readback.read(stored.getvalue(), ".xlsx")
+        self.assertEqual(document.title, "Orchard accounts")
+        self.assertEqual(document.sections[0].heading, "Summary")
+        self.assertEqual(document.sections[0].paragraphs, [])
+
     def test_figures_are_written_back_as_the_workbook_shows_them(self) -> None:
         self.assertEqual(readback.number_text(1250, '#,##0.00 "€"'), "1,250.00 €")
         self.assertEqual(readback.number_text(0.125, "0.0%"), "12.5%")
