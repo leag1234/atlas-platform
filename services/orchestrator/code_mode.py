@@ -20,6 +20,7 @@ from packages import addressing
 from packages.ports import atlas_ports
 from services.orchestrator import (
     file_versions,
+    file_states,
     kept_work,
     refused_files,
     takeover,
@@ -1672,12 +1673,7 @@ async def process_work(
                 if terminal == "failed":
                     item.erreurs.append(engine_result.reason)
                     item.reponse += "\n\nWork failed: " + engine_result.reason
-                from services.orchestrator.work_save import (
-                    not_saved_line,
-                    not_saved_paths,
-                    project_file_lines,
-                    save_turn_files,
-                )
+                from services.orchestrator.work_save import save_turn_files
 
                 kept_work.worked(tools, engine_result.tool_calls)
                 saved = await save_turn_files(
@@ -1729,14 +1725,10 @@ async def process_work(
                                 "kind": "published",
                             }
                         )
-                item.reponse += project_file_lines(
-                    saved, broker.org, broker.project, request.lang
+                item.reponse += file_states.lines(
+                    saved, tools, broker.org, broker.project, request.lang
                 )
-                denied = not_saved_paths(saved, tools)
-                if denied and not tools.approvals_unattended:
-                    item.reponse += not_saved_line(request.lang) + ", ".join(denied)
                 item.reponse += refused_files.lines(saved, tools, request.lang)
-                item.reponse += kept_work.lines(saved, request.lang)
                 if engine_closing is not None:
                     if engine_closing.block:
                         item.reponse = (
@@ -1776,7 +1768,12 @@ async def process_work(
                 selection.group,
                 # An overwrite the person declined settles the request too, and
                 # so does a new version held for their approval.
-                [*tools.deliverables, *tools.not_published, *tools.proposed],
+                [
+                    *tools.deliverables,
+                    *tools.not_published,
+                    *tools.proposed,
+                    *tools.given_files,
+                ],
                 file_requested,
             )
             if os.environ.get("ATLAS_REMOTE_RUNNERS") == "1":
@@ -2194,12 +2191,6 @@ async def process_work(
                         ),
                     )
                 item.reponse += "\n\nWork failed: " + reason
-            from services.orchestrator.work_save import (
-                not_saved_line,
-                not_saved_paths,
-                project_file_lines,
-            )
-
             saved = (
                 saved_first
                 if saved_first is not None
@@ -2229,14 +2220,10 @@ async def process_work(
                             "kind": "published",
                         }
                     )
-            item.reponse += project_file_lines(
-                saved, broker.org, broker.project, request.lang
+            item.reponse += file_states.lines(
+                saved, tools, broker.org, broker.project, request.lang
             )
-            denied = not_saved_paths(saved, tools)
-            if denied and not tools.approvals_unattended:
-                item.reponse += not_saved_line(request.lang) + ", ".join(denied)
             item.reponse += refused_files.lines(saved, tools, request.lang)
-            item.reponse += kept_work.lines(saved, request.lang)
             if item.work_failure and str(item.reponse).startswith(answered):
                 # The answer of a turn that failed is written from its parts
                 # (work_failure_reply): what was saved, and what was not, is

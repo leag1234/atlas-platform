@@ -43,6 +43,64 @@ HERE, ELSEWHERE, PERSON = "conversation", "other_conversation", "person"
 REFUSED = (403, 404, 409)
 
 
+def chain(rows: dict[str, dict[str, Any]], current: str | None) -> list[dict[str, Any]]:
+    """The versions of a file, the current one first, each with the one before
+    it. Taken out of rows (by identifier); an older version no longer stored
+    ends the chain."""
+    found: list[dict[str, Any]] = []
+    while current is not None and current in rows and len(found) < VERSIONS:
+        found.append(rows.pop(current))
+        current = found[-1]["data"]["parent_version_id"]
+    return found
+
+
+def placed(files: ProjectFiles, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Deliverables with the file each one is a version of, its name, and its
+    place among the versions of that file: number, how many there are, which
+    one is current and since when. A card or a link then says that it holds an
+    older version, and leads to the current one. Two queries for them all."""
+    key = (files.org, files.project)
+    held = {
+        str(row["id"]): row
+        for row in files.db.execute(
+            "SELECT id,parent_id,data FROM atlas_projects.resources WHERE org_id=%s AND project_id=%s AND kind='version' AND parent_id IN (SELECT parent_id FROM atlas_projects.resources WHERE org_id=%s AND project_id=%s AND kind='version' AND id=ANY(%s::uuid[]))",
+            (*key, *key, [item["file_version_id"] for item in items]),
+        ).fetchall()
+    }
+    file_of = {version: str(row["parent_id"]) for version, row in held.items()}
+    current = {
+        str(row["id"]): row["data"]
+        for row in files.db.execute(
+            "SELECT id,data FROM atlas_projects.resources WHERE org_id=%s AND project_id=%s AND kind='file' AND id=ANY(%s::uuid[])",
+            (*key, sorted(set(file_of.values()))),
+        ).fetchall()
+    }
+    places: dict[str, dict[str, Any]] = {}
+    for file in current.values():
+        versions = chain(held, str(file["version_id"]))
+        for number, row in enumerate(reversed(versions), 1):
+            places[str(row["id"])] = dict(
+                number=number,
+                count=len(versions),
+                current_version_id=file["version_id"],
+                current_at=versions[0]["data"]["created_at"],
+            )
+    found = []
+    for item in items:
+        version = item["file_version_id"]
+        place = places.get(version)
+        if place is not None:
+            file = current[file_of[version]]
+            item = dict(
+                item,
+                file_id=file["id"],
+                relative_path=file["relative_path"],
+                version=place,
+            )
+        found.append(item)
+    return found
+
+
 def delivered(scope: Scope, conversation: str) -> list[dict[str, Any]]:
     """The files this conversation delivered or changed, the most recent
     first, each with its versions, oldest first, and what was proposed over it
@@ -162,13 +220,9 @@ class _Versions:
             for row in asked
             if row["consumed_at"] is not None
         }
-        chain: list[dict[str, Any]] = []
-        current: str | None = str(file["version_id"])
-        while current is not None and current in rows and len(chain) < VERSIONS:
-            chain.append(rows.pop(current))
-            current = chain[-1]["data"]["parent_version_id"]
+        found = chain(rows, str(file["version_id"]))
         versions = []
-        for number, row in enumerate(reversed(chain), 1):
+        for number, row in enumerate(reversed(found), 1):
             value = row["data"]
             maker = published.get(value["id"])
             session = maker["session_id"] if maker else None
@@ -209,7 +263,7 @@ class _Versions:
             name=file["relative_path"],
             versions=versions[:1] + versions[1:][-RECENT:],
             # Versions older than the first one here are no longer stored.
-            cut=current is not None,
+            cut=not found or found[-1]["data"]["parent_version_id"] is not None,
             not_applied=[
                 dict(
                     over=numbers.get(str(effects["base_version"])),

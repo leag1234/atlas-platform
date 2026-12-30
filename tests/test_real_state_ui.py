@@ -143,11 +143,15 @@ class ApprovalCardTests(BrowserTests):
         self.ui.context.close()
         self.assertEqual(self.ui.errors, [])
 
+    # A decided overwrite is said by its turn once it ended (project_mode.js,
+    # test_current_version_ui): the closed card is that of any other action.
+    kind = "overwrite"
+
     def approval(self, decision: str = "pending") -> dict[str, Any]:
         return dict(
             id=self.composer.VERSION,
             session_id=self.composer.SESSION,
-            action_kind="overwrite",
+            action_kind=self.kind,
             paths=["Notes.md"],
             destination={"kind": "server"},
             maximum_bytes=40,
@@ -194,10 +198,11 @@ class ApprovalCardTests(BrowserTests):
         self.assertEqual(card.locator("button").count(), 0)
 
     def test_a_finished_turn_closes_a_card_no_longer_pending(self) -> None:
+        self.kind = "delete"
         card = self.show("completed", "pending")
         self.assertEqual(card.get_attribute("data-decision"), "approvalClosed")
         self.assertEqual(
-            card.locator("strong").text_content(), "Overwrite · No longer pending"
+            card.locator("strong").text_content(), "Delete · No longer pending"
         )
         self.assertEqual(card.locator("button").count(), 0)
 

@@ -603,6 +603,10 @@ class WorkTools(CodeTools):
         # Delivered files whose new version the person did not approve in
         # project mode: nothing was overwritten, and the answer says so.
         self.not_published: list[str] = []
+        # Why each of them was not: declined, expired (file_states.py).
+        self.not_published_why: dict[str, str] = {}
+        # Project files given as they are (exact_files.py), linked by the answer.
+        self.given_files: list[dict[str, str]] = []
         # New versions of files the person already has, held until the turn
         # ends when the examiner governs it (examiner_govern.Governed.propose).
         self.proposed: list[str] = []
