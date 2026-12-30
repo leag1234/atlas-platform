@@ -805,9 +805,17 @@ const atlasId = () =>
     }).catch(() => {content.dataset.format = 'text';});
     return content;
   }
+  // The connection dropped while a message was sent (a phone changing network): the failure is said until the
+  // turns show that the server has the message, which it carries out without the page.
+  let lost = null;
+  function settleLost() {
+    if (!lost || !served(lost)) return;
+    if (notice?.firstChild === lost.said) notice.replaceChildren();
+    lost = null;
+  }
   async function refreshTurns(prefetched = null) {
     const current = generation;
-    const result = await (prefetched || list(base() + '/conversations/' + scope.conversation + '/turns')); checkScope(current); turns = result; settleUnsent(); if (!sending) renderTurns(); renderEvents();
+    const result = await (prefetched || list(base() + '/conversations/' + scope.conversation + '/turns')); checkScope(current); turns = result; settleUnsent(); settleLost(); if (!sending) renderTurns(); renderEvents();
   }
   let recorder = null, micStream = null, micChunks = [];
   async function dictate() {
@@ -1166,7 +1174,13 @@ const atlasId = () =>
     if (outgoing.conversation) { input.value = ''; pendingTurn = outgoing.turn; transcript.append(pending); }
     controls();
     try { await deliver(outgoing); }
-    catch (error) { if (shown(outgoing)) failure(error); }
+    catch (error) {
+      if (shown(outgoing)) {
+        failure(error);
+        // fetch and its body reject with a TypeError when the network fails, never when the service answers.
+        lost = error instanceof TypeError && notice?.firstChild ? {text, after: outgoing.after, said: notice.firstChild} : null;
+      }
+    }
     finally {
       clearInterval(timer); thinking.remove(); pending.classList.remove('atlas-project-turn-running'); sends.delete(outgoing);
       if (outgoing.stopped && !outgoing.accepted) dropUnsent(unsentId(outgoing), text);
