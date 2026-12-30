@@ -130,6 +130,9 @@ MAX_READS = 50
 MAX_STEPS = 30
 # The longer side of a picture shown to the vision role.
 LOOK_SIDE = 1400
+# What a picture may weigh in the request of a look: the gateway takes 800,000 bytes,
+# base64 and the question included.
+LOOK_BYTES = 560_000
 
 EXAM_SYS = """You are an independent examiner. A person sent the messages below to an assistant. You do NOT see \
 the assistant's work and you never will while writing: you write, from the person's words alone, the exam that the \
@@ -1408,16 +1411,28 @@ async def _read(
     )
 
 
-def _picture(raw: bytes) -> bytes:
-    """The picture the vision role reads: PNG, at most LOOK_SIDE on a side."""
+def _picture(raw: bytes) -> tuple[bytes, str]:
+    """The picture the vision role reads and its type, at most LOOK_SIDE on a
+    side and LOOK_BYTES. PNG keeps a flat drawing exact; a picture too
+    detailed for that goes as JPEG, then smaller: refused for its size, what
+    it shows stayed unverified."""
     from PIL import Image
 
     with Image.open(io.BytesIO(raw)) as opened:
         image = opened.convert("RGB")
-    image.thumbnail((LOOK_SIDE, LOOK_SIDE))
-    output = io.BytesIO()
-    image.save(output, "PNG")
-    return output.getvalue()
+    side = LOOK_SIDE
+    while True:
+        image.thumbnail((side, side))
+        for kind, options in (
+            ("PNG", {}),
+            ("JPEG", {"quality": 90}),
+            ("JPEG", {"quality": 70}),
+        ):
+            output = io.BytesIO()
+            image.save(output, kind, **options)
+            if len(output.getvalue()) <= LOOK_BYTES or side < 200:
+                return output.getvalue(), "image/" + kind.lower()
+        side = side * 3 // 4
 
 
 async def _look(
@@ -1455,7 +1470,7 @@ async def _look(
             )
         raw = laid_out.images[page - 1]
     try:
-        picture = await asyncio.to_thread(_picture, raw)
+        picture, kind = await asyncio.to_thread(_picture, raw)
     except Exception as error:  # noqa: BLE001 - a file that is not a picture
         return f"[the picture could not be opened: {type(error).__name__}]"
     content = [
@@ -1463,7 +1478,7 @@ async def _look(
         {
             "type": "image_url",
             "image_url": {
-                "url": "data:image/png;base64,"
+                "url": f"data:{kind};base64,"
                 + base64.b64encode(picture).decode("ascii")
             },
         },
