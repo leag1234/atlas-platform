@@ -93,6 +93,32 @@ class ProjectFilesTests(ProjectIsolationTests):
         ) as scope:
             self.assertEqual(ScopedProjectDocuments(ProjectFiles(scope)).sources(), [])
 
+    def test_the_text_of_a_file_is_found_beside_its_preview(self) -> None:
+        with store(self.app_dsn).scope(
+            self.identity("editor"), self.org, self.project
+        ) as scope:
+            files = ProjectFiles(scope)
+            documents = ScopedProjectDocuments(files)
+            for first in ("text", "preview"):
+                version = files.folder(
+                    dict(name=first, locality="server", model_use="allow")
+                )["id"]
+                passage = dict(chunk_id="passage-" + first, text="Tides at noon.")
+                records = [
+                    dict(files.new(), chunks=[passage]),
+                    dict(
+                        files.new(),
+                        source_version_id=version,
+                        processor_version="deliverable-preview-1",
+                        chunks=[],
+                    ),
+                ]
+                for record in records if first == "text" else reversed(records):
+                    files.put("derived", record, version, retention="E")
+                found = documents.derived(version)
+                assert found is not None
+                self.assertEqual(found["chunks"], [passage])
+
     def test_file_listing_reads_rows_once_and_each_folder_once(self) -> None:
         """A listing costs a fixed number of queries, whatever the number of files.
 

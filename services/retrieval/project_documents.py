@@ -223,8 +223,15 @@ class ScopedProjectDocuments:
             )
 
     def derived(self, version: str) -> dict[str, Any] | None:
+        """The text read from a file version (or a memory), with its passages.
+
+        A published file also has renderings under the same version, to be shown
+        and not read (processor_version). With both, the first row the database
+        gave was taken: once a rendering came first, no passage of the file was
+        found and every message of its conversation failed.
+        """
         row = self.files.db.execute(
-            "SELECT data FROM atlas_projects.resources WHERE org_id=%s AND project_id=%s AND kind='derived' AND parent_id=%s AND data->>'deleted_at' IS NULL",
+            "SELECT data FROM atlas_projects.resources WHERE org_id=%s AND project_id=%s AND kind='derived' AND parent_id=%s AND data->>'deleted_at' IS NULL AND data->>'processor_version' IS NULL",
             (self.files.org, self.files.project, version),
         ).fetchone()
         return dict(row["data"]) if row else None
