@@ -827,7 +827,11 @@ class WaitingChangeTests(sessions.SessionCase):
     async def test_the_same_when_the_examiner_governs(self) -> None:
         await self.left("expired")
         governed = SimpleNamespace(
-            rules=True, applying=False, proposals={}, documents={}
+            rules=True,
+            applying=False,
+            proposals={},
+            documents={},
+            open_checks=lambda *_: [],
         )
         governed.propose = lambda *given: examiner_govern.Governed.propose(
             governed,  # type: ignore[arg-type]

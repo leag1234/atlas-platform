@@ -247,6 +247,7 @@ class Proposals:
                 strategy=data["strategy"],
                 source_version_ids=data["source_version_ids"],
                 change=summary(current, content),
+                open_checks=data.get("open_checks") or [],
             ),
         )
         self.scope.reserve(value["id"], {RESOURCE: float(len(content))})
@@ -390,6 +391,7 @@ class Proposals:
             request_id=execution["request_id"],
             conversation_id=execution["proposal"]["conversation_id"],
             change=execution["proposal"]["change"],
+            open_checks=execution["proposal"].get("open_checks") or [],
         )
 
     def listing(self) -> list[dict[str, Any]]:

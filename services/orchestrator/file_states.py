@@ -30,6 +30,7 @@ UNASKED = "unasked"
 UNREADABLE = "unreadable"
 WAITING = "waiting"
 CHANGED = "changed"
+BROKE = "broke"
 FAILED = "failed"
 # The reasons the save, the publication and the kept work record.
 STATES = {
@@ -40,6 +41,7 @@ STATES = {
     kept_work.UNREADABLE: UNREADABLE,
     kept_work.WAITING: WAITING,
     "changed_since": CHANGED,
+    kept_work.BROKE: BROKE,
 }
 
 
@@ -108,11 +110,13 @@ def of(report: Mapping[str, Any], tools: Any) -> list[FileState]:
         if isinstance(item, kept_work.Kept)
     }
     for name, item in kept.items():
-        # Left by an earlier turn: a change the person declined was said then,
-        # and one that waits has its card there.
+        # Left by an earlier turn: a change the person declined, or that was not
+        # applied for what it broke, was said then, and one that waits has its
+        # card there.
         if name not in reasons and item.reason not in (
             kept_work.DECLINED,
             kept_work.WAITING,
+            kept_work.BROKE,
         ):
             aside = item.aside if item.aside in STATES else ""
             reasons[name] = (aside or item.reason, item.file_id)

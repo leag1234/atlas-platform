@@ -13,5 +13,11 @@
   },
   "strategy": "edited_in_place",
   "source_version_ids": [],
-  "content": "YSxmb3VyCg=="
+  "content": "YSxmb3VyCg==",
+  "open_checks": [
+    {
+      "statement": "The table still has its four columns",
+      "met_before": true
+    }
+  ]
 }

@@ -880,5 +880,83 @@ class RepairKeepsWhatWasProvenTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("regression", request)
 
 
+def digest(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()
+
+
+class OpenChecksTests(unittest.TestCase):
+    """What the card of a change and the reply say the change does not meet."""
+
+    KEEPS = "The route keeps its five stops"
+    ADDS = "The route starts at 08:15"
+
+    def examined(self, *statuses: examiner.Status) -> examiner_govern.Examined:
+        exam = examiner.Exam(
+            [
+                examiner.Check("C1", self.ADDS, critical=True, turn=2),
+                examiner.Check("C2", self.KEEPS, critical=True),
+            ]
+        )
+        verdicts = [
+            examiner.Verdict(name, status)
+            for name, status in zip(("C1", "C2"), statuses)
+        ]
+        state: examiner.State = "failed" if "failed" in statuses else "proven"
+        files = [examiner.Delivered("route.csv", b"new", 2)]
+        return examiner_govern.Examined(
+            examiner.Result(state, exam=exam, verdicts=verdicts),
+            files,
+            examiner_govern.key_of(files),
+            0,
+        )
+
+    def governed(self, *statuses: examiner.Status) -> examiner_govern.Governed:
+        governed = object.__new__(examiner_govern.Governed)
+        governed.examined = [self.examined(*statuses)]
+        governed.previous = dict(
+            exam=dict(checks=[dict(id="K7", statement=self.KEEPS)]),
+            verdicts=[dict(id="K7", status="proven")],
+        )
+        return governed
+
+    def test_what_the_change_broke_comes_first(self) -> None:
+        self.assertEqual(
+            self.governed("failed", "failed").open_checks(digest(b"new")),
+            [
+                dict(statement=self.KEEPS, met_before=True),
+                dict(statement=self.ADDS, met_before=False),
+            ],
+        )
+
+    def test_nothing_is_said_of_a_proven_change_or_of_other_bytes(self) -> None:
+        proven = self.governed("proven", "proven")
+        self.assertEqual(proven.open_checks(digest(b"new")), [])
+        failed = self.governed("failed", "failed")
+        self.assertEqual(failed.open_checks(digest(b"other")), [])
+
+    def test_only_a_critical_check_met_before_keeps_the_current_version(self) -> None:
+        cases: tuple[tuple[tuple[examiner.Status, ...], bool], ...] = (
+            (("proven", "failed"), True),
+            (("failed", "proven"), False),
+            (("proven", "not_proven"), False),
+        )
+        for statuses, breaks in cases:
+            with self.subTest(statuses=statuses):
+                governed = self.governed(*statuses)
+                self.assertEqual(governed.breaks(digest(b"new")), breaks)
+        self.assertFalse(self.governed("proven", "failed").breaks(digest(b"other")))
+
+    def test_the_reply_says_what_was_broken_in_every_language(self) -> None:
+        result = self.examined("proven", "failed").result
+        for language in ("fr", "en", "de", "es", "it"):
+            with self.subTest(language=language):
+                said = examiner_govern.status_block(
+                    language, result, regressed=[self.KEEPS]
+                )
+                self.assertEqual(said.count(self.KEEPS), 2)
+                plain = examiner_govern.status_block(language, result)
+                self.assertEqual(plain.count(self.KEEPS), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

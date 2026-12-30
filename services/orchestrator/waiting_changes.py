@@ -85,10 +85,16 @@ async def propose(
 ) -> tuple[Waiting | None, str]:
     """Give the store the bytes a turn wants to write over a project file: the
     change that waits, or None and why it could not be kept."""
+    from services.orchestrator import examiner_turn
     from services.retrieval.project_identity import ProjectError
 
     execution = tools.execution
-    before = of(tools).get(str(effect["path"]))
+    path = str(effect["path"])
+    # What the examination of these bytes found wrong is said on the card: the
+    # person would else replace a version that worked without knowing it.
+    governed = examiner_turn.governing.get()
+    failing = governed.open_checks(effect["sha256"]) if governed is not None else []
+    before = of(tools).get(path)
     if before is not None:
         # The person may have declined the turn's first version already: the
         # same turn does not ask them for another one.
@@ -105,12 +111,12 @@ async def propose(
                 strategy=strategy,
                 source_version_ids=list(dict.fromkeys(sources or [])),
                 content=base64.b64encode(content).decode(),
+                **({"open_checks": failing} if failing else {}),
             ),
         )
     except ProjectError as error:
         detail = str(error.args[-1] if error.args else error)
         return None, "approval_failed: " + detail[:80]
-    path = str(effect["path"])
     waiting = Waiting(path, dict(kept["approval"]), content, preview)
     of(tools)[path] = waiting
     await _said(tools, waiting.approval, "required")

@@ -1,0 +1,10 @@
+[
+  {
+    "statement": "The table still has its four columns",
+    "met_before": true
+  },
+  {
+    "statement": "The total is under the last row",
+    "met_before": false
+  }
+]

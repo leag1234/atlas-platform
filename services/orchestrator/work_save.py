@@ -437,9 +437,23 @@ async def approved_overwrite(
     Behind the chat (approvals_unattended) every one is given this way. In
     project mode the person answers, and the turn does not wait for it:
     waiting_changes.propose.
+
+    The examination decides in the person's place what they would have refused:
+    a version that breaks what the current one was proven to do is not given
+    the approval (kept_work.BROKE), and the current one stands.
     """
+    from services.orchestrator import examiner_turn, kept_work
     from services.orchestrator.code_tools import wait_for_approval
     from services.retrieval.project_identity import ProjectError
+
+    governed = examiner_turn.governing.get()
+    if (
+        not own
+        and governed is not None
+        and governed.breaks(effect["sha256"])
+        and not kept_work.told(tools, effect["sha256"])
+    ):
+        return None, kept_work.BROKE
 
     try:
         approval = await execution.broker.call(

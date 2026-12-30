@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 import functools
+import hashlib
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -16,7 +17,12 @@ from uuid import uuid4
 
 import psycopg
 
-from services.orchestrator import file_states, waiting_changes, work_save
+from services.orchestrator import (
+    examiner_turn,
+    file_states,
+    waiting_changes,
+    work_save,
+)
 from services.retrieval import project_proposals, project_scoped_api, project_work
 from services.retrieval.project_files import ProjectFiles
 from services.retrieval.project_scoped_api import store
@@ -136,6 +142,22 @@ class WaitingChangesTests(FileVersionsTests):
         """The store's clock, moved."""
         moved = project_work.now() + timedelta(**time)
         return mock.patch.object(project_work, "now", lambda: moved)
+
+    def test_what_the_examination_found_wrong_is_kept_with_the_change(self) -> None:
+        found = [dict(statement="Every port keeps its height", met_before=True)]
+        governed = mock.Mock(open_checks=mock.Mock(return_value=found))
+        token = examiner_turn.governing.set(governed)
+        try:
+            (item,) = self.proposed(tides_csv=TIDES + "Wren\n")
+        finally:
+            examiner_turn.governing.reset(token)
+        governed.open_checks.assert_called_once_with(
+            hashlib.sha256((TIDES + "Wren\n").encode()).hexdigest()
+        )
+        self.assertEqual(item["open_checks"], found)
+        self.assertEqual(self.one(item).json()["open_checks"], found)
+        (clean,) = self.proposed(tides_csv=TIDES + "Wren,3.9\n")
+        self.assertEqual(clean["open_checks"], [])
 
     # ---- accepted --------------------------------------------------------------------
 

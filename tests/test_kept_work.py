@@ -5,16 +5,20 @@ projects, the files and the requests are invented."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from decimal import Decimal
 import json
 import os
 import tempfile
-from types import SimpleNamespace
 import unittest
+from collections.abc import Callable
+from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 from uuid import uuid4
+
+import test_examiner_changes as turns
+import test_workspace_copies as sessions
+from test_examiner_changes import FOLDER, Outcome, run_turn, said
 
 from services.orchestrator import (
     code_mode,
@@ -26,6 +30,7 @@ from services.orchestrator import (
     turn_end,
     waiting_changes,
     work_save,
+    workspace_copies,
 )
 from services.orchestrator.loop import (
     Call,
@@ -36,9 +41,6 @@ from services.orchestrator.loop import (
     Turn,
     run,
 )
-import test_examiner_changes as turns
-import test_workspace_copies as sessions
-from test_examiner_changes import FOLDER, Outcome, run_turn, said
 
 FERRY, BUOY = "ferry.py", "buoy.py"
 OLD_FERRY = b"def seats(rows):\n    return rows * 4 + 1\n"
@@ -525,7 +527,9 @@ class SessionTests(RealSession):
         collector = examiner_turn.Collector()
         token = examiner_turn.current.set(collector)
         self.addCleanup(examiner_turn.current.reset, token)
-        governs = examiner_turn.governing.set(SimpleNamespace())
+        governs = examiner_turn.governing.set(
+            SimpleNamespace(open_checks=lambda *_: [])
+        )
         self.addCleanup(examiner_turn.governing.reset, governs)
         async with self.turn():
             examiner_turn.changed(
@@ -605,6 +609,32 @@ class ChatSessionTests(RealSession):
             self.project.files[sessions.TABLE], [sessions.FOUR, sessions.FIVE]
         )
         self.assertNotIn("Not saved", self.lines())
+
+    async def test_a_version_that_broke_what_was_verified_stays_aside(self) -> None:
+        await self.first_turn()
+        governed = SimpleNamespace(
+            breaks=lambda sha: sha == workspace_copies.digest(sessions.FIVE)
+        )
+        token = examiner_turn.governing.set(governed)
+        self.addCleanup(examiner_turn.governing.reset, token)
+        async with self.turn():
+            await self.write(sessions.TABLE, sessions.FIVE)
+        self.assertEqual(self.project.files[sessions.TABLE], [sessions.FOUR])
+        self.assertIn("Not applied", self.lines())
+        self.assertIn("The new version is kept aside", self.lines())
+        # The next turn starts from the project's version, and is told.
+        async with self.turn():
+            self.assertEqual(self.copy(sessions.TABLE), sessions.FOUR)
+            told = str(kept_work.context(self.tools))
+            self.assertIn("start from this copy and correct it", told)
+        self.assertEqual(self.project.files[sessions.TABLE], [sessions.FOUR])
+        self.assertNotIn("Not applied", self.lines())
+        # Asked for as it is once the person was told: it is applied.
+        async with self.turn():
+            await self.write(sessions.TABLE, sessions.FIVE)
+        self.assertEqual(
+            self.project.files[sessions.TABLE], [sessions.FOUR, sessions.FIVE]
+        )
 
 
 class CutAnswerTests(unittest.IsolatedAsyncioTestCase):

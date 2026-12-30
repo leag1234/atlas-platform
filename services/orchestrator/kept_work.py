@@ -71,6 +71,9 @@ TURN_TIME = "turn_time"
 TURN_FAILED = "turn_failed"
 WAITING = "waiting"
 EXPIRED = "expired"
+# Behind the chat nobody is asked: a version that no longer meets what the
+# current one was proven to meet does not take its place (work_save.py).
+BROKE = "broke_what_was_verified"
 # Not worth keeping: the project never stores such a file.
 NEVER = frozenset({"type"})
 
@@ -96,6 +99,10 @@ UNFINISHED = (
 ASIDE = {
     DECLINED: "The person declined this change: the project's version stands. This "
     "copy is only for reference; do not apply it again unless they ask for it.",
+    BROKE: "This version no longer met what had been verified of the project's "
+    "version, which stands. To go on with that change, start from this copy and "
+    "correct it. If the person asks for this version as it is, write this copy over "
+    "the project file, unchanged.",
     "changed_since": "The project file changed after this copy was made, and its "
     "current version stands. Apply to it what is still needed from this copy.",
     "replaced": "A later change of this file waits for the person's approval in its "
@@ -171,6 +178,14 @@ def waits(tools: Any, path: str, content: bytes | None) -> bool:
         and (not state.worked or item.reason in (UNREADABLE, WAITING))
         and item.digest == workspace_copies.digest(content)
         for item in state.items
+    )
+
+
+def told(tools: Any, digest: str) -> bool:
+    """Whether an earlier turn told the person that these very bytes were not
+    applied for what they broke: written again, they were asked for."""
+    return any(
+        item.reason == BROKE and item.digest == digest for item in of(tools).items
     )
 
 
@@ -366,8 +381,8 @@ async def _place(
     current = str(entry.get("sha256") or "") if entry is not None else ""
     if item.aside:
         pass
-    elif item.reason == DECLINED:
-        item.aside = DECLINED
+    elif item.reason in (DECLINED, BROKE):
+        item.aside = item.reason
     elif item.base and entry is None:
         item.aside = "file_removed"
     elif current != item.base:
@@ -528,8 +543,12 @@ async def _record(
         if isinstance(receipt, dict) and receipt.get("relative_path")
     )
     named = {item.name for item in items}
+    # The project's version left as it is: it takes nothing from a copy that
+    # stays aside, which the person can still ask for.
+    untouched = {str(entry["path"]) for entry in report.get("unchanged") or []}
     for item in state.items:
-        if item.name in named or item.name in held or item.aside == "file_removed":
+        settled = held - untouched if item.aside else held
+        if item.name in named or item.name in settled or item.aside == "file_removed":
             continue
         now = contents.get(item.path)
         if (
