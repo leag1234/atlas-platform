@@ -26,6 +26,10 @@ out or could not do:
   read_text); a code tree: the run of its tests (Instruments.tests);
 - anything else: its size.
 
+The same readings give the measures of form (examiner_craft.py,
+Observation.measures): a deck is rendered for them, a PDF is measured as it
+is. A measure that could not be made is no defect and is left out.
+
 Bounds: CELLS non-empty cells per sheet, TEXT characters of running text per
 file, FILE characters per file, TOTAL characters in all, FILES files; the
 text says each time something was cut. An instrument that fails or exceeds
@@ -57,7 +61,7 @@ state giving way when the page is long, and every cut is said.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 import difflib
 import io
@@ -67,6 +71,7 @@ from pathlib import PurePosixPath
 import time
 from typing import Any, cast
 
+from services.orchestrator import examiner_craft
 from services.orchestrator.examiner import (
     OUTPUT_CHARACTERS,
     Delivered,
@@ -74,6 +79,8 @@ from services.orchestrator.examiner import (
     Instruments,
     Material,
     Observation,
+    Pages,
+    Measure,
     cause_of,
     received,
     refusals,
@@ -150,6 +157,7 @@ class _Missing:
     def __init__(self, deadline: float) -> None:
         self.deadline = deadline
         self.codes: list[str] = []
+        self.measures: list[Measure] = []
 
     def left(self) -> float:
         return self.deadline - time.monotonic()
@@ -286,9 +294,22 @@ async def _workbook(
         except Exception as error:  # noqa: BLE001 - said in the observation
             cause = missing.note("recalculate", error)
             note = f"recompute unavailable ({cause}); stored results shown"
+        await _measured(
+            missing, examiner_craft.workbook, file.name, file.content, computed
+        )
     return await asyncio.to_thread(
         workbook_text, file.name, file.content, computed, note
     )
+
+
+async def _measured(
+    missing: _Missing, measure: Callable[..., list[Measure]], *given: Any
+) -> None:
+    """Add what one measure of form finds; one that fails measures nothing."""
+    try:
+        missing.measures.extend(await asyncio.to_thread(measure, *given))
+    except Exception as error:  # noqa: BLE001 - unmeasured is no defect
+        missing.note("form", error)
 
 
 def describe_what_if(name: str, outcome: dict[str, Any]) -> str:
@@ -436,15 +457,35 @@ def document_text(name: str, content: bytes, pages: str) -> tuple[str, bool]:
     return "\n".join(lines), cut
 
 
+async def _laid_out(
+    file: Delivered, instruments: Instruments, missing: _Missing, flows: bool
+) -> Pages:
+    """A file laid out as pages within the time left, its form measured."""
+    seconds = missing.left()
+    if seconds <= 1:
+        raise TimeoutError
+    async with asyncio.timeout(seconds):
+        pages = await instruments.pages(file.name, file.content, seconds)
+    await _measured(missing, examiner_craft.laid_out, file.name, pages, flows)
+    return pages
+
+
+async def _presentation(
+    file: Delivered, instruments: Instruments, missing: _Missing
+) -> tuple[str, bool]:
+    described = await asyncio.to_thread(presentation_text, file.name, file.content)
+    try:
+        await _laid_out(file, instruments, missing, False)
+    except Exception as error:  # noqa: BLE001 - its form stays unmeasured
+        missing.note("pages", error)
+    return described
+
+
 async def _document(
     file: Delivered, instruments: Instruments, missing: _Missing
 ) -> tuple[str, bool]:
     try:
-        seconds = missing.left()
-        if seconds <= 1:
-            raise TimeoutError
-        async with asyncio.timeout(seconds):
-            laid_out = await instruments.pages(file.name, file.content, seconds)
+        laid_out = await _laid_out(file, instruments, missing, True)
         pages = f"{laid_out.total} page(s) when rendered"
         if 0 < laid_out.total == len(laid_out.filled):
             # A measure, with no word on what it means for the request.
@@ -787,6 +828,7 @@ async def _web_page(
     except Exception as error:  # noqa: BLE001 - said in the observation
         cause = missing.note("app", error)
         return f"{head}; it could not be opened in a browser here ({cause})", False
+    await _measured(missing, examiner_craft.page_opened, file.name, outcome)
     if outcome.get("error"):
         cause = str(outcome["error"])[:60]
         missing.codes.append(
@@ -1043,23 +1085,30 @@ async def _one(
         if kind == "workbook":
             text, cut = await _workbook(file, instruments, missing)
         elif kind == "presentation":
-            text, cut = await asyncio.to_thread(
-                presentation_text, file.name, file.content
-            )
+            text, cut = await _presentation(file, instruments, missing)
         elif kind == "document":
             text, cut = await _document(file, instruments, missing)
         elif kind == "pdf":
             text, cut = await asyncio.to_thread(pdf_text, file.name, file.content)
+            await _measured(missing, examiner_craft.pdf, file.name, file.content)
         elif kind == "web_page":
             text, cut = await _web_page(file, instruments, missing)
         elif kind == "image":
             text, cut = await asyncio.to_thread(image_text, file.name, file.content)
+            await _measured(missing, examiner_craft.picture, file.name, file.content)
         else:
             text, cut = await asyncio.to_thread(
                 plain_text, file.name, file.content, True
             )
     except Exception as error:  # noqa: BLE001 - a file nobody can read is a fact
         missing.codes.append(f"read:{type(error).__name__}")
+        missing.measures.append(
+            Measure(
+                examiner_craft.OPENS,
+                file.name,
+                f"the file cannot be opened ({type(error).__name__})",
+            )
+        )
         return FileObservation(
             file.name,
             kind,
@@ -1141,5 +1190,6 @@ async def observe(
         size += len(item.text)
     observation.cut = observation.cut or any(item.cut for item in observation.files)
     observation.could_not_run = list(missing.codes)
+    observation.measures = list(missing.measures)
     observation.seconds = time.monotonic() - started
     return observation

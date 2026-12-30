@@ -23,6 +23,13 @@ picture, page by page. findings() names three defects:
   page (staging -151, "Recommendations" and "we recommend:" at the foot of
   page 1, the four points on page 2).
 
+spread() reads the shares alone, for a file whose content and breaks are not
+known (services/orchestrator/examiner_craft.py): more pages than the content
+fits on, with the thresholds of findings().
+
+Page.outside holds the text drawn past the edges of its page: a slide's body
+that runs off its foot, which no viewer shows.
+
 misgrouped() reads the content itself: several group titles written one
 after another as paragraphs, then one list or table. A section writes its
 paragraphs before its bullets, so the titles of three groups were printed
@@ -35,7 +42,8 @@ deliverable_check.py) refuses a file once with them, verify() reports them.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 import io
 import math
 from pathlib import Path
@@ -54,6 +62,11 @@ NEAR_EMPTY = 0.25
 FULL_PAGE = 0.8
 # A line this much larger than the body text is a heading.
 HEADING_RATIO = 1.15
+# A line at the same height on every page, this near the edge (share of the
+# page height), is a running header or footer: no content.
+RUNNING_ZONE = 0.1
+# The PDF operators that paint a path or a shading.
+PAINTS = frozenset({b"S", b"s", b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*", b"sh"})
 # The pages read at most (a longer document is measured on its first pages).
 MAX_PAGES = 300
 
@@ -74,6 +87,9 @@ class Page:
     lines: tuple[Line, ...]
     # (bottom, top) of each picture drawn on the page.
     pictures: tuple[tuple[float, float], ...] = ()
+    # The texts drawn past an edge of the page, in drawing order.
+    outside: tuple[str, ...] = ()
+    width: float = 0.0
 
     def edges(self) -> tuple[float, float] | None:
         """The bottom and the top of what the page holds, or None when blank."""
@@ -114,13 +130,18 @@ class Form:
     def filled(self) -> tuple[float, ...]:
         return tuple(round(page.filled(), 3) for page in self.pages)
 
+    @property
+    def landscape(self) -> bool:
+        """Whether the first page is wider than high (slides, not a report)."""
+        return bool(self.pages) and self.pages[0].width > self.pages[0].height
+
     def mean_empty(self) -> float:
         shares = self.filled()
         return round(1 - sum(shares) / len(shares), 3) if shares else 0.0
 
     def needed(self) -> int:
         """The pages the content needs when it flows."""
-        return max(1, math.ceil(sum(page.filled() for page in self.pages) / FULL_PAGE))
+        return needed([page.filled() for page in self.pages])
 
     def orphan(self, page: Page) -> str | None:
         """The text of a heading that ends the page, or None."""
@@ -141,6 +162,63 @@ class Form:
         ):
             return line.text
         return None
+
+
+def needed(shares: Sequence[float]) -> int:
+    """The pages that content filling these shares of pages needs."""
+    return max(1, math.ceil(sum(shares) / FULL_PAGE))
+
+
+def spread(shares: Sequence[float]) -> str:
+    """How a flowing document takes more pages than its content fits on, as
+    a short English fact, or "".
+
+    The rules of findings(), read on the shares alone: at least twice the
+    pages the content needs, or a nearly empty page while it fits on fewer.
+    Nothing says here whether the first page is a cover: a nearly empty one
+    counts for the first rule only. A blank page holds no content: the others
+    are then enough.
+    """
+    count = len(shares)
+    fits = min(needed(shares), max(1, sum(share > 0 for share in shares)))
+    sparse = any(share == 0 for share in shares) or any(
+        share < NEAR_EMPTY for share in shares[1:-1]
+    )
+    if count <= fits or (count < 2 * fits and not sparse):
+        return ""
+    filled = ", ".join(str(round(100 * share)) for share in shares[:12])
+    return (
+        f"{count} pages, filled to {filled}{', ...' if count > 12 else ''} % of "
+        f"their height, where the content fits on about {fits}"
+    )
+
+
+def _content(pages: list[Page]) -> list[Page]:
+    """The pages without their running headers and footers."""
+
+    def near_edge(page: Page, line: Line) -> bool:
+        zone = RUNNING_ZONE * page.height
+        return line.y < zone or line.y > page.height - zone
+
+    if len(pages) < 2:
+        return pages
+    running = set.intersection(
+        *(
+            {round(line.y) for line in page.lines if near_edge(page, line)}
+            for page in pages
+        )
+    )
+    return [
+        replace(
+            page,
+            lines=tuple(
+                line
+                for line in page.lines
+                if not (round(line.y) in running and near_edge(page, line))
+            ),
+        )
+        for page in pages
+    ]
 
 
 def _matrix(a: Any, b: Any) -> tuple[float, ...]:
@@ -170,11 +248,20 @@ def measure(source: bytes | Path) -> Form:
             break
         lines: list[Line] = []
         pictures: list[tuple[float, float]] = []
+        outside: list[str] = []
+        # Whether a line or an area is drawn (a page may hold a drawing only).
+        painted: list[bytes] = []
+        box = page.mediabox
+        left, bottom = float(box.left), float(box.bottom)
+        right, top = float(box.right), float(box.top)
 
         def text(value: str, cm: Any, tm: Any, font: Any, size: float) -> None:
             if not value.strip():
                 return
             m = _matrix(tm, cm)
+            if not (left <= m[4] <= right and bottom <= m[5] <= top):
+                outside.append(" ".join(value.split()))
+                return
             if m[5] < FOOTER_ZONE:
                 # The running footer (renderer.build_pdf) is no body text.
                 return
@@ -191,6 +278,8 @@ def measure(source: bytes | Path) -> Form:
                 ys = (c[5], c[5] + c[3], c[5] + c[1], c[5] + c[1] + c[3])
                 if max(ys) - min(ys) > 2:
                     pictures.append((min(ys), max(ys)))
+            elif op in PAINTS:
+                painted.append(op)
 
         page.extract_text(visitor_text=text, visitor_operand_before=operator)
         height = float(page.mediabox.height)
@@ -206,7 +295,20 @@ def measure(source: bytes | Path) -> Form:
                 merged[key] = line
         for line in merged.values():
             sizes[line.size] += 1
-        result.append(Page(number, height, tuple(merged.values()), tuple(pictures)))
+        if painted and not merged and not pictures:
+            # A drawing alone fills its page.
+            pictures.append((0.0, height))
+        result.append(
+            Page(
+                number,
+                height,
+                tuple(merged.values()),
+                tuple(pictures),
+                tuple(outside),
+                float(page.mediabox.width),
+            )
+        )
+    result = _content(result)
     body = sizes.most_common(1)[0][0] if sizes else 0.0
     return Form(tuple(result), body)
 
@@ -231,14 +333,14 @@ def findings(
                 f"({round(share * 100)} % of its height filled) but is not the "
                 "last page"
             )
-    needed = form.needed()
+    fits = form.needed()
     # Pictures and table rows are not cut: a picture book of one large
     # picture per page fills each page to less than half and needs them all.
     # Twice the pages the content needs is no longer such a layout.
-    if count - decided >= max(needed + 1, 2 * needed):
+    if count - decided >= max(fits + 1, 2 * fits):
         found.append(
             f"the file has {count} pages where its content needs about "
-            f"{needed + decided}: sections must follow each other on the page"
+            f"{fits + decided}: sections must follow each other on the page"
         )
     for page in form.pages[:-1]:
         heading = form.orphan(page)

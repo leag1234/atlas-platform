@@ -57,6 +57,10 @@ class ImageError(ValueError):
     """An image that cannot be delivered, with what to do."""
 
 
+class WrongFormat(ImageError):
+    """A readable image of another format than its name says."""
+
+
 INVALID = (
     "invalid_image: {name} is not a readable {format} image (corrupt, "
     "truncated, empty or another kind of file). Save it again with an image "
@@ -146,7 +150,7 @@ def inspect(raw: bytes, suffix: str, name: str) -> ImageFacts:
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         raise ImageError(INVALID.format(name=name, format=expected)) from None
     if real != expected:
-        raise ImageError(
+        raise WrongFormat(
             MISMATCH.format(
                 name=name,
                 real=real or "different",

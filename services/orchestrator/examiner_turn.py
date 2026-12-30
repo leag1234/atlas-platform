@@ -558,6 +558,8 @@ class ProductInstruments:
             rendered.total,
             tuple(page.jpeg for page in rendered.pages[:LOOK_PAGES]),
             rendered.filled,
+            rendered.landscape,
+            rendered.outside,
         )
         self.rendered[digest] = laid_out
         return laid_out

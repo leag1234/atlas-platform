@@ -18,7 +18,10 @@
 4. A failure the judge finds is a failure: it is sent back for a repair like any
    other. A second reading of each failure was measured over 186 examinations: it
    avoided no false alarm and contested real failures, so none is made.
-5. A check that could not run is not_proven, never proven: a refused or failed
+5. A few points of form that hold for any file of its type are decided by
+   code on what the observation measured, never by a model; one that fails
+   joins the exam as a check of its own origin (examiner_craft.py).
+6. A check that could not run is not_proven, never proven: a refused or failed
    model call, an instrument that is not available, a privacy level that
    allows no independent model. A call that failed is made once more when
    its caller still has the time the failed attempt took (_ask); one whose
@@ -62,7 +65,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 import io
 import json
@@ -121,6 +124,19 @@ LOOK_SIDE = 1400
 # base64 and the question included.
 LOOK_BYTES = 560_000
 
+# The points of form code measures on every delivered file (examiner_craft.py)
+# and the exam writer may set aside, each by the defect it refuses. A file that
+# does not open is measured too, and never set aside.
+FORM_POINTS = {
+    "pages": "a document spread over more pages than its content fits on, with "
+    "nearly empty pages",
+    "cut_text": "text that runs off a slide or a page",
+    "formulas": "a formula that shows an error in a workbook",
+    "empty_totals": "a total that adds up empty cells only",
+    "picture": "a picture of one single colour",
+    "app_error": "an application that raises an error when it opens",
+}
+
 EXAM_SYS = """You are an independent examiner. A person sent the messages below to an assistant. You do NOT see \
 the assistant's work and you never will while writing: you write, from the person's words alone, the exam that the \
 delivered result must pass for the person to have what they asked.
@@ -128,7 +144,8 @@ delivered result must pass for the person to have what they asked.
 Reply with one JSON object:
 {"checks": [{"id": "C1", "statement": "...", "kind": "computed|behaviour|look|presence", "on": "file|answer",
              "expected": "...", "critical": true, "turn": 1}],
- "awaits_file": true}
+ "awaits_file": true,
+ "form_not_wanted": [{"point": "...", "reason": "..."}]}
 
 What a check is:
 - A check states what must be TRUE FOR THE PERSON, never how the result is organised. Never expect a sheet name, a
@@ -160,7 +177,16 @@ What a check is:
 - "awaits_file": true when, after the LAST message, the person is waiting for a file to be delivered or changed
   in reply to it: a new request, a correction, or a message that only asks to continue, resume, redo or finish work
   asked in an earlier message. false when the last message only expects a written answer.
-- At most 10 checks, the ones that matter, each verifiable on its own, written in the person's language."""
+- At most 10 checks, the ones that matter, each verifiable on its own, written in the person's language.
+- Apart from the exam, software measures these defects of form on every delivered file. Write no check about them:
+{points}
+  "form_not_wanted" lists those that would be no defect here, because what the person ASKED FOR looks like that: a
+  page break or a cover page they asked for leaves pages nearly empty, an empty template to fill in has totals of
+  empty cells, a plain background picture has one colour. "reason" quotes their words. [] when they asked for none
+  of this, which is the usual case.""".replace(
+    "{points}",
+    "\n".join(f'  "{point}": {defect};' for point, defect in FORM_POINTS.items()),
+)
 
 AUDIT_SYS = """An examiner drafted an exam from a person's messages to an assistant, without seeing the \
 assistant's work. You audit the draft against the person's words, before anything is graded.
@@ -351,11 +377,15 @@ class Pages:
     """A file laid out as pages: their number and pictures of the first ones
     (PNG or JPEG bytes, in page order); filled is the share of each page's
     height that its text and pictures span, in page order, when the renderer
-    measured it (empty otherwise)."""
+    measured it (empty otherwise); landscape says the pages are wider than
+    high; outside holds each text drawn past the edge of its page, with the
+    page's number."""
 
     total: int
     images: tuple[bytes, ...] = ()
     filled: tuple[float, ...] = ()
+    landscape: bool = False
+    outside: tuple[tuple[int, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -470,6 +500,24 @@ class Check:
     turn: int = 1
 
 
+@dataclass(frozen=True)
+class CraftCheck(Check):
+    """A check of the exam that no word of the person asked: a point of form
+    code measured on the delivered files (examiner_craft.py)."""
+
+    origin: str = "craft"
+
+
+@dataclass(frozen=True)
+class Measure:
+    """One point of form measured on one delivered file: fact says what is
+    wrong, as measured ("" when the point holds)."""
+
+    point: str
+    file: str
+    fact: str = ""
+
+
 @dataclass
 class Exam:
     checks: list[Check]
@@ -479,6 +527,9 @@ class Exam:
     # Whether the person's last message waits for a file, as the exam writer
     # read it from all the messages (None: it did not say).
     awaits_file: bool | None = None
+    # The points of form (FORM_POINTS) the person's request makes
+    # irrelevant, as the exam writer read it, each with its reason.
+    set_aside: dict[str, str] = field(default_factory=dict)
 
     def file_checks(self) -> list[Check]:
         return [check for check in self.checks if check.on != "answer"]
@@ -540,6 +591,9 @@ class Observation:
     # The versions of the files the project held before the turn
     # (file_versions.FileVersions.fact), "" when it delivered none before.
     versions: str = ""
+    # What code measured of the form of each file (examiner_craft.py): never
+    # in the text, the judge has no word on it.
+    measures: list[Measure] = field(default_factory=list)
 
     def text(self) -> str:
         names = sorted(self.names or [item.name for item in self.files])
@@ -647,6 +701,8 @@ class Result:
     # its verdicts alone, and how many of them then received one.
     final_verdicts_asked: int = 0
     final_verdicts_given: int = 0
+    # What became of every measure of form (examiner_craft.judged).
+    craft: list[dict[str, str]] = field(default_factory=list)
 
     def record(self) -> dict[str, Any]:
         """The whole result as JSON data (the store's body)."""
@@ -682,6 +738,7 @@ def counts(result: Result) -> dict[str, Any]:
             if result.exam is not None
             else 0
         ),
+        "craft": sorted({f"{item['point']}:{item['state']}" for item in result.craft}),
         "audited": bool(result.exam is not None and result.exam.audited),
         "rounds": len(result.rounds),
         "missing_verdicts_asked": result.missing_verdicts_asked,
@@ -875,6 +932,16 @@ def checks_of(value: Any, messages: int) -> list[Check]:
     return found[:MAX_CHECKS]
 
 
+def _set_aside(written: Any) -> dict[str, str]:
+    """The points of form the exam writer says the request makes irrelevant."""
+    listed = written.get("form_not_wanted") if isinstance(written, dict) else None
+    return {
+        str(item.get("point")): _text(item.get("reason") or "", EVIDENCE_CHARACTERS)
+        for item in (listed if isinstance(listed, list) else [])
+        if isinstance(item, dict) and item.get("point") in FORM_POINTS
+    }
+
+
 async def write_exam(
     messages: Sequence[str],
     model: ModelCaller,
@@ -923,6 +990,7 @@ async def write_exam(
         return None
     awaited = written.get("awaits_file") if isinstance(written, dict) else None
     awaits = awaited if isinstance(awaited, bool) else None
+    aside = _set_aside(written)
     payload = {
         "person_messages": said,
         **({"files_the_person_provided": listed} if listed else {}),
@@ -941,8 +1009,8 @@ async def write_exam(
     if not final:
         if audit is not None:
             usage.failed.append(FailedCall("audit", "no_check"))
-        return Exam(draft, awaits_file=awaits)
-    return Exam(final, draft=draft, audited=True, awaits_file=awaits)
+        return Exam(draft, awaits_file=awaits, set_aside=aside)
+    return Exam(final, draft=draft, audited=True, awaits_file=awaits, set_aside=aside)
 
 
 # ---- the overall state ---------------------------------------------------------
@@ -1769,6 +1837,7 @@ async def examine(
     standing: str | None = None,
     material: Material | None = None,
     versions: Any = None,
+    language: str = "en",
 ) -> Result:
     """Examine what was delivered for the person's messages. Never raises.
 
@@ -1783,7 +1852,9 @@ async def examine(
     the judge in a section of the observation).
     versions: the versions the project held of the delivered files
     (file_versions.FileVersions), listed in the observation and read by the
-    judge's "read" action."""
+    judge's "read" action. language: the one the points of form that fail
+    are stated in, beside the exam's own checks."""
+    from services.orchestrator import examiner_craft
     from services.orchestrator.examiner_observe import (
         format_of,
         observe,
@@ -1834,6 +1905,11 @@ async def examine(
         versions=versions,
     )
     with_refusals(exam, verdicts, refused)
+    points, measured, craft = examiner_craft.judged(
+        observation.measures, exam, language
+    )
+    exam = replace(exam, checks=[*exam.checks, *points])
+    verdicts.extend(measured)
     return Result(
         overall(exam, verdicts),
         exam=exam,
@@ -1857,6 +1933,7 @@ async def examine(
         missing_verdicts_given=completed[1],
         final_verdicts_asked=closed[0],
         final_verdicts_given=closed[1],
+        craft=craft,
     )
 
 
