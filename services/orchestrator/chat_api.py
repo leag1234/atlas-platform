@@ -524,6 +524,9 @@ async def chat(request: Request) -> Response:
                 if recall_messages is not None:
                     payload.__dict__["chat_recall_messages"] = recall_messages
                 payload._api_key_request = authenticated_key is not None
+                payload._profile_named = bool(
+                    getattr(request.state, "profile_named", False)
+                )
                 payload._project_subject = scoped_subject
                 payload._transcript_key = scoped_key
                 from services.orchestrator.connectors import authenticate

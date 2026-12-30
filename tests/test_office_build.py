@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 import io
 import os
+import shutil
+import subprocess
 import unittest
 import zipfile
 from unittest.mock import AsyncMock, patch
 
 from services.orchestrator import office_build, project_document_tools
+from services.orchestrator.tool_failures import error_code
 from services.orchestrator.work_tool_selection import WorkToolSelection
 
 
@@ -40,6 +43,70 @@ class Script(unittest.TestCase):
         )
         self.assertIsNone(office_build.script_error(package("Totals 3960")))
         self.assertIsNone(office_build.script_error(b"not a package"))
+
+    def test_the_line_of_an_error_is_told_apart_from_its_message(self) -> None:
+        said = {}
+        for line, text in ((3, "var tide = 2 metres;"), (9, "var fog = 1 day;")):
+            error = "SyntaxError: Unexpected identifier"
+            caught = package(
+                f"{office_build.MARKER} {error} {office_build.PLACE} {line}: {text}"
+            )
+            found = office_build.script_error(caught)
+            assert found is not None
+            said[line] = office_build.explained(found)
+            self.assertIn(
+                f"The error is at line {line} of the script: {text}", said[line]
+            )
+            self.assertNotIn(office_build.PLACE, said[line])
+        # The same error on another line is still the same error.
+        codes = {error_code({"error": text}) for text in said.values()}
+        self.assertEqual(len(codes), 1)
+        self.assertEqual(
+            office_build.explained("TypeError: x is null"),
+            "script_error: TypeError: x is null. Correct the script and call "
+            "build_office_file again.",
+        )
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js runs the script")
+    def test_the_script_finds_the_line_of_its_error(self) -> None:
+        host = (
+            "var said = '';"
+            "var builder = {OpenFile() {}, SaveFile() {}, CloseFile() {}};"
+            "var Api = {Save() {}, CreateParagraph() {"
+            " return {AddText(text) { said = text; }}; },"
+            " GetDocument() { return {Push() {}}; }};\n"
+        )
+        for body, message, place in (
+            ("var a = 1;\nvar b = 2 c;\nvar d = 3;", "SyntaxError", "2: var b = 2 c;"),
+            ("list(\n  1,\n  2 3\n);\nvar z = 1;", "SyntaxError", "3: 2 3"),
+            (
+                "var a = 1;\n\n  missing.call(a);",
+                "ReferenceError",
+                "3: missing.call(a);",
+            ),
+            ("var a = 1;\nthrow new Error('closed');", "Error: closed", "2: throw"),
+            ("function open() {\n  return 1;\n", "SyntaxError", ""),
+            ("var a = 1;", "", ""),
+        ):
+            done = subprocess.run(
+                [
+                    str(shutil.which("node")),
+                    "-e",
+                    host
+                    + office_build.full_script(body, ".docx")
+                    + "process.stdout.write(said);",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=True,
+            )
+            with self.subTest(body=body):
+                found, _, where = done.stdout.partition(f" {office_build.PLACE} ")
+                self.assertIn(message, found)
+                self.assertEqual(bool(found), bool(message))
+                self.assertTrue(where.startswith(place), where)
+                self.assertEqual(bool(where), bool(place))
 
     def test_without_the_engine_nothing_is_built(self) -> None:
         with patch.dict(os.environ, {"ATLAS_DOCENGINE_URL": ""}):

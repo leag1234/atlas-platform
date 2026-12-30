@@ -119,7 +119,7 @@ class DeliveryToolsDeclared(unittest.TestCase):
                                 names = selection.names
                                 self.assertLessEqual(len(names), GATEWAY_CAPACITY)
                                 self.assertEqual(len(names), len(set(names)))
-                                self.assertEqual(names[:3], CORE)
+                                self.assertEqual(names[: len(CORE)], CORE)
                                 self.assertIn("publish_document", names)
                                 # The script tool serves workbooks only.
                                 if office and group == "spreadsheets":
@@ -206,7 +206,7 @@ class DeliveryToolsDeclared(unittest.TestCase):
 class Yielding(unittest.TestCase):
     """A group too large for the gateway: who yields, in which order."""
 
-    FICTIONAL = tuple(f"helper_{letter}" for letter in "abcdefgh")
+    FICTIONAL = tuple(f"helper_{letter}" for letter in "0abcdefgh")
 
     def crowded(self) -> WorkToolSelection:
         selection = project(WorkToolSelection("documents"))

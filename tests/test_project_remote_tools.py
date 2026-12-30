@@ -475,8 +475,7 @@ class RemoteToolTests(unittest.TestCase):
             selection = WorkToolSelection("remote")
         # The user's own machines are set up from the same group (2026-11-11).
         self.assertEqual(
-            set(selection.names)
-            - {"update_plan", "request_approval", "switch_tool_group"},
+            set(selection.names) - {"update_plan", "switch_tool_group"},
             set(SCHEMAS) | (set(MACHINE_TOOLS) - {"machine_connect"}),
         )
         # The user's own MCP servers have their own group, so this one stays bounded.

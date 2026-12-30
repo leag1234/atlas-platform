@@ -223,6 +223,9 @@ REPAIR_SENDS = 2
 # cycle. A first repair is never refused by the share (a short turn still
 # corrects once when its envelope affords it): the share bounds what follows.
 REPAIR_SHARE = 1 / 3
+# The ends of the repairs that say the writer does not manage: another one may
+# (for_another_writer). The others say that the turn cannot pay a repair.
+GAINED_NOTHING = ("no_critical_check_gained", "checks_already_sent")
 # The step shown while the result is examined (work_progress.STEPS).
 STATUS_TOOL = "examine_result"
 # The states in which nothing was judged: the evidence decides in the others.
@@ -1267,6 +1270,26 @@ class Governed(Examination):
         )
         return repair_request(
             examined.result, self._how_repaired(examined), again, broken
+        )
+
+    def for_another_writer(self, tools: Any) -> str:
+        """The repair another writer is asked, once (takeover.py), when the
+        loop ends on a result whose repairs were stopped because they gained
+        nothing while a critical check still fails and the turn can pay one
+        more; "" otherwise."""
+        last = self.settled
+        if last is None or self.repair_stop not in GAINED_NOTHING:
+            return ""
+        failed = examiner.failures(last.result)
+        if not any(failure["critical"] for failure in failed):
+            return ""
+        if not self.affordable(tools, last):
+            return ""
+        return repair_request(
+            last.result,
+            self._how_repaired(last),
+            [str(failure["id"]) for failure in failed],
+            self._broken(last),
         )
 
     def _broken(self, examined: Examined) -> list[str]:

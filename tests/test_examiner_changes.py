@@ -559,6 +559,8 @@ async def run_turn(
         "ATLAS_MODEL_ROUTER": "0",
         "ATLAS_REMOTE_RUNNERS": "0",
         "ATLAS_EXAMINER": setting,
+        # Nobody relays the writer unless a test says so (test_takeover.py).
+        "ATLAS_WRITER_TAKEOVERS": os.environ.get("ATLAS_WRITER_TAKEOVERS", "off"),
         "ATLAS_DATA_DIR": folder or made.name,
     }
     patches: list[Any] = [

@@ -32,6 +32,7 @@ class ProviderFailure(RuntimeError):
                 "promise_only_final_answer",
                 "missing_file_failure",
                 "unexpected_tool_history_answer",
+                "invalid_tool_arguments",
             }
             else "provider_error"
         )
@@ -49,6 +50,15 @@ def output_cut(detail: str) -> bool:
     """Whether the detail of a ProviderFailure, as the gateway passes it on, says
     that the answer reached its output limit."""
     return "; finish_reason=length; " in detail
+
+
+def unusable_answer(detail: str) -> str:
+    """The code of a ProviderFailure, read in its detail as the gateway passes it
+    on, when the model did answer and nothing of it could be used; "" for the
+    failure of the provider itself, or for any other detail."""
+    said, marked, _ = detail.partition("; finish_reason=")
+    code = said.rsplit(" ", 1)[-1] if marked else ""
+    return "" if code == "provider_error" else code
 
 
 class MalformedToolCall(ProviderFailure):
