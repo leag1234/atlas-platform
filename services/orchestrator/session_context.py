@@ -109,6 +109,11 @@ class SessionContext:
         registered = context_usage.parts.get() or {}
 
         def layer(message: dict[str, object]) -> str | None:
+            # The result of a tool keeps its place after its call, whatever it is
+            # counted as: a strict provider refuses the request otherwise, and
+            # any other model reads a call of its own that nothing answered.
+            if message.get("role") == "tool":
+                return None
             content = message.get("content")
             parts = registered.get(content, {}) if isinstance(content, str) else {}
             return next(iter(parts)) if len(parts) == 1 else None
