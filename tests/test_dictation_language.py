@@ -231,6 +231,25 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(guess(self.heard(1.5, en=0.7, fr=0.3), COVERED, ("fr",)), "en")
         self.assertEqual(guess(unsure, COVERED, ("sw",)), "pt")
 
+    def test_short_speech_never_replaces_a_familiar_language_by_an_unknown_one(
+        self,
+    ) -> None:
+        def corrected(heard: Heard, **options: bool) -> str | None:
+            return spoken_language.correction(
+                heard, "fr", COVERED, {"fr", "en"}, **options
+            )
+
+        self.assertIsNone(corrected(self.heard(1.5, pt=0.9, fr=0.02)))
+        self.assertIsNone(corrected(self.heard(1.5, pt=0.9, fr=0.02), unheard=True))
+        self.assertEqual(corrected(self.heard(3.0, pt=0.7, fr=0.1)), "pt")
+        self.assertIsNone(corrected(self.heard(3.0, pt=0.5, fr=0.1)))
+        # No more speech will come: a sure answer is the best there is.
+        self.assertEqual(corrected(self.heard(1.5, pt=0.9), last=True), "pt")
+        # Between two languages of the person, what was only expected gives way at once.
+        self.assertIsNone(corrected(self.heard(1.5, en=0.5, fr=0.2)))
+        self.assertEqual(corrected(self.heard(1.5, en=0.5, fr=0.2), unheard=True), "en")
+        self.assertIsNone(corrected(self.heard(1.5, en=0.3, fr=0.2), unheard=True))
+
     def test_a_language_no_model_writes_is_named_only_when_sure(self) -> None:
         elsewhere = spoken_language.not_covered
         self.assertEqual(elsewhere(self.heard(3.0, sw=0.8), COVERED), "sw")
@@ -286,6 +305,27 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(screen.text.split(), ["fr:fr"] * 10)
         self.assertEqual((stream.language, stream.corrections), ("fr", 1))
         self.assertEqual(asked, [])
+
+    def test_the_expected_language_is_written_before_anything_is_identified(
+        self,
+    ) -> None:
+        engine = FakeEngine()
+        screen, stream, _ = dictate(engine, say("fr", 1), expected="fr")
+        self.assertEqual((engine.opened, stream.corrections), (["fr"], 0))
+        self.assertEqual(set(screen.text.split()), {"fr:fr"})
+
+    def test_a_wrong_expectation_leaves_nothing_in_the_text(self) -> None:
+        engine = FakeEngine()
+        screen, stream, _ = dictate(
+            engine, say("fr", 5), pause(1.5), known=("fr",), expected="en"
+        )
+        self.assertEqual(engine.opened, ["en", "fr"])
+        self.assertEqual(screen.text.split(), ["fr:fr"] * 10)
+        self.assertEqual(stream.language, "fr")
+        # One the engine does not write is ignored: it starts by listening.
+        engine = FakeEngine()
+        screen, stream, _ = dictate(engine, say("fr", 4), expected="xx")
+        self.assertEqual(engine.opened, ["fr"])
 
     def test_text_already_closed_by_the_engine_is_corrected_too(self) -> None:
         engine = FakeEngine()
@@ -512,6 +552,17 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(" ".join(finals).split(), ["fr:fr"] * 8)
         self.assertEqual(result[-1]["cost_eur"], "0")
         self.assertEqual(dictation._tinyasr, set())
+
+    def test_the_language_settled_by_listening_is_told_and_expected_next(self) -> None:
+        self.assertEqual(self.dictate(say("fr", 4))[-1]["language"], "fr")
+        self.engine.opened.clear()
+        short = self.dictate(say("fr", 1), expected_language="fr")
+        self.assertEqual(self.engine.opened, ["fr"])
+        # Too short to know: nothing to remember.
+        self.assertIsNone(short[-1]["language"])
+        self.assertEqual(
+            self.dictate(say("fr", 4), expected_language=7)[-1]["type"], "done"
+        )
 
     def test_a_crash_goes_on_with_the_cloud_engine_at_the_standard_level(self) -> None:
         self.engine.crash_after = 2

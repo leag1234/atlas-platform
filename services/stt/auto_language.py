@@ -1,8 +1,9 @@
 """One dictation whose language is found by listening (engine: services/stt/speech_engine.py).
 
 The recording is kept from its first sample (in memory, for the session only). Text starts at
-the first identification, about 1.5 s into the speech, in the likeliest language; more speech
-confirms or corrects it, and a correction recognises the audio again from where the wrong
+once in the language expected (the one of the last dictation), else at the first
+identification, about 1.5 s into the speech, in the likeliest one; more speech confirms or
+corrects it, and a correction recognises the audio again from where the wrong
 language began: a ``revised`` event replaces the text shown since then. The same holds later:
 each sentence is identified on its own speech, so a person may change language, and what was
 said before the change stays (the evidence asked for is in services/stt/spoken_language.py). Two languages inside one sentence are not told apart.
@@ -104,12 +105,17 @@ class AutoLanguageStream:
         next_engine: NextEngine,
         *,
         language: str | None = None,
+        expected: str | None = None,
         known: Sequence[str] = (),
     ) -> None:
         self.engine, self.next_engine = engine, next_engine
+        self.expected = expected  # what to write in until something was identified
         self.known = tuple(known)
         # The languages the person uses, and those settled in this dictation.
-        self.familiar = set(self.known)
+        self.familiar = set(self.known) | (
+            {base_language(expected)} if expected else set()
+        )
+        self.unheard = True  # nothing was identified yet
         self.language = language  # the spoken language, once found (or the one chosen)
         self.settled = language is not None
         self.corrections = 0
@@ -143,6 +149,9 @@ class AutoLanguageStream:
             if base_language(self.language) not in self.listener.languages:
                 raise EngineFailure("language")
             self.recogniser = await self.engine.recognise(self.language)
+        elif self.expected and base_language(self.expected) in self.listener.languages:
+            self.recogniser = await self.engine.recognise(self.expected)
+            self.language = self.expected
 
     async def send(self, pcm: bytes) -> None:
         self.sent_bytes += len(pcm)
@@ -308,8 +317,16 @@ class AutoLanguageStream:
             found = (
                 policy.first_guess(heard, covered, self.known)
                 if self.language is None
-                else policy.correction(heard, self.language, covered)
+                else policy.correction(
+                    heard,
+                    self.language,
+                    covered,
+                    self.familiar,
+                    unheard=self.unheard,
+                    last=last,
+                )
             )
+        self.unheard = False
         if found is not None:
             async for event in self._recognise_from(start, found):
                 yield event

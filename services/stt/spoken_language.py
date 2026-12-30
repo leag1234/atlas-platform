@@ -6,7 +6,7 @@ of those of 3 s and one in 349 of those of 5 s; clear French was heard as Persia
 0.76 over 3 s. The wrong language had a share of 0.8 only below 3 s, of 0.6 only below 5 s, and
 from 3 s on it was never one the person uses. Hence three rules:
 
-- the first answer is a guess that later speech corrects, and the languages the person is known
+- the first answer, or the language expected, is a guess that later speech corrects, and the languages the person is known
   to use (browser, interface) settle it only when it is unsure;
 - what counts is new speech, as the voice detector measured it: silence and noise never vote, and
   speech already recognised in its language is not heard again;
@@ -61,12 +61,28 @@ def settled(heard: Heard, familiar: Collection[str]) -> bool:
     return heard.seconds >= PLENTY_S or share >= enough
 
 
-def correction(heard: Heard, current: str, covered: Collection[str]) -> str | None:
-    """Another language than the first guess, while the answer is not settled."""
+def correction(
+    heard: Heard,
+    current: str,
+    covered: Collection[str],
+    familiar: Collection[str] = (),
+    *,
+    unheard: bool = False,
+    last: bool = False,
+) -> str | None:
+    """Another language than the current one, while the answer is not settled. ``unheard``:
+    the current one was expected, nothing was identified yet; ``last``: no more speech will
+    come."""
     found = best(heard, covered)
     if found is None or found[0] == current:
         return None
     code, share = found
+    if base_language(current) in familiar and base_language(code) not in familiar:
+        # Short speech is often heard as a language the person never used.
+        enough = SURE if heard.seconds >= ENOUGH_S else SURER if last else 2.0
+        return code if share >= max(enough, 3 * heard.share(current)) else None
+    if unheard:
+        return code if share >= 2 * heard.share(current) else None
     if heard.seconds >= ENOUGH_S:
         return code if share >= 1.5 * heard.share(current) else None
     return code if share >= max(SURE, 3 * heard.share(current)) else None

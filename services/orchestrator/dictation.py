@@ -27,7 +27,7 @@ counts as strict. The browser sends the level its selector shows (``privacy``): 
 raise the level, never lift it.
 
 Client messages: one JSON ``start`` ({"type": "start", "engine" ("auto" by default),
-"dictation_language", "languages", "scope", "chat", "privacy", "cleanup"}), then binary PCM
+"dictation_language", "expected_language", "languages", "scope", "chat", "privacy", "cleanup"}), then binary PCM
 s16le frames, ``commit`` messages, then {"type": "stop"}. Server messages: ``ready`` (engine, and
 ``fallback`` when the cloud engine replaced a busy local one), ``turn``, ``partial`` (text
 of the open utterance, replaced each time), ``final`` (a closed segment, by index),
@@ -35,8 +35,8 @@ of the open utterance, replaced each time), ``final`` (a closed segment, by inde
 ``partial``: the language was corrected), ``engine`` (another engine took over; where the
 audio goes now),
 ``cleaned`` (a model-cleaned view of segments, see dictation_cleanup.py), ``transcript``
-(the text to write for one piece, from the final pass), ``done`` (seconds, cost and the
-final pass outcome) and ``error`` (a public code; a provider quota or rate refusal is
+(the text to write for one piece, from the final pass), ``done`` (seconds, cost, the
+final pass outcome and the ``language`` when it was settled by listening) and ``error`` (a public code; a provider quota or rate refusal is
 ``provider_limit``, never an outage).
 
 Pieces: the browser sends ``commit`` at the end of each turn (every pause). The
@@ -48,7 +48,10 @@ piece (``last``: true). Pieces reach the browser in order, each written once, ne
 Language: ``dictation_language`` is a language the user chose for dictation. Without one the
 engines detect the spoken language. The interface language is never used: an English
 interface pinned French speech to English, and the provider then returned nothing (dictation
-pilot, 2026-11-17). ``languages`` lists those of the browser and the interface: a clue used
+pilot, 2026-11-17). ``expected_language`` is the one settled in this browser's last
+dictation: text starts in it at once, and listening corrects it as any first guess (first
+words 0.6 s after the speech starts instead of 1.9 s, same final text, 2026-12-30).
+``languages`` lists those of the browser and the interface: a clue used
 only when identification is unsure (services/stt/spoken_language.py).
 
 Final pass (owner decision 2026-11-17): the live text is never written into the composer. At
@@ -1044,7 +1047,9 @@ def occupy(engine: str, user: str) -> None:
         (_local if engine == "local" else _tinyasr).add(user)
 
 
-async def follow_language(session: Session, languages: object) -> Stream:
+async def follow_language(
+    session: Session, languages: object, expected: object = None
+) -> Stream:
     """The engine that finds the language by listening, or the next one if it is down."""
     from services.stt.auto_language import AutoLanguageStream
     from services.stt.speech_engine import EngineFailure, SocketEngine
@@ -1053,6 +1058,7 @@ async def follow_language(session: Session, languages: object) -> Stream:
         SocketEngine(),
         session.take_over,
         language=session.language,
+        expected=spoken_language(expected),
         known=person_languages(languages),
     )
     try:
@@ -1140,7 +1146,9 @@ async def stream_socket(socket: WebSocket) -> None:
             user, amount, session_language
         )
         if engine == "tinyasr":
-            stream = await follow_language(session, start.get("languages"))
+            stream = await follow_language(
+                session, start.get("languages"), start.get("expected_language")
+            )
             fallback = session.engine == "cloud"
         else:
             stream = await session.open(engine)
@@ -1188,6 +1196,9 @@ async def stream_socket(socket: WebSocket) -> None:
                 "cost_eur": str(cost(session, stream)),
                 "cleanup": session.cleaner.summary() if session.cleaner else None,
                 "final_pass": session.final.outcome if session.final else None,
+                "language": session.spoken()
+                if getattr(stream, "settled", False)
+                else None,
             }
         )
         outcome = "done"
