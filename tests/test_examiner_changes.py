@@ -360,8 +360,6 @@ def gateway(
                 for name, status in judge(said.split("OBSERVATION", 1)[1]).items()
             ]
             text = json.dumps({"verdicts": verdicts, "summary": "Judge summary"})
-        elif instructions == examiner.CONFIRM_SYS:
-            text = json.dumps({"decision": "confirmed", "reason": "Second reading"})
         else:
             text = "Evidence reply."
         return {"text": text, "cost_eur": "0.002"}

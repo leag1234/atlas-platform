@@ -584,7 +584,7 @@ class CutAnswerTests(unittest.IsolatedAsyncioTestCase):
                     raise examiner.OutputCut("0.001")
                 return examiner.Reply("{}")
 
-        for role in ("exam", "audit", "judge", "confirm", "look"):
+        for role in ("exam", "audit", "judge", "look"):
             usage = examiner.Usage()
             answer = await examiner._ask(
                 Caller(),

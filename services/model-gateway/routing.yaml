@@ -190,13 +190,13 @@ picture_roles:
   source_faithfulness_screen: atlas-glm
   # The examiner of delivered results (services/orchestrator/examiner_turn.py, shadow mode):
   # `examiner` writes the exam from the person's messages and judges the delivered files,
-  # `examiner_second` audits the exam and reads every failure again. Both must be of another
+  # `examiner_second` audits the exam. Both must be of another
   # model family than the profile that did the work, and of two families when three are
   # served: the orchestrator takes another served profile when a declared one is not
   # (ATLAS_EXAMINER_PROFILE and ATLAS_EXAMINER_SECOND_PROFILE override these). Calls are
   # single attempts on the profile's own model, at the routing's reasoning effort: no
-  # fallback role answers in its place. The second reader runs with reasoning off: measured
-  # the same day, its audit then applies to every exam, against 25 of 43 at "low" (answers
+  # fallback role answers in its place. The audit runs with reasoning off: measured
+  # the same day, it then applies to every exam, against 25 of 43 at "low" (answers
   # cut at the token limit) and 16 of 43 at the provider's default (calls over 120 s).
   examiner: atlas-examiner
   examiner_second: atlas-qwen

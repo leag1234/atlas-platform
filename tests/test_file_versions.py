@@ -711,7 +711,6 @@ class FileVersionsTests(ProjectDeliverableTests):
                 {"read": {"file": "boat.xlsx", "version": 8}},
                 verdicts(C1="failed"),
             ],
-            confirm=[{"decision": "confirmed", "reason": "1355 - 1520 = -165"}],
         )
         result = asyncio.run(
             examiner.examine(
@@ -732,7 +731,7 @@ class FileVersionsTests(ProjectDeliverableTests):
         # The list is a fact of the observation, without identifiers.
         self.assertIn("- 1: message 1, ", result.observation)
         self.assertNotIn(self.reference(tools, 1)["version"], result.observation)
-        # The second reader sees what the version holds.
+        # The judge concludes on what the version holds.
         self.assertIn("=> 1520", json.dumps(model.seen[-1][1]))
 
 

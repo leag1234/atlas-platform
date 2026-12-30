@@ -14,17 +14,12 @@ turn's time and budget allow; the state of the work survives a failed turn.
   call), under a "checking the result" status. A turn that stops for another
   reason is examined on what exists, after its files are saved (close), on a
   reserve of time and budget kept from the loop's share (loop_limits).
-- Repair on evidence. Each confirmed failure goes back to the writer with
+- Repair on evidence. Each failure goes back to the writer with
   what was expected and what was observed, while the turn can afford a
   repair, another examination and the reply (affordable). The request also
   lists the checks the same examination proved, as conditions that must
   remain true: a writer told only what failed repairs that check alone, and
-  made a guide fit its page by breaking the order of its parts. A disputed
-  check (a failure the judge found and the second reader did not confirm:
-  not proven, never proven) goes back once too, said as a check the
-  examination could not settle, with both readings quoted: the writer
-  verifies it against the request and repairs it when the failure is real.
-  It counts as not proven for the best version and for every stop rule.
+  made a guide fit its page by breaking the order of its parts.
   After a repair the result is examined again in full. A check that was
   proven in the examination a repair answered and fails after it is a
   regression: it
@@ -78,8 +73,8 @@ turn's time and budget allow; the state of the work survives a failed turn.
   as it is in the event and the store, beside the outcome reported. A turn
   whose work stopped by itself (a repeated failure, a limit, a provider
   error) is never reported proven unless the examination read the bytes
-  that are delivered and proved every critical check of the files with no
-  disputed one (_proof_withheld; the record says why in proof_withheld).
+  that are delivered and proved every critical check of the files
+  (_proof_withheld; the record says why in proof_withheld).
 - A turn one of its limits stopped keeps what it did. Nothing was examined
   yet: the bytes it leaves are examined first, on the reserve, then the person
   is asked to approve each changed file, once, as at the end of a finished
@@ -243,26 +238,13 @@ DEFINITION = (
 )
 REPAIR = (
     "The delivered result was examined against the definition of done before "
-    "your answer was accepted, and it does not pass.{failed}\n{regressed}"
-    "{disputed}{kept}Repair the files so "
+    "your answer was accepted, and it does not pass. Each check below failed: "
+    "what must be true, what was expected, and what the examiner observed in "
+    "the delivered files.\n{failures}\n{regressed}"
+    "{kept}Repair the files so "
     "that every check holds, each one where it is:\n{files}\nThen answer. "
     "Change only what the failed checks need: what already holds must stay as "
     "it is. The result will be examined again in full."
-)
-# Said with the checks that failed.
-REPAIR_FAILED = (
-    " Each check below failed: "
-    "what must be true, what was expected, and what the examiner observed in "
-    "the delivered files.\n{failures}"
-)
-# Said with the disputed checks: a failure found and not confirmed.
-REPAIR_DISPUTED = (
-    "The examination could not settle the checks below: a first reading found "
-    "a failure in the delivered files and a second reading did not confirm "
-    "it. Both readings are quoted. Verify each of these checks yourself "
-    "against the person's request and the files (open, recompute, run): when "
-    "the failure is real, repair it like a failed check; when it is not, "
-    "change nothing for it.\n{checks}\n"
 )
 # Said with the failed checks that the last repair broke.
 REPAIR_REGRESSED = (
@@ -480,34 +462,18 @@ def repair_request(
     regressed: Sequence[str] = (),
 ) -> str:
     """What the writer is told with a result that failed checks: the failed
-    checks, the disputed ones (a failure found and not confirmed, said as
-    checks the examination could not settle, with both readings), then the
-    checks the same examination proved, as conditions that must remain true.
-    files says, for each examined file, how it is repaired; only names the
-    failed and disputed checks that go back (all of them when None);
+    checks, then the checks the same examination proved, as conditions that
+    must remain true. files says, for each examined file, how it is repaired;
+    only names the failed checks that go back (all of them when None);
     regressed, those the last repair broke, said as such."""
     failures = [
         {**failure, "regression": REGRESSION} if failure["id"] in regressed else failure
         for failure in examiner.failures(result)
         if only is None or failure["id"] in only
     ]
-    doubts = [
-        doubt
-        for doubt in examiner.disputed(result)
-        if only is None or doubt["id"] in only
-    ]
     proven = examiner.proven(result)
     return REPAIR.format(
-        failed=REPAIR_FAILED.format(
-            failures=json.dumps(failures, ensure_ascii=False, indent=1)
-        )
-        if failures
-        else "",
-        disputed=REPAIR_DISPUTED.format(
-            checks=json.dumps(doubts, ensure_ascii=False, indent=1)
-        )
-        if doubts
-        else "",
+        failures=json.dumps(failures, ensure_ascii=False, indent=1),
         regressed=REPAIR_REGRESSED
         if any("regression" in failure for failure in failures)
         else "",
@@ -677,13 +643,6 @@ def state_of_work(previous: dict[str, Any] | None) -> str:
             "expected": str(check.get("expected") or ""),
             "observed": str(verdict.get("evidence") or "")[:STATE_EVIDENCE_CHARACTERS],
         }
-        if verdict.get("disputed"):
-            # A failure found and not confirmed: both readings, as stored.
-            reading = verdict.get("second_reader")
-            entry["not_settled"] = examiner.DISPUTED
-            entry["second_reading"] = str(
-                (reading.get("reason") if isinstance(reading, dict) else "") or ""
-            )[:STATE_EVIDENCE_CHARACTERS]
         if verdict.get("status") == "proven":
             proven.append(statement)
         elif verdict.get("status") == "failed":
@@ -792,11 +751,8 @@ def status_block(
             for verdict in counted[status]:
                 check = by_id.get(verdict.id)
                 if check is not None:
-                    # A disputed check is named among the unverified ones,
-                    # and said as such: the two readings disagree.
-                    said = "examined_disputed_item" if verdict.disputed else key
                     lines.append(
-                        "- " + words[said].format(statement=check.statement.strip())
+                        "- " + words[key].format(statement=check.statement.strip())
                     )
     # unkept: what the later version no longer met, when that is why the
     # earlier one is the better (it proved as many critical checks).
@@ -1249,24 +1205,17 @@ class Governed(Examination):
 
     def _repair(self, tools: Any, model: Any, examined: Examined) -> str | None:
         """The repair request for an examined result, or None: nothing
-        failed and nothing is disputed, the last repair gained no critical
-        check, every failed check already went back REPAIR_SENDS times and
-        every disputed one once, repairs took their share of the loop, or
-        the turn cannot afford a repair and its examination. Only the checks
-        that may still go back are in the request."""
+        failed, the last repair gained no critical check, every failed check
+        already went back REPAIR_SENDS times, repairs took their share of the
+        loop, or the turn cannot afford a repair and its examination. Only the
+        checks that may still go back are in the request."""
         failures = examiner.failures(examined.result)
-        doubts = examiner.disputed(examined.result)
-        if not failures and not doubts:
+        if not failures:
             return None
         again = [
             str(failure["id"])
             for failure in failures
             if self.sent.get(str(failure["id"]), 0) < REPAIR_SENDS
-        ] + [
-            # A disputed check goes back once: nobody established it failed.
-            str(doubt["id"])
-            for doubt in doubts
-            if not self.sent.get(str(doubt["id"]))
         ]
         # What the last repair broke, and of it what never went back: a
         # repair that traded one failure for another is not over.
@@ -1310,7 +1259,6 @@ class Governed(Examination):
                     "event": "examiner_repair_asked",
                     "repairs": self.repairs,
                     "failed": len(failures),
-                    "disputed": len(doubts),
                     "sent": len(again),
                     "regressions": len(fresh),
                     "proven_critical": examined.proven_critical,
@@ -1684,13 +1632,8 @@ class Governed(Examination):
         exam: Exam | None = None
         observation: examiner.Observation | None = None
         cause = "examination_not_completed"
-        # A call still receiving output may run on until the examination's
-        # end, less what the second reading of the failures keeps.
-        self.caller.until = (
-            started
-            + max(1.0, seconds)
-            - min(examiner.CONFIRM_RESERVE_SECONDS, seconds / 4)
-        )
+        # A call still receiving output may run on until the examination's end.
+        self.caller.until = started + max(1.0, seconds)
         try:
             # The examination's own parts keep to its time; this bound is the
             # last resort.
@@ -1971,15 +1914,12 @@ class Governed(Examination):
         state says so, or "". Only a turn whose work stopped by itself (a
         stop reason is set: a repeated failure, a limit, a provider error)
         is held to it: the examination must have read the bytes that are
-        delivered now, and proved every critical check about the files with
-        no disputed check."""
+        delivered now, and proved every critical check about the files."""
         if not self.stop_reason:
             return ""
         if final.key != key_of(self.delivered_now(tools)):
             return "final_bytes_not_examined"
         result = final.result
-        if any(verdict.disputed for verdict in result.verdicts):
-            return "disputed_check"
         proven = {
             verdict.id for verdict in result.verdicts if verdict.status == "proven"
         }

@@ -227,24 +227,6 @@ class OverallTests(unittest.TestCase):
         self.assertEqual(self.state(C1="proven", C2="proven"), "proven")
         self.assertEqual(self.state(C1="proven", C2="not_proven"), "proven")
 
-    def test_a_disputed_check_is_open_whatever_its_weight(self) -> None:
-        # A failure found and not confirmed is never part of a proof: the
-        # secondary check as the critical one, and alone as with others.
-        def state(*disputed: str, **statuses: str) -> str:
-            return examiner.overall(
-                EXAM,
-                [
-                    Verdict(name, status, disputed=name in disputed)  # type: ignore[arg-type]
-                    for name, status in statuses.items()
-                ],
-            )
-
-        self.assertEqual(state("C2", C1="proven", C2="not_proven"), "partial")
-        self.assertEqual(state("C1", C1="not_proven", C2="proven"), "partial")
-        self.assertEqual(state("C1", C1="not_proven", C2="not_proven"), "partial")
-        self.assertEqual(state("C1", "C2", C1="not_proven", C2="not_proven"), "partial")
-        self.assertEqual(state(C1="proven", C2="not_proven"), "proven")
-
     def test_nothing_established_is_never_proven(self) -> None:
         self.assertEqual(self.state(C1="not_proven", C2="not_proven"), "not_proven")
         self.assertEqual(examiner.overall(EXAM, []), "not_proven")
@@ -727,10 +709,9 @@ class JudgementTests(unittest.IsolatedAsyncioTestCase):
                 )
             return found, model
 
-        # 180 s, 30 of them for the second reading: two calls of 40 s leave
-        # 70 s, where one more round and a last call do not both fit.
+        # 150 s: two calls of 40 s leave 70 s, where one more round and a last call do not both fit.
         given = verdicts(C1="proven", C2="proven")
-        found, model = await judged(180.0, self.WHAT_IF, self.WHAT_IF, given)
+        found, model = await judged(150.0, self.WHAT_IF, self.WHAT_IF, given)
         self.assertEqual({verdict.status for verdict in found[0]}, {"proven"})
         self.assertIn("[1 round(s) left", model.seen[-1][1][-2]["content"])
         self.assertIn("your last call", model.seen[-1][1][-2]["content"])
@@ -743,96 +724,27 @@ class JudgementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({verdict.status for verdict in found[0]}, {"not_proven"})
         self.assertIn("the judge's call failed", found[0][0].evidence)
 
-    async def test_an_overturned_failure_is_disputed_and_never_proven(self) -> None:
-        model = FakeModel(
-            judge=[verdicts(C1="failed", C2="proven")],
-            confirm=[{"decision": "overturned", "reason": "B4 shows 95"}],
-        )
+    async def test_a_failure_of_the_judge_is_a_failure(self) -> None:
+        model = FakeModel(judge=[verdicts(C1="failed", C2="proven")])
         result = await self.examine(model)
-        first = result.verdicts[0]
-        # The second reader cast doubt on the failure: it proves nothing.
+        # Nobody is asked again: it stands, and goes back as it was found.
+        self.assertEqual(model.roles(), ["judge"])
         self.assertEqual(
-            (first.status, first.first_status, first.disputed),
-            ("not_proven", "failed", True),
+            [verdict.status for verdict in result.verdicts], ["failed", "proven"]
         )
-        assert first.second_reader is not None
-        self.assertEqual(first.second_reader.decision, "overturned")
-        # Both readings are kept: the judge's evidence and the other's reason.
-        self.assertEqual(first.evidence, "read for C1")
-        self.assertEqual(first.second_reader.reason, "B4 shows 95")
-        self.assertEqual(result.state, "partial")
-        counted = examiner.counts(result)
+        self.assertEqual(result.state, "failed")
         self.assertEqual(
-            (
-                counted["second_reader_overturned"],
-                counted["disputed"],
-                counted["proven"],
-                counted["not_proven"],
-                counted["failed"],
-            ),
-            (1, 1, 1, 1, 0),
-        )
-        self.assertEqual(examiner.failures(result), [])
-        self.assertEqual(
-            examiner.disputed(result),
+            examiner.failures(result),
             [
                 {
                     "id": "C1",
                     "must_be_true": "The total of the fees is 95",
                     "expected": "40 + 55",
-                    "first_reading_found_a_failure": "read for C1",
-                    "second_reading_did_not_confirm_it": "B4 shows 95",
+                    "observed": "read for C1",
                     "critical": True,
                 }
             ],
         )
-        (open_point,) = [
-            entry for entry in examiner.evidence(result) if "open_because" in entry
-        ]
-        self.assertEqual(
-            (
-                open_point["status"],
-                open_point["evidence"],
-                open_point["second_reading"],
-            ),
-            ("not_proven", "read for C1", "B4 shows 95"),
-        )
-        self.assertEqual(examiner.proven_critical(result), 0)
-        self.assertTrue(result.record()["verdicts"][0]["disputed"])
-        # The second reader receives the requirement, the evidence and the observation.
-        sent = json.loads(model.seen[1][1][1]["content"])
-        self.assertEqual(sent["requirement"]["id"], "C1")
-        self.assertIn("WORKBOOK dues.xlsx", sent["observation"])
-
-    async def test_a_confirmed_failure_stays_and_an_unclear_one_is_not_proven(
-        self,
-    ) -> None:
-        model = FakeModel(
-            judge=[verdicts(C1="failed", C2="failed")],
-            confirm=[
-                {"decision": "confirmed", "reason": "B4 shows 90"},
-                {"decision": "unclear", "reason": "cannot tell"},
-            ],
-        )
-        result = await self.examine(model)
-        self.assertEqual(
-            [verdict.status for verdict in result.verdicts], ["failed", "not_proven"]
-        )
-        self.assertEqual(
-            [verdict.disputed for verdict in result.verdicts], [False, True]
-        )
-        self.assertEqual(result.state, "failed")
-
-    async def test_a_second_reader_that_cannot_answer_confirms_nothing(self) -> None:
-        model = FakeModel(
-            judge=[verdicts(C1="failed", C2="proven")], confirm=[TimeoutError()]
-        )
-        result = await self.examine(model)
-        self.assertEqual(result.verdicts[0].status, "not_proven")
-        # The failure the judge found stands unconfirmed: an open check.
-        self.assertTrue(result.verdicts[0].disputed)
-        self.assertEqual(result.verdicts[0].evidence, "read for C1")
-        self.assertEqual(result.state, "partial")
 
     async def test_a_what_if_runs_through_the_instrument_and_returns_text(self) -> None:
         outcome = {
@@ -1556,7 +1468,7 @@ class PrivacyTests(unittest.IsolatedAsyncioTestCase):
                 ("atlas-deepseek", "atlas-qwen"),
             )
             # The judge's default is the writer's own profile: another is taken,
-            # and the second reader is of a third family.
+            # and the audit goes to a third family.
             judge, second = examiner_turn.independent_profiles("atlas-deepseek")
             self.assertNotEqual(judge, "atlas-deepseek")
             self.assertNotIn(second, ("atlas-deepseek", judge))
@@ -1578,11 +1490,11 @@ class PrivacyTests(unittest.IsolatedAsyncioTestCase):
         large = [{"role": "user", "content": "x" * 40_000}]
         reply = await caller.complete("exam", small, max_tokens=6000, seconds=60)
         await caller.complete("judge", large, max_tokens=6000, seconds=60)
-        await caller.complete("confirm", large * 4, max_tokens=3000, seconds=60)
+        await caller.complete("judge", large * 4, max_tokens=3000, seconds=60)
         self.assertEqual(reply.cost_eur, Decimal("0.0031"))
         self.assertEqual(
             [payload["profile"] for payload in sent],
-            ["atlas-deepseek", "atlas-deepseek", "atlas-qwen"],
+            ["atlas-deepseek", "atlas-deepseek", "atlas-deepseek"],
         )
         budgets = [Decimal(payload["budget_eur"]) for payload in sent]
         self.assertLess(budgets[0], budgets[1])
@@ -1606,8 +1518,6 @@ class PrivacyTests(unittest.IsolatedAsyncioTestCase):
                 return {"text": json.dumps(verdicts(C1="failed", C2="proven"))}
             if payload["messages"][0]["content"] == examiner.LOOK_SYS:
                 return {"text": "A red field under a blue band."}
-            if payload["messages"][0]["content"] == examiner.CONFIRM_SYS:
-                return {"text": json.dumps({"decision": "confirmed", "reason": "r"})}
             checks = [{"id": "C1", "statement": "A red flag", "critical": True}]
             return {"text": json.dumps({"checks": checks})}
 
@@ -1620,7 +1530,7 @@ class PrivacyTests(unittest.IsolatedAsyncioTestCase):
                 FakeInstruments(),
             )
             self.assertEqual(result.state, "failed")
-            self.assertEqual(len(sent), 6)
+            self.assertEqual(len(sent), 5)
             for payload in sent:
                 request = AgentRequest.model_validate(payload)
                 self.assertTrue(request.single_attempt)
@@ -1629,16 +1539,15 @@ class PrivacyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent[3]["messages"][1]["content"][1]["type"], "image_url")
         self.assertEqual(
             [("response_format" in payload) for payload in sent],
-            [True, True, True, False, True, True],
+            [True, True, True, False, True],
         )
 
 
 class RecordTests(unittest.IsolatedAsyncioTestCase):
     async def result(self) -> Result:
-        model = FakeModel(
-            judge=[verdicts(C1="failed", C2="proven")],
-            confirm=[{"decision": "confirmed", "reason": "B4 shows Zanzibar"}],
-        )
+        found = verdicts(C1="failed", C2="proven")
+        found["verdicts"][0]["evidence"] = "B4 shows Zanzibar"
+        model = FakeModel(judge=[found])
         return await examiner.examine(
             MESSAGES,
             [Delivered("dues.xlsx", dues_workbook(), 1)],
@@ -1656,12 +1565,11 @@ class RecordTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event["event"], "examiner")
         self.assertEqual((event["state"], event["checks"]), ("failed", 2))
         self.assertEqual((event["failed"], event["critical_failed"]), (1, 1))
-        self.assertEqual(event["second_reader_confirmed"], 1)
         self.assertEqual(event["formats"], [".xlsx"])
         self.assertGreater(event["observation_chars"], 0)
-        self.assertEqual(event["calls"], 2)
-        # No word of the person's message, of the file, of the exam, of the
-        # evidence or of the second reader's reason.
+        self.assertEqual(event["calls"], 1)
+        # No word of the person's message, of the file, of the exam or of the
+        # evidence.
         for word in ("Okonkwo", "Varga", "rowing", "Dues", "fees", "Zanzibar", "SUM"):
             self.assertNotIn(word, line)
 
@@ -1678,9 +1586,6 @@ class RecordTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(stored["state"], "failed")
                 self.assertEqual(stored["exam"]["checks"][0]["id"], "C1")
                 self.assertEqual(stored["verdicts"][0]["status"], "failed")
-                self.assertEqual(
-                    stored["verdicts"][0]["second_reader"]["decision"], "confirmed"
-                )
                 self.assertIn("WORKBOOK dues.xlsx", stored["observation"])
                 self.assertEqual(len(examiner_store.results()), 3)
                 earlier = examiner_store.earlier("session-1", 2)
