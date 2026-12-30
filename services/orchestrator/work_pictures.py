@@ -139,7 +139,8 @@ class Item(BaseModel):
 # The image model letters badly: a poster's bicycle came with garbled
 # pseudo-words baked in (staging -91). Text belongs to the document's layout;
 # a picture holds writing only when the person asks for it, and its check
-# rejects unreadable lettering (redraw once, then the picture is left out).
+# rejects unreadable lettering (redraw, then the picture is left out; words
+# that were asked are set by code instead).
 NO_LETTERING = (
     " The picture contains no text: no letters, numbers, words, signs, labels "
     "or captions anywhere."
@@ -176,24 +177,28 @@ WRITING_SHOWN = (
 def lettering(item: Item) -> tuple[str, str]:
     """What the drawing prompt says about writing, and the check statement.
 
-    The statement of a picture with no writing (WRITING_SHOWN) is met when
-    the picture has some: the caller reads it the other way (see spoiled).
+    The statement of a picture with no writing (WRITING_SHOWN) is met when the
+    picture has some: the caller reads it the other way. Words asked inside a
+    picture have none: a model told the words reads them, right or wrong, so
+    they are copied letter by letter and compared by code (cpu_checks.misspelled).
     """
     if item.text:
         return (
             f' The only writing in the picture reads "{item.text}", clearly spelled.',
-            f'Any writing in the picture reads exactly "{item.text}" and is spelled '
-            "correctly; there is no other writing",
+            "",
         )
     return (NO_LETTERING, WRITING_SHOWN)
 
 
-def spoiled(item: Item, statement: str, unmet: list[str]) -> bool:
-    """Whether the check found the picture's writing wrong: unreadable or
-    unasked writing (met WRITING_SHOWN), or wrong words asked inside it."""
-    if item.text:
-        return statement in unmet
-    return statement not in unmet
+async def words_set(image: str, words: str) -> str | None:
+    """The picture (base64 PNG) with its words set by code; None if it failed."""
+    from services.orchestrator.pictures.worker import PictureJobError, run_job
+
+    try:
+        done = await run_job("cpu_finish", {"image": image, "text": [words]})
+        return str(done["image"]["data"])
+    except (PictureJobError, KeyError, TypeError):
+        return None
 
 
 class MakePictures(BaseModel):
@@ -611,6 +616,7 @@ async def execute(
     copies saves them in the workspace too (workspace_copies)."""
     from services.orchestrator.pictures import cpu_checks
     from services.orchestrator.pictures import cpu_server as default_server
+    from services.orchestrator.pictures.rewrite import RESERVE
     from services.orchestrator.pictures.cpu_turn import shown
     from services.orchestrator.pictures.turn import Spend, _gateway
 
@@ -699,17 +705,27 @@ async def execute(
         if left < needed:
             break
         writing, writing_check = lettering(item)
-        prompt = (
+        subject = (
             item.description.rstrip(".") + "." + (" " + style + "." if style else "")
-        )[: 1500 - len(writing)] + writing
+        )
+        prompt = subject[: 1500 - len(writing)] + writing
         picture: Any = None
         verdict = "unchecked"
         garbled = False
+        # How the words asked inside the picture stand: drawn as asked, set by
+        # code on a picture drawn without any, or not read.
+        written = ""
         attempt = 0
         while attempt < (LETTERING_ATTEMPTS if garbled else ATTEMPTS):
             attempt += 1
             if garbled and not item.text and BLANK_SURFACES not in prompt:
                 prompt = prompt[: 1500 - len(BLANK_SURFACES)] + BLANK_SURFACES
+            setting = garbled and bool(item.text) and attempt == LETTERING_ATTEMPTS
+            if setting:
+                # Misspelled twice: drawn without writing, the words set by code.
+                writing, writing_check = NO_LETTERING, WRITING_SHOWN
+                plain = f" {RESERVE}." + writing
+                prompt = subject[: 1500 - len(plain)] + plain
             seed = int.from_bytes(os.urandom(4), "big") % 2**31
             try:
                 rendered = await server.render_set(
@@ -744,7 +760,18 @@ async def execute(
             )
             if unmet is None:
                 break
-            garbled = spoiled(item, writing_check, unmet)
+            garbled = bool(writing_check) and writing_check not in unmet
+            if setting and not garbled:
+                complete = await words_set(candidate.image, item.text)
+                garbled = complete is None
+                if complete is not None:
+                    picture.image, written = complete, "set by code"
+            elif item.text and not setting:
+                wrongly = await cpu_checks.misspelled(
+                    item.text, candidate.image, profile, spend, call, errors
+                )
+                garbled = bool(wrongly)
+                written = "not read" if wrongly is None else "as asked"
             verdict = (
                 "does_not_match"
                 if shows in unmet or style_check in unmet
@@ -779,6 +806,8 @@ async def execute(
         results[position] = dict(
             label=item.label, reference=reference, checked=verdict, reused=False
         )
+        if item.text:
+            results[position]["writing"] = written or "not read"
         if size := measured(png):
             results[position]["size"] = size
         drawn += 1

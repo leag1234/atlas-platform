@@ -23,6 +23,7 @@ from PIL import Image
 
 from packages.doc_render.schema import Content
 from services.orchestrator import work_pictures
+from services.orchestrator.pictures import spelling
 from services.orchestrator.pictures.cpu_server import Rendered
 from services.orchestrator.presentation_delivery import build_project_document
 from services.orchestrator.project_document_input import normalize
@@ -413,19 +414,59 @@ class WorkPictureTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("clearly contains letters", statements)
         self.assertNotIn("contains no letters", statements)
 
-    async def test_words_asked_inside_a_picture_are_drawn_and_checked(self) -> None:
-        tools = tools_for("subject|chat-i", deadline=self.clock[0] + 600)
+    def reader(self, *copies: str) -> AsyncMock:
+        """The checker, and the letters copied from each picture in turn."""
+        checker, left = self.checker(), list(copies)
+
+        async def reply(payload: dict[str, Any], seconds: float) -> dict[str, Any]:
+            if payload["messages"][0]["content"] != spelling.LOOK:
+                return dict(await checker(payload, seconds))
+            self.assertNotIn("OPEN", payload["messages"][1]["content"][0]["text"])
+            return {"text": left.pop(0), "cost_eur": "0.0004"}
+
+        return AsyncMock(side_effect=reply)
+
+    async def draw_sign(self, *copies: str) -> tuple[FakeServer, dict[str, Any]]:
         server = FakeServer(self.clock)
-        check = self.checker(())
-        arguments = json.dumps(
-            {"items": [{"label": "sign", "description": "a shop sign", "text": "OPEN"}]}
+        sign = {"label": "sign", "description": "a shop sign", "text": "OPEN"}
+        output = await work_pictures.execute(
+            tools_for("subject|chat-i", deadline=self.clock[0] + 600),
+            json.dumps({"items": [sign]}),
+            900,
+            server=server,
+            call=self.reader(*copies),
         )
-        await work_pictures.execute(tools, arguments, 900, server=server, call=check)
+        return server, output
+
+    async def test_words_asked_inside_a_picture_are_copied_and_compared(self) -> None:
+        server, output = await self.draw_sign("O-P-E-N")
+        self.assertEqual(len(server.prompts), 1)
         self.assertIn('reads "OPEN"', server.prompts[0])
-        statements = check.await_args_list[0].args[0]["messages"][1]["content"][0][
-            "text"
-        ]
-        self.assertIn("OPEN", statements)
+        self.assertEqual(output["pictures"][0]["writing"], "as asked")
+
+    async def test_a_misspelled_picture_is_drawn_again(self) -> None:
+        server, output = await self.draw_sign("O-P-N", "O-P-E-N")
+        self.assertEqual(len(server.prompts), 2)
+        self.assertEqual(output["pictures"][0]["writing"], "as asked")
+
+    async def test_words_misspelled_twice_are_set_by_code(self) -> None:
+        with mock.patch.object(
+            work_pictures, "words_set", AsyncMock(return_value=png("white"))
+        ) as words_set:
+            server, output = await self.draw_sign("O-P-N", "O-E-N B-L-U")
+        self.assertEqual(len(server.prompts), 3)
+        self.assertIn("no text", server.prompts[2])
+        self.assertNotIn("OPEN", server.prompts[2])
+        self.assertEqual(words_set.await_args.args[1], "OPEN")  # type: ignore[union-attr]
+        self.assertEqual(output["pictures"][0]["writing"], "set by code")
+
+    async def test_code_sets_the_words_on_the_picture(self) -> None:
+        output = io.BytesIO()
+        Image.new("RGB", (768, 768), "white").save(output, "PNG")
+        plain = base64.b64encode(output.getvalue()).decode()
+        with_words = await work_pictures.words_set(plain, "OPEN")
+        assert with_words is not None
+        self.assertNotEqual(with_words, plain)
 
     async def test_an_unavailable_server_is_said_never_replaced(self) -> None:
         server = DownServer(self.clock)
