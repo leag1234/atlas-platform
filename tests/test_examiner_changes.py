@@ -419,6 +419,7 @@ async def run_turn(
     tool_calls: int = 20,
     wall_seconds: int = 900,
     unattended: bool = False,
+    chat: bool = False,
     earlier: World | None = None,
     stored: bool = False,
 ) -> Outcome:
@@ -469,6 +470,14 @@ async def run_turn(
         )
     )
     request.__dict__["approvals_unattended"] = unattended
+    if chat:
+        # A change, behind the chat, of the file an earlier answer linked.
+        request.__dict__.update(
+            approvals_unattended=True,
+            numbered_copies=True,
+            revises_delivered=True,
+            earlier_answers=[f"[{BOOK}](/projects/{PROJECT}/files/a/content)"],
+        )
 
     def receipt(name: str, content: bytes) -> dict[str, Any]:
         identifier = "123e4567-e89b-12d3-a456-4266141740" + f"{len(name):02d}"
@@ -646,6 +655,67 @@ async def run_turn(
 
 def said(text: str = "The file is updated.") -> Turn:
     return Turn(text)
+
+
+class CurrentVersionTests(unittest.IsolatedAsyncioTestCase):
+    """Behind the chat: a version that breaks what the last turn proved does
+    not take the place of the one that was proven."""
+
+    async def second_turn(self, *july: int, chat: bool = True) -> Outcome:
+        """A first turn delivers a proven workbook; the next one publishes
+        these versions of it, one after each examination."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        first = await run_turn(
+            "govern",
+            [Turn("", (REVISE,)), said()],
+            project={BOOK: workbook(600)},
+            revisions=[workbook(650)],
+            answers=["allowed"],
+            folder=folder.name,
+            chat=chat,
+        )
+        self.assertEqual(first.stored[0]["state"], "proven")
+        self.assertEqual(first.world.project[BOOK], workbook(650))
+        script = [turn for _ in july for turn in (Turn("", (REVISE,)), said())]
+        return await run_turn(
+            "govern",
+            [*script, *([said()] * 4)],
+            project=dict(first.world.project),
+            revisions=[workbook(value) for value in july],
+            # Behind the chat the approval is given; a project waits for the person.
+            answers=["allowed" if chat else "waiting"],
+            folder=folder.name,
+            chat=chat,
+        )
+
+    async def test_the_proven_version_stays_and_the_answer_says_it(self) -> None:
+        outcome = await self.second_turn(605)
+        self.assertEqual(outcome.world.project[BOOK], workbook(650))
+        self.assertEqual(outcome.world.published, [])
+        self.assertIn("no longer meets what was already verified", outcome.item.reponse)
+        self.assertIn("ask Atlas to correct it", outcome.item.reponse)
+
+    async def test_a_corrected_version_takes_its_place(self) -> None:
+        outcome = await self.second_turn(605, 650)
+        self.assertEqual(
+            [(name, revised) for name, _, revised in outcome.world.published],
+            [(BOOK, True)],
+        )
+        self.assertEqual(outcome.world.project[BOOK], workbook(650))
+        self.assertNotIn("Not applied", outcome.item.reponse)
+
+    async def test_a_version_that_meets_the_checks_is_applied(self) -> None:
+        # Another amount in the same workbook, what was proven still there.
+        outcome = await self.second_turn(650650)
+        self.assertEqual(outcome.world.project[BOOK], workbook(650650))
+        self.assertNotIn("no longer meets", outcome.item.reponse)
+
+    async def test_in_a_project_the_card_says_it(self) -> None:
+        outcome = await self.second_turn(605, chat=False)
+        self.assertEqual(outcome.world.project[BOOK], workbook(650))
+        (approval,) = outcome.world.proposals.items
+        self.assertTrue(approval["open_checks"][0]["met_before"])
 
 
 class WorkbookTests(unittest.IsolatedAsyncioTestCase):

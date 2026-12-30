@@ -312,7 +312,11 @@ class ProjectTurnTests(SessionCase):
         """The examiner governs the turn: a new version is held, then asked
         for when the work is over (examiner_govern.Governed)."""
         governed = SimpleNamespace(
-            rules=True, applying=False, proposals={}, documents={}
+            rules=True,
+            applying=False,
+            proposals={},
+            documents={},
+            open_checks=lambda *_: [],
         )
         governed.propose = lambda *given: examiner_govern.Governed.propose(
             governed,  # type: ignore[arg-type]

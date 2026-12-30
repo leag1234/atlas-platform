@@ -124,6 +124,25 @@ class ProposalCardTests(CardTests):
                 self.assertIn("Version 2 sur 2", self.cards()[-1]["said"])
         self.draw("approved")
 
+    def test_the_card_says_what_the_check_found(self) -> None:
+        self.waits(
+            open_checks=[
+                dict(statement="Les hauteurs restent en mètres", met_before=True),
+                dict(statement="Le port <i>Wren</i> est ajouté", met_before=False),
+            ]
+        )
+        self.said("Fait.", SAID)
+        self.opened()
+        card = self.page.locator(CARD)
+        self.assertIn("La version actuelle reste en place", card.text_content() or "")
+        broken, unmet = card.locator("[data-checks]").all()
+        self.assertEqual(broken.all_inner_texts(), ["Les hauteurs restent en mètres"])
+        self.assertIn("<i>Wren</i>", unmet.inner_text())
+        self.assertEqual(card.locator("i").count(), 0)
+        self.draw("checks")
+        # The person still decides.
+        self.assertEqual(card.get_by_role("button", name="Approuver").count(), 1)
+
     def test_declined(self) -> None:
         self.waits()
         self.said("Fait.", SAID)

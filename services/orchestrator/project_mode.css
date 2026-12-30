@@ -106,6 +106,7 @@
 .atlas-project-approval {background:var(--project-card);border:1px solid var(--project-accent);border-radius:12px;padding:18px;color:var(--project-ink);margin:12px 0;}
 .atlas-project-proposal[data-state]:not([data-state="waiting"]) {border-color:var(--project-line);padding:12px 18px;}
 .atlas-project-proposal p {margin:4px 0;font-size:13px;line-height:1.45;}
+.atlas-project-proposal-checks {margin:4px 0 8px;padding-left:18px;font-size:13px;line-height:1.45;overflow-wrap:anywhere;}
 .atlas-project-proposal > .atlas-project-proposal-file {font-size:14px;font-weight:500;overflow-wrap:anywhere;}
 .atlas-project-diff {max-height:260px;overflow:auto;font-size:12px;line-height:1.5;margin:8px 0 0;white-space:pre;}
 .atlas-project-diff span {display:block;min-width:max-content;padding:0 6px;}

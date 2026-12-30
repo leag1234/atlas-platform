@@ -287,6 +287,12 @@ PROPOSED = (
     "change it. Never say that the file was updated: say that its new version "
     "awaits their approval."
 )
+# Behind the chat nobody is asked: the version is applied when the turn ends.
+HELD = (
+    "The new version of {path} is ready and held: it is examined first, and it "
+    "takes the place of the current one when the turn ends. Publish it again only "
+    "to change it."
+)
 # The time to propose a held version to the person, who answers during the
 # turn or after it (waiting_changes.py), and the least it is started with.
 APPROVAL_SECONDS = 45.0
@@ -431,6 +437,10 @@ class Standing:
     unproven: list[str]
     # The checks that stem from the person's latest message.
     asked: list[str]
+
+
+# The failed checks an approval card lists at most.
+MAX_OPEN = 20
 
 
 def key_of(files: Sequence[Delivered]) -> frozenset[str]:
@@ -709,6 +719,7 @@ def status_block(
     not_restored: Sequence[str] = (),
     stopped: str = "",
     unkept: Sequence[str] = (),
+    regressed: Sequence[str] = (),
 ) -> str:
     """The status code adds to the reply: counts, then the statement of each
     check that failed or could not be verified, in the person's language
@@ -754,6 +765,13 @@ def status_block(
                     lines.append(
                         "- " + words[key].format(statement=check.statement.strip())
                     )
+    # regressed: what the person had, proven, before this turn's change.
+    if regressed:
+        lines.append(
+            words["examined_regressed"].format(
+                checks="; ".join(statement.strip() for statement in regressed)
+            )
+        )
     # unkept: what the later version no longer met, when that is why the
     # earlier one is the better (it proved as many critical checks).
     checks = "; ".join(unkept)
@@ -1118,9 +1136,9 @@ class Governed(Examination):
         versions: Sequence[str],
     ) -> dict[str, Any] | None:
         """Hold a new version of a file the person already has (called by
-        project_document_tools.deliver in project mode): it is examined, and
-        repaired if need be, before the person is asked to approve it, once,
-        when the turn ends (before_save). Returns what the writer is told,
+        project_document_tools.deliver): it is examined, and repaired if need
+        be, before the person is asked to approve it (or, behind the chat, it
+        is applied), once, when the turn ends (before_save). Returns what the writer is told,
         or None when the publication goes on as usual: a new file, a file
         this turn created, or the approvals being asked now."""
         if self.applying or not target:
@@ -1138,7 +1156,9 @@ class Governed(Examination):
         log.warning(
             json.dumps({"event": "examiner_version_held", "held": len(self.proposals)})
         )
-        return dict(proposed=dict(path=target), note=PROPOSED.format(path=target))
+        unattended = getattr(tools, "approvals_unattended", False) is True
+        note = HELD if unattended else PROPOSED
+        return dict(proposed=dict(path=target), note=note.format(path=target))
 
     async def at_final(
         self, tools: Any, model: Any, answer: str, executed: list[str], seconds: float
@@ -1835,6 +1855,7 @@ class Governed(Examination):
                 not_restored=self.not_restored,
                 stopped=stopped_words,
                 unkept=self.unkept,
+                regressed=self.regressed,
             )
         )
         if not examiner.judged(final.result):
@@ -2213,6 +2234,42 @@ class Governed(Examination):
             for verdict in result.verdicts
             if verdict.status == "failed" and now.get(verdict.id) in proven
         ]
+
+    def _failing(self, digest: str) -> list[tuple[examiner.Check, bool]]:
+        """The checks the last examination of these bytes failed, each with
+        whether the session's latest result met it: what the change broke."""
+        for examined in reversed(self.examined):
+            if any(
+                hashlib.sha256(file.content).hexdigest() == digest
+                for file in examined.files
+            ):
+                break
+        else:
+            return []
+        result = examined.result
+        if result.exam is None or not examiner.judged(result):
+            return []
+        broken = set(self._regressed(result))
+        failed = {v.id for v in result.verdicts if v.status == "failed"}
+        return [
+            (check, check.statement in broken)
+            for check in result.exam.checks
+            if check.id in failed and check.statement.strip()
+        ]
+
+    def open_checks(self, digest: str) -> list[dict[str, Any]]:
+        """What the person who is asked to accept these bytes over the version
+        they have must know: what they would lose first."""
+        found = [
+            dict(statement=check.statement.strip()[:500], met_before=broken)
+            for check, broken in self._failing(digest)
+        ]
+        return sorted(found, key=lambda item: not item["met_before"])[:MAX_OPEN]
+
+    def breaks(self, digest: str) -> bool:
+        """Whether these bytes no longer meet a critical check the version the
+        person has was proven to meet."""
+        return any(broken and check.critical for check, broken in self._failing(digest))
 
     @staticmethod
     def _to_put_back(best: Examined, last: Examined) -> list[Delivered]:

@@ -18,7 +18,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from packages.doc_render.calculated import COLUMN, MISSING, ROW, Finding, finding
 from packages.doc_render.renderer import RENDERED_SUFFIXES
 from packages.doc_render.schema import Content
-from services.orchestrator import exact_files, file_versions, workspace_copies
+from services.orchestrator import (
+    exact_files,
+    file_versions,
+    kept_work,
+    workspace_copies,
+)
 from services.orchestrator.project_document_input import (
     DocumentInput,
     explained,
@@ -1817,6 +1822,45 @@ async def deliver(
     publisher = ProjectPublisher(execution)
     note: dict[str, str] = {}
     followed = False
+    from services.orchestrator import examiner_turn, waiting_changes
+
+    async def held(
+        folder_id: str, files: dict[str, dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        """When the examiner governs this turn, a new version of a file the
+        person already has is examined, and repaired if need be, before it
+        takes the place of the current one, once, when the turn ends
+        (examiner_govern.Governed.propose): the person is asked, or behind
+        the chat it is applied unless it breaks what was verified."""
+        if not examiner_turn.governs():
+            return None
+        target = revision_target(tools, path, folder_id, files, strategy)
+        proposed: dict[str, Any] | None = examiner_turn.governing.get().propose(
+            tools, target, document, path, folder, strategy, versions
+        )
+        if proposed is not None:
+            # The turn goes on from the version it proposed.
+            await workspace_copies.follow(
+                tools,
+                folder_id,
+                str(target),
+                path,
+                document.content,
+                deadline,
+                held=True,
+            )
+        return proposed
+
+    def refusal(refused: RevisionNotApproved) -> dict[str, Any]:
+        if refused.path not in tools.not_published:
+            tools.not_published.append(refused.path)
+        tools.not_published_why[refused.path] = refused.reason
+        said = NOT_APPLIED if refused.reason == kept_work.BROKE else NOT_APPROVED
+        return dict(
+            not_published=dict(path=refused.path, reason=refused.reason),
+            note=said.format(path=refused.path, reason=refused.reason),
+        )
+
     if getattr(tools, "numbered_copies", False):
         # The hidden chat project: a taken name becomes a numbered copy, and a
         # folder moved by another conversation's publication is retried.
@@ -1829,17 +1873,23 @@ async def deliver(
 
         folder_id = str(folder["id"])
         existing = await project_file_paths(execution, folder_id)
-        revised = await publish_revision(
-            tools,
-            publisher,
-            document,
-            path,
-            folder_id,
-            existing,
-            strategy,
-            versions,
-            deadline,
-        )
+        proposed = await held(folder_id, existing)
+        if proposed is not None:
+            return proposed
+        try:
+            revised = await publish_revision(
+                tools,
+                publisher,
+                document,
+                path,
+                folder_id,
+                existing,
+                strategy,
+                versions,
+                deadline,
+            )
+        except RevisionNotApproved as refused:
+            return refusal(refused)
         if revised is not None:
             receipt, saved = revised
             note["note"] = (
@@ -1889,35 +1939,10 @@ async def deliver(
         receipt = dict(receipt, relative_path=saved)
     else:
         folder_id = str(folder["id"])
-        from services.orchestrator import examiner_turn, waiting_changes
-
+        proposed = await held(folder_id, delivered)
+        if proposed is not None:
+            return proposed
         target = revision_target(tools, path, folder_id, delivered, strategy)
-        if examiner_turn.governs():
-            # The examiner governs this turn: a new version of a file the
-            # person already has is examined, and repaired if need be, before
-            # the person is asked to approve it, once, when the turn ends
-            # (examiner_govern.Governed.propose).
-            proposed: dict[str, Any] | None = examiner_turn.governing.get().propose(
-                tools,
-                target,
-                document,
-                path,
-                folder,
-                strategy,
-                versions,
-            )
-            if proposed is not None:
-                # The turn goes on from the version it proposed.
-                await workspace_copies.follow(
-                    tools,
-                    folder_id,
-                    str(target),
-                    path,
-                    document.content,
-                    deadline,
-                    held=True,
-                )
-                return proposed
         # A held version is asked for now: the person approves what the turn
         # wrote last, once.
         document, followed = await workspace_copies.latest(
@@ -1936,9 +1961,7 @@ async def deliver(
                 deadline,
             )
         except RevisionNotApproved as refused:
-            if refused.path not in tools.not_published:
-                tools.not_published.append(refused.path)
-            tools.not_published_why[refused.path] = refused.reason
+            outcome = refusal(refused)
             if refused.reason == waiting_changes.WAITING:
                 # The next command, and the next version, start from it.
                 if not followed:
@@ -1954,10 +1977,7 @@ async def deliver(
                     proposed=dict(path=refused.path),
                     note=NOW_WAITING.format(path=refused.path),
                 )
-            return dict(
-                not_published=dict(path=refused.path, reason=refused.reason),
-                note=NOT_APPROVED.format(path=refused.path, reason=refused.reason),
-            )
+            return outcome
         if revised is not None:
             receipt, saved = revised
             receipt = dict(receipt, relative_path=saved)
@@ -2487,6 +2507,11 @@ class RevisionNotApproved(Exception):
         self.path, self.reason = path, reason
 
 
+NOT_APPLIED = (
+    "The new version of {path} was not applied: it no longer meets what had been "
+    "verified of the current version, which stands. The new version is kept aside. "
+    "Say so in the answer; do not publish it under another name in this turn."
+)
 NOT_APPROVED = (
     "The new version of {path} was not published: the person did not approve "
     "overwriting it ({reason}). Nothing was overwritten and {path} keeps its "
@@ -2682,7 +2707,7 @@ async def publish_revision(
             issued=issued,
         )
         if approval is None:
-            if not chat:
+            if not chat or reason == kept_work.BROKE:
                 code = reason.split(":", 1)[0] or "denied"
                 asked = issued[0] if issued else None
                 examiner_turn.changed(

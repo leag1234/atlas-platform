@@ -7127,6 +7127,8 @@ components:
           - revision
           - sha256
           - size_bytes
+        open_checks:
+          $ref: '#/components/schemas/OpenChecks'
         strategy:
           type: string
           enum:
@@ -7175,6 +7177,22 @@ components:
       required:
       - size_before
       - size_after
+    OpenChecks:
+      type: array
+      maxItems: 20
+      items:
+        type: object
+        additionalProperties: false
+        properties:
+          statement:
+            type: string
+            minLength: 1
+            maxLength: 500
+          met_before:
+            type: boolean
+        required:
+        - statement
+        - met_before
     Proposal:
       type: object
       additionalProperties: false
@@ -7210,6 +7228,8 @@ components:
           format: uuid
         change:
           $ref: '#/components/schemas/ProposedChange'
+        open_checks:
+          $ref: '#/components/schemas/OpenChecks'
         deliverable:
           $ref: '#/components/schemas/Deliverable'
       required:

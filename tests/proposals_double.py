@@ -43,6 +43,7 @@ class Proposals:
             conversation_id=self.conversation,
             effects=effects,
             content=base64.b64decode(data["content"]),
+            open_checks=data.get("open_checks") or [],
             answer=self.answer(),
             deliverable=None,
         )

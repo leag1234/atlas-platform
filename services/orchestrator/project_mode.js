@@ -958,6 +958,13 @@ const atlasId = () =>
     card.append(node('strong', t('proposalTitle')), node('p', item.path, 'atlas-project-proposal-file'), node('p', t('proposalUntil').replace('{date}', new Intl.DateTimeFormat(window.atlasProjectLocale.language(), day).format(until))));
     const change = item.change;
     card.append(node('p', Number.isInteger(change.added) ? t('proposalLines').replace('{added}', change.added).replace('{removed}', change.removed) : `${fileSize(change.size_before)} → ${fileSize(change.size_after)}`, 'atlas-project-detail'));
+    for (const [key, before] of [['proposalBroke', true], ['proposalOpen', false]]) {
+      const found = (item.open_checks || []).filter(check => check.met_before === before);
+      if (!found.length) continue;
+      const list = node('ul', null, 'atlas-project-proposal-checks'); list.dataset.checks = before ? 'broken' : 'open';
+      for (const check of found) list.append(node('li', check.statement));
+      card.append(node('p', t(key)), list);
+    }
     if (change.diff) {
       const shown = node('details', null, 'atlas-project-disclosure'), lines = node('pre', null, 'atlas-project-diff'); shown.dataset.change = item.id;
       for (const line of change.diff.split('\n')) { const row = node('span', line + '\n'); row.dataset.line = {'+':'added', '-':'removed', '@':'place'}[line[0]] || 'same'; lines.append(row); }
