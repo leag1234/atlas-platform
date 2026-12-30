@@ -36,7 +36,7 @@ import os
 from pathlib import Path
 import re
 import time
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 import unicodedata
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
@@ -71,20 +71,27 @@ DESCRIPTION = (
     "emoji. The fields are items (1 to 16, each with label, description, "
     "optional text and optional shape) and optional style; nothing else. Give each item a "
     "short label (the word or name as the document shows it) and a "
-    "description in English of what the picture shows, concrete and visual; "
-    "give the common look (style) once. Give the shape the picture must fill, "
+    "description of the scene alone, in English like the style: the subjects, what they do, the "
+    "setting, the colours. The image model draws false letters as soon as it "
+    "hears of writing, so neither description nor style ever holds or mentions "
+    "words, a title, a date, typography, or the printed thing the picture is for "
+    "(poster, cover, label). Words the person wants on the picture go in text, "
+    "one entry per line exactly as they wrote it, each with its size: code sets "
+    "them over a calm part of the scene, correctly spelled, and keeps the "
+    "drawing without them, so that asking for the same item with other words or "
+    "sizes only sets the words again. "
+    "Give the common look (style) once. Give the shape the picture must fill, "
     "width:height, between 1:2 and 2:1 (2:3 for an upright poster, 16:9 for a "
     "wide scene; square without it): a picture drawn in its final shape needs "
     "no margins and no crop. Something longer than that is composed of several "
-    "pictures. A picture holds no writing: titles, "
-    "dates and names go in the document's text; set text only when the "
-    "person asks for words inside the picture. The tool returns a reference per "
+    "pictures. Inside a document, titles, "
+    "dates and names go in the document's text, not in text. The tool returns a reference per "
     "picture drawn: place each one in its section of publish_document as a "
     "Markdown line ![label](reference); or deliver it as an image file with "
     "publish_document, path name.png (or .jpg, .webp) and the reference as "
     "content. Each picture is also saved in the workspace (workspace_path) for "
-    "a command to compose (several panels in one strip, a poster with its "
-    "title set in the layout), the result then published by its path. Pictures take about "
+    "a command to compose (several panels in one strip, a layout of your own), "
+    "the result then published by its path. Pictures take about "
     "25 seconds each: the tool draws what fits in the time of this turn and "
     "names the items left with the time they need; deliver the document with "
     "the pictures drawn, say which are missing and offer to continue. Calling "
@@ -123,27 +130,59 @@ def sides(shape: str) -> tuple[int, int]:
     return int(width), int(height)
 
 
+# The size of a line of words, as a share of the largest.
+SIZES = {"large": 1.0, "medium": 0.65, "small": 0.45}
+
+
+class Line(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    words: str = Field(min_length=1, max_length=120)
+    size: Literal["large", "medium", "small"] = "large"
+
+
+def as_lines(value: object) -> object:
+    """The lines of words as writers give them: one text, or a list of texts."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = value.splitlines()
+    if not isinstance(value, list):
+        return value
+    lines = [{"words": x.strip()} if isinstance(x, str) else x for x in value]
+    return [line for line in lines if line != {"words": ""}]
+
+
 class Item(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     label: str = Field(min_length=1, max_length=120)
     description: Annotated[str, fitting(600)] = Field(min_length=1, max_length=600)
-    # Words to show inside the picture, only when the person asks for them;
-    # otherwise the picture holds no writing (see lettering()).
-    text: str = Field(default="", max_length=120)
+    # Words to show on the picture, only when the person asks for them: set by
+    # code on a scene drawn without any writing.
+    text: Annotated[list[Line], BeforeValidator(as_lines)] = Field(
+        default_factory=list, max_length=6
+    )
     shape: Annotated[str, BeforeValidator(proportions)] = Field(
         default="", pattern=r"^([1-9]\d*:[1-9]\d*)?$", max_length=20
     )
 
 
 # The image model letters badly: a poster's bicycle came with garbled
-# pseudo-words baked in (staging -91). Text belongs to the document's layout;
-# a picture holds writing only when the person asks for it, and its check
-# rejects unreadable lettering (redraw, then the picture is left out; words
-# that were asked are set by code instead).
+# pseudo-words baked in (staging -91). So it never writes: the scene is drawn
+# without any writing, and words the person asked for are set by code.
 NO_LETTERING = (
     " The picture contains no text: no letters, numbers, words, signs, labels "
     "or captions anywhere."
+)
+# Said of a scene that will carry words: measured on eight posters, none came
+# with false letters, and the calm part is the scene's own sky or wall. Told of
+# a poster and its title, then forbidden to write, the model still wrote on four
+# of five.
+ROOM = (
+    " The upper third of the picture is open calm background that belongs to "
+    "the scene (sky, wall, water or night), with nothing in it. Wordless "
+    "picture, plain blank surfaces."
 )
 # Said in the redraw of a picture whose check found writing in it. A subject
 # that carries print by nature (a page, a book, a card, a screen, a sign, a
@@ -154,8 +193,8 @@ BLANK_SURFACES = (
     "packages, fabric) is plain and blank, without any print or marks."
 )
 # Draws of one picture at most: a picture that misses its item is drawn once
-# more; one with writing in it, while the turn's time allows, twice more (a
-# picture left out makes the file short of the pictures asked).
+# more; one with writing in it, while the turn's time allows, twice more, from
+# its scene said again without any mention of writing (scene_alone).
 ATTEMPTS = 2
 LETTERING_ATTEMPTS = 3
 
@@ -174,30 +213,73 @@ WRITING_SHOWN = (
 )
 
 
-def lettering(item: Item) -> tuple[str, str]:
-    """What the drawing prompt says about writing, and the check statement.
-
-    The statement of a picture with no writing (WRITING_SHOWN) is met when the
-    picture has some: the caller reads it the other way. Words asked inside a
-    picture have none: a model told the words reads them, right or wrong, so
-    they are copied letter by letter and compared by code (cpu_checks.misspelled).
-    """
-    if item.text:
-        return (
-            f' The only writing in the picture reads "{item.text}", clearly spelled.',
-            "",
-        )
-    return (NO_LETTERING, WRITING_SHOWN)
+SCENE = (
+    "You receive the description and the style given to an image model for one "
+    "picture. The model drew false letters because they mention writing or a "
+    "printed thing. Say the same picture again as a scene alone, in English: "
+    "keep every subject, action, position, colour and setting; leave out every "
+    "word to write, title, date, name, typography, and the printed thing it is "
+    "for (poster, cover, label, card). Reply with JSON only: "
+    '{"description": "...", "style": "..."}'
+)
 
 
-async def words_set(image: str, words: str) -> str | None:
-    """The picture (base64 PNG) with its words set by code; None if it failed."""
+class Scene(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    description: Annotated[str, fitting(600)] = Field(min_length=1)
+    style: Annotated[str, fitting(300)] = ""
+
+
+def parse_scene(reply: str) -> Scene | None:
+    from packages.model_json import object_content
+
+    try:
+        return Scene.model_validate(object_content(reply))
+    except ValueError:
+        return None
+
+
+async def scene_alone(
+    tools: Any, item: Item, style: str, call: Any = None
+) -> Scene | None:
+    """The picture's description and style without any mention of writing."""
+    messages = [
+        {"role": "system", "content": SCENE},
+        {
+            "role": "user",
+            "content": json.dumps(
+                {"description": item.description, "style": style}, ensure_ascii=False
+            ),
+        },
+    ]
+    found = await ask(tools, messages, 500, "picture_scene", call, parse_scene)
+    return found if isinstance(found, Scene) else None
+
+
+def words_of(item: Item) -> list[dict[str, str]]:
+    return [{"words": line.words, "size": line.size} for line in item.text]
+
+
+async def words_set(image: str, text: list[Line]) -> str | None:
+    """The picture (base64 PNG) with its words set by code; None if it failed,
+    or if the font lacks one of their characters."""
     from services.orchestrator.pictures.worker import PictureJobError, run_job
 
     try:
-        done = await run_job("cpu_finish", {"image": image, "text": [words]})
+        done = await run_job(
+            "cpu_finish",
+            {
+                "image": image,
+                "text": [line.words for line in text],
+                "scales": [SIZES[line.size] for line in text],
+            },
+        )
+        placed = done["report"]["text"]
+        if placed.get("missing") or not placed.get("lines"):
+            return None
         return str(done["image"]["data"])
-    except (PictureJobError, KeyError, TypeError):
+    except (PictureJobError, KeyError, TypeError, AttributeError):
         return None
 
 
@@ -213,8 +295,9 @@ EXPECTED = (
     "make_pictures takes exactly these fields: items, a list of 1 to 16 "
     "objects, each with label (1 to 120 characters: the item as the file or "
     "caption names it), description (1 to 600 characters, in English: what the "
-    "picture shows), optional text (at most 120 characters: words drawn "
-    "inside the picture, only when the person asks for them) and optional "
+    "scene shows, without any mention of writing), optional text (at most 6 "
+    'lines, each {"words": "...", "size": "large", "medium" or "small"}: the '
+    "words code sets on the picture, only when the person asks for them) and optional "
     "shape (width:height, such as 2:3); and optional "
     "style (at most 300 characters: the shared look). No other field, at the "
     "top or in an item: a layout, a size in pixels or a file name belongs to "
@@ -321,8 +404,8 @@ def _same_item(label: str, other: str) -> bool:
 
 
 def _earlier_pictures(
-    items: list[Item], index: dict[str, dict[str, str]], folder: Path
-) -> dict[int, dict[str, str]]:
+    items: list[Item], index: dict[str, dict[str, Any]], folder: Path
+) -> dict[int, dict[str, Any]]:
     """Position of an item -> the picture this conversation drew for it.
 
     The same label first; then a label in other words (_same_item), when it
@@ -336,12 +419,12 @@ def _earlier_pictures(
             and (folder / (str(entry.get("reference")) + ".jpg")).is_file()
         )
 
-    def fills(entry: dict[str, str], item: Item) -> bool:
+    def fills(entry: dict[str, Any], item: Item) -> bool:
         """Another shape asked is another picture; a follow-up that does not
         say the shape again takes the picture as it is."""
         return item.shape in ("", entry.get("shape", ""))
 
-    found: dict[int, dict[str, str]] = {}
+    found: dict[int, dict[str, Any]] = {}
     taken: set[str] = set()
     for position, item in enumerate(items):
         key = _item_key(item, "")
@@ -369,7 +452,7 @@ def _earlier_pictures(
     return found
 
 
-def _index(folder: Path) -> dict[str, dict[str, str]]:
+def _index(folder: Path) -> dict[str, dict[str, Any]]:
     try:
         value = json.loads((folder / "index.json").read_text())
     except (OSError, ValueError):
@@ -393,6 +476,48 @@ def _purge(root: Path, now: float) -> None:
             continue
 
 
+# The drawing without its words, next to the picture that carries them.
+SCENE_SUFFIX = "-scene.png"
+
+
+async def reworded(
+    folder: Path, key: str, item: Item, entry: dict[str, Any]
+) -> dict[str, Any] | None:
+    """The picture drawn earlier with the words now asked, set again on its
+    drawing; None when that drawing cannot carry them (it is drawn anew)."""
+    reference = str(entry.get("reference"))
+    # A picture drawn without words is its own drawing.
+    path = folder / (reference + (SCENE_SUFFIX if entry.get("text") else ".png"))
+    if path.is_symlink() or not path.is_file():
+        return None
+    scene = path.read_bytes()
+    done = await words_set(base64.b64encode(scene).decode("ascii"), item.text)
+    if done is None:
+        return None
+    png, checked = _png(done), str(entry.get("checked", "unchecked"))
+    shape = item.shape or str(entry.get("shape", ""))
+    saved = await asyncio.to_thread(
+        _save,
+        folder,
+        key,
+        item.label,
+        _jpeg(done),
+        checked,
+        png,
+        shape,
+        words_of(item),
+        scene,
+    )
+    return dict(
+        label=item.label,
+        reference=saved,
+        checked=checked,
+        reused=True,
+        writing="set by code",
+        size=measured(png),
+    )
+
+
 def _save(
     folder: Path,
     key: str,
@@ -401,14 +526,18 @@ def _save(
     checked: str,
     original: bytes = b"",
     shape: str = "",
+    text: list[dict[str, str]] | None = None,
+    scene: bytes = b"",
 ) -> str:
-    """Keep a picture: the JPEG documents place, and the drawn PNG (original)
-    an image file delivers at its full size."""
+    """Keep a picture: the JPEG documents place, the PNG (original) an image
+    file delivers at its full size, and, when words were set on it, the drawing
+    without them (scene)."""
     root = folder.parent
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     folder.mkdir(exist_ok=True, mode=0o700)
     reference = "picture-" + os.urandom(6).hex()
     kept = [(".jpg", jpeg)] + ([(".png", original)] if original else [])
+    kept += [(SCENE_SUFFIX, scene)] if scene else []
     for suffix, raw in kept:
         with (folder / (reference + suffix)).open("xb") as output:
             os.fchmod(output.fileno(), 0o600)
@@ -419,6 +548,7 @@ def _save(
         "label": label,
         "checked": checked,
         "shape": shape,
+        **({"text": text} if text else {}),
     }
     staged = folder / "index.json.tmp"
     staged.write_text(json.dumps(index))
@@ -616,7 +746,6 @@ async def execute(
     copies saves them in the workspace too (workspace_copies)."""
     from services.orchestrator.pictures import cpu_checks
     from services.orchestrator.pictures import cpu_server as default_server
-    from services.orchestrator.pictures.rewrite import RESERVE
     from services.orchestrator.pictures.cpu_turn import shown
     from services.orchestrator.pictures.turn import Spend, _gateway
 
@@ -642,7 +771,13 @@ async def execute(
     earlier = _earlier_pictures(list(request.items), index, folder)
     for position, item in enumerate(request.items):
         key = _item_key(item, style)
-        known = earlier.get(position)
+        known: dict[str, Any] | None = earlier.get(position)
+        if known is not None and item.text and known.get("text") != words_of(item):
+            again = await reworded(folder, key, item, known)
+            if again is not None:
+                results.append(again)
+                continue
+            known = None
         if known is not None:
             results.append(
                 dict(
@@ -694,7 +829,10 @@ async def execute(
     spend = Spend(ceiling=CHECK_BUDGET_EUR)
     errors: list[str] = []
     drawn = 0
-    omitted: list[str] = []
+    # Still with false letters after their redraws, and without the words asked
+    # (the font lacks a character): kept, and said.
+    marked: list[str] = []
+    unwritten: list[str] = []
     # Asked of a server that draws squares only: drawn square, and said.
     shaped = status.get("shapes") is True
     squares: list[str] = []
@@ -704,7 +842,7 @@ async def execute(
         needed = (per if count == 0 else per_picture - CHECK_SECONDS) + CHECK_SECONDS
         if left < needed:
             break
-        writing, writing_check = lettering(item)
+        writing = ROOM if item.text else NO_LETTERING
         subject = (
             item.description.rstrip(".") + "." + (" " + style + "." if style else "")
         )
@@ -712,20 +850,17 @@ async def execute(
         picture: Any = None
         verdict = "unchecked"
         garbled = False
-        # How the words asked inside the picture stand: drawn as asked, set by
-        # code on a picture drawn without any, or not read.
-        written = ""
         attempt = 0
         while attempt < (LETTERING_ATTEMPTS if garbled else ATTEMPTS):
             attempt += 1
-            if garbled and not item.text and BLANK_SURFACES not in prompt:
-                prompt = prompt[: 1500 - len(BLANK_SURFACES)] + BLANK_SURFACES
-            setting = garbled and bool(item.text) and attempt == LETTERING_ATTEMPTS
-            if setting:
-                # Misspelled twice: drawn without writing, the words set by code.
-                writing, writing_check = NO_LETTERING, WRITING_SHOWN
-                plain = f" {RESERVE}." + writing
-                prompt = subject[: 1500 - len(plain)] + plain
+            if garbled and BLANK_SURFACES not in writing:
+                # Writing in it: drawn again from the scene alone.
+                scene = await scene_alone(tools, item, style, call)
+                if scene is not None:
+                    look = " " + scene.style.rstrip(".") + "." if scene.style else ""
+                    subject = scene.description.rstrip(".") + "." + look
+                writing += BLANK_SURFACES
+                prompt = subject[: 1500 - len(writing)] + writing
             seed = int.from_bytes(os.urandom(4), "big") % 2**31
             try:
                 rendered = await server.render_set(
@@ -749,7 +884,7 @@ async def execute(
             unmet = await cpu_checks.unmet(
                 [
                     statement
-                    for statement in (shows, style_check, writing_check)
+                    for statement in (shows, style_check, WRITING_SHOWN)
                     if statement
                 ],
                 candidate.image,
@@ -760,18 +895,7 @@ async def execute(
             )
             if unmet is None:
                 break
-            garbled = bool(writing_check) and writing_check not in unmet
-            if setting and not garbled:
-                complete = await words_set(candidate.image, item.text)
-                garbled = complete is None
-                if complete is not None:
-                    picture.image, written = complete, "set by code"
-            elif item.text and not setting:
-                wrongly = await cpu_checks.misspelled(
-                    item.text, candidate.image, profile, spend, call, errors
-                )
-                garbled = bool(wrongly)
-                written = "not read" if wrongly is None else "as asked"
+            garbled = WRITING_SHOWN not in unmet
             verdict = (
                 "does_not_match"
                 if shows in unmet or style_check in unmet
@@ -782,14 +906,21 @@ async def execute(
             wrong = shows in unmet or style_check in unmet or garbled
             if not wrong or end - time.monotonic() < per_picture:
                 break
-        if garbled:
-            # Unreadable lettering after a redraw: left out, and said.
-            omitted.append(item.label)
-            continue
         if picture is None:
             if errors and errors[-1] not in {"picture_filtered_or_missing"}:
                 break
             continue
+        scene_png = b""
+        written = ""
+        if item.text:
+            complete = await words_set(picture.image, item.text)
+            written = "not set" if complete is None else "set by code"
+            if complete is None:
+                unwritten.append(item.label)
+            else:
+                scene_png, picture.image = _png(picture.image), complete
+        if garbled:
+            marked.append(item.label)
         png = _png(picture.image)
         reference = await asyncio.to_thread(
             _save,
@@ -800,14 +931,16 @@ async def execute(
             verdict,
             png,
             item.shape,
+            words_of(item) if scene_png else None,
+            scene_png,
         )
         if not shaped and item.shape and len(set(sides(item.shape))) == 2:
             squares.append(item.label)
         results[position] = dict(
             label=item.label, reference=reference, checked=verdict, reused=False
         )
-        if item.text:
-            results[position]["writing"] = written or "not read"
+        if written:
+            results[position]["writing"] = written
         if size := measured(png):
             results[position]["size"] = size
         drawn += 1
@@ -825,15 +958,11 @@ async def execute(
         and isinstance(getattr(model, "spent", None), Decimal)
     ):
         model.spent += spend.total
-    left_items = [
-        r["label"]
-        for r in results
-        if "reference" not in r and r["label"] not in omitted
-    ]
+    left_items = [r["label"] for r in results if "reference" not in r]
     pending = getattr(tools, "pictures_pending", None)
     if isinstance(pending, list):
-        # Neither kind can be repaired in this turn: the answer says them.
-        pending[:] = left_items + omitted
+        # They cannot be drawn in this turn: the answer says them.
+        pending[:] = left_items
     kept = [r for r in results if "reference" in r]
     if copies:
         await workspace_copies(tools, kept, end)
@@ -855,11 +984,18 @@ async def execute(
             + ", ".join(squares)
             + " came square. Fill the shape asked when composing the file."
         )
-    if omitted:
-        output["left_out"] = omitted
+    if marked:
         notes.append(
-            "These pictures were left out: after a redraw they still carried "
-            "unreadable lettering: " + ", ".join(omitted) + ". The answer must say so."
+            "These pictures still carry false letters after their redraws: "
+            + ", ".join(marked)
+            + ". Look at each one; crop or cover them when composing the file, "
+            "and say it in the answer if they still show."
+        )
+    if unwritten:
+        notes.append(
+            "The words could not be set on these pictures: "
+            + ", ".join(unwritten)
+            + ". Set them yourself in the layout."
         )
     if left_items:
         rest = round(per_picture * len(left_items))
@@ -881,9 +1017,9 @@ async def execute(
                 "reused": len(request.items) - len(todo),
                 "drawn": drawn,
                 "left": len(left_items),
-                # Left out after their redraws (writing in the picture), and
-                # kept though their check said they miss their item.
-                "left_out": len(omitted),
+                # Kept though they carry false letters, or their check said
+                # they miss their item.
+                "marked": len(marked),
                 "unmatched": len(mismatched),
                 "seconds": round(time.monotonic() - started, 1),
                 "estimate": round(estimate, 1),
@@ -926,11 +1062,12 @@ PLAN_SYSTEM = (
     "(the word or name as the file shows it, in the person's language) and a "
     "description in English of what it shows, concrete and visual, in at "
     "most 25 words, describing the subject only, never writing (titles, dates "
-    "and names belong to the file's text, not to the picture); text holds "
-    "words to show inside the picture only when the person asks for words in "
-    "the picture, else it is empty; shape is the width:height the picture must "
+    "and names belong to the file's text, not to the picture) nor the printed "
+    "thing it is for; text holds "
+    "the words to set on the picture, one entry per line, only when the person "
+    "asks for words on the picture itself, else it is empty; shape is the width:height the picture must "
     "fill, between 1:2 and 2:1 (empty when nothing says it). Reply with "
-    'JSON only: {"pictures": [{"label": "...", "description": "...", "text": "", "shape": ""}], '
+    'JSON only: {"pictures": [{"label": "...", "description": "...", "text": [], "shape": ""}], '
     '"style": "one shared look in English, or empty", "emoji_requested": false}'
     ", at most 16 pictures."
 )
