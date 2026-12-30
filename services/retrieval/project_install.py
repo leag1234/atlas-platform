@@ -92,6 +92,58 @@ def allow_forge_connector(dsn: str, connector_id: str) -> None:
             )
 
 
+def set_turn_cost(dsn: str, eur: float) -> tuple[float, int]:
+    """Operator only: what one Work turn may spend, on the installation and on
+    the organizations that follow it. Returns the previous limit and how many
+    organizations changed.
+
+    The limit is held in three places and the lowest wins: this ceiling, each
+    organization's policy (a copy made at its creation) and ATLAS_CODE_COST_EUR.
+    An organization whose own limit differs from the installation's chose it:
+    it is left alone. Repeatable: the same value again changes nothing.
+    """
+    with psycopg.connect(dsn) as db:
+        operator = db.execute(
+            "SELECT rolsuper FROM pg_roles WHERE rolname=current_user"
+        ).fetchone()
+        if operator is None or not operator[0]:
+            raise ValueError("Changing a ceiling requires the database operator")
+        row = db.execute(
+            "SELECT initial_org,initial_admin,ceilings FROM atlas_projects.installation FOR UPDATE"
+        ).fetchone()
+        if row is None:
+            raise ValueError("Project installation is required")
+
+        def limited(policy: dict[str, Any]) -> dict[str, Any]:
+            turn = {**policy["quotas"]["per_turn"], "cost_eur": eur}
+            changed = {**policy, "quotas": {**policy["quotas"], "per_turn": turn}}
+            Policy.model_validate(changed)
+            return changed
+
+        previous = float(row[2]["quotas"]["per_turn"]["cost_eur"])
+        if previous == eur:
+            return previous, 0
+        changed = 0
+        for org, policy in db.execute(
+            "SELECT org_id,policy FROM atlas_projects.organizations FOR UPDATE"
+        ).fetchall():
+            if float(policy["quotas"]["per_turn"]["cost_eur"]) == previous:
+                db.execute(
+                    "UPDATE atlas_projects.organizations SET policy=%s,revision=revision+1 WHERE org_id=%s",
+                    (Jsonb(limited(policy)), org),
+                )
+                changed += 1
+        db.execute(
+            "UPDATE atlas_projects.installation SET ceilings=%s",
+            (Jsonb(limited(row[2])),),
+        )
+        db.execute(
+            "INSERT INTO atlas_projects.audit(org_id,id,member_id,project_id,kind) VALUES(%s,%s,%s,NULL,'installation_turn_cost_changed')",
+            (row[0], str(uuid4()), row[1]),
+        )
+    return previous, changed
+
+
 def upgrade_work(dsn: str) -> None:
     """Operator-only repeatable upgrade of an existing installation."""
     with psycopg.connect(dsn) as db:
@@ -227,6 +279,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--upgrade-work", action="store_true")
     parser.add_argument("--allow-forge-connector")
+    parser.add_argument("--turn-cost-eur", type=float)
     parser.add_argument("--name")
     parser.add_argument("--admin-subject")
     parser.add_argument("--policy", type=Path)
@@ -236,6 +289,12 @@ def main() -> None:
         allow_forge_connector(
             os.environ["ATLAS_RETRIEVAL_DSN"], args.allow_forge_connector
         )
+        return
+    if args.turn_cost_eur is not None:
+        previous, changed = set_turn_cost(
+            os.environ["ATLAS_RETRIEVAL_DSN"], args.turn_cost_eur
+        )
+        print(json.dumps({"previous_eur": previous, "organizations_changed": changed}))
         return
     if args.upgrade_work:
         upgrade_work(os.environ["ATLAS_RETRIEVAL_DSN"])
