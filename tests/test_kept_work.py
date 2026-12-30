@@ -21,6 +21,7 @@ from services.orchestrator import (
     examiner,
     examiner_govern,
     examiner_turn,
+    file_states,
     kept_work,
     turn_end,
     work_save,
@@ -164,35 +165,39 @@ class StoppedTurnTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(outcome.world.posted, [])
                 self.assertEqual(outcome.world.project, PROJECT)
                 self.assertNotIn("Project file updated", outcome.item.reponse)
-                self.assertNotIn("Changes kept", outcome.item.reponse)
+                self.assertNotIn("The change is kept", outcome.item.reponse)
                 if cut:
                     # Nobody judged it and nothing is applied: the turn failed,
                     # and its answer says what is not saved.
                     self.assertEqual(outcome.world.terminal, "failed")
                     reply = code_mode.work_failure_reply(outcome.item, "en") or ""
-                    self.assertIn("Not saved (approval denied or expired)", reply)
+                    self.assertIn("This change was declined", reply)
                     self.assertIn("the budget limit for this turn", reply)
                 else:
-                    self.assertIn(
-                        "Not applied to the project: ferry.py, buoy.py",
-                        outcome.item.reponse,
-                    )
+                    for name in PROJECT:
+                        self.assertEqual(outcome.item.reponse.count(f"[{name}]"), 1)
+                    self.assertIn("This change was declined", outcome.item.reponse)
 
     async def test_an_answer_that_does_not_come_keeps_the_changes(self) -> None:
         outcome = await stopped(stop="cost", answers=["expired", "expired"])
         self.assertEqual(outcome.world.posted, [])
-        self.assertIn(
-            "Changes kept, not applied yet: `ferry.py`, `buoy.py`.",
-            outcome.item.reponse,
-        )
+        # One line for each file: what stands, and what to ask.
+        lines = [
+            line for line in outcome.item.reponse.split("\n") if "Not saved" in line
+        ]
+        self.assertEqual(len(lines), 2)
+        for name, line in zip(PROJECT, lines, strict=True):
+            self.assertIn(f"[{name}](", line)
+            self.assertIn("expired without an answer", line)
+            self.assertIn("The change is kept: ask Atlas to propose it again.", line)
 
     async def test_no_time_left_to_ask(self) -> None:
         outcome = await stopped(stop="wall_clock", wall_seconds=60, cut=2)
         self.assertEqual(outcome.world.approvals, [])
         self.assertEqual(outcome.world.terminal, "failed")
         reply = code_mode.work_failure_reply(outcome.item, "en") or ""
-        self.assertIn("Changes kept, not applied yet", reply)
-        self.assertNotIn("denied or expired", reply)
+        self.assertIn("before your approval could be asked", reply)
+        self.assertNotIn("expired", reply)
 
     async def test_nobody_attends_the_turn(self) -> None:
         """Behind the chat the overwrite is approved on the person's behalf, a
@@ -212,8 +217,8 @@ class StoppedTurnTests(unittest.IsolatedAsyncioTestCase):
         (approval,) = outcome.world.approvals
         self.assertEqual(approval["effects"]["path"], BUOY)
         self.assertEqual(outcome.world.posted, [(BUOY, NEW_BUOY)])
-        self.assertIn("Not proposed: `ferry.py`.", outcome.item.reponse)
-        self.assertNotIn("denied or expired", outcome.item.reponse)
+        self.assertIn("Not proposed: [ferry.py](", outcome.item.reponse)
+        self.assertNotIn("Not saved", outcome.item.reponse)
 
     async def test_the_same_when_no_examiner_runs(self) -> None:
         outcome = await run_turn(
@@ -307,7 +312,7 @@ class ResumedTurnTests(unittest.IsolatedAsyncioTestCase):
                         str(message["content"]) for message in two.rounds[0]
                     )
                     self.assertIn("previous_turn_stopped_because", state)
-                    self.assertNotIn("Changes kept", two.item.reponse)
+                    self.assertNotIn("The change is kept", two.item.reponse)
 
     async def test_what_the_person_declined_is_said_and_not_put_back(self) -> None:
         one, two = await self.twice(
@@ -339,7 +344,7 @@ class ResumedTurnTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(two.world.approvals, [])
         self.assertEqual(two.calls(examiner.GRADE_SYS), [])
-        self.assertIn("Changes kept, not applied yet", two.item.reponse)
+        self.assertIn("The change is kept", two.item.reponse)
         # And the turn after that one still finds them.
         with tempfile.TemporaryDirectory() as folder:
             three = await self.resume(
@@ -370,7 +375,7 @@ class ResumedTurnTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [approval["effects"]["path"] for approval in two.world.approvals], [BUOY]
         )
-        self.assertIn("Not proposed: `ferry.py`.", two.item.reponse)
+        self.assertIn("Not proposed: [ferry.py](", two.item.reponse)
 
 
 class RealSession(sessions.SessionCase):
@@ -415,6 +420,10 @@ class RealSession(sessions.SessionCase):
         )
         await self.execution.snapshot(self.workspace)
         await kept_work.begin(self.execution, self.workspace, self.tools, earlier)
+
+    def lines(self) -> str:
+        """What the answer says of the files, from the report."""
+        return file_states.lines(self.report, self.tools, "o", "p", "en")
 
     async def closed(self) -> None:
         await self.workspace._docker([], self.workspace.carry_script(None), b"", 30)
@@ -516,7 +525,7 @@ class SessionTests(RealSession):
         ):
             await self.ended()
         self.assertEqual(self.project.files[sessions.TABLE], [sessions.FOUR])
-        self.assertIn("Changes kept", kept_work.lines(self.report, "en"))
+        self.assertIn("The change is kept", self.lines())
 
     async def test_a_manifest_a_command_wrote_is_only_data(self) -> None:
         entry = dict(
@@ -546,7 +555,7 @@ class ChatSessionTests(RealSession):
         self.assertEqual(
             self.project.files[sessions.TABLE], [sessions.FOUR, sessions.FIVE]
         )
-        self.assertEqual(kept_work.lines(self.report, "en"), "")
+        self.assertNotIn("Not saved", self.lines())
 
 
 class CutAnswerTests(unittest.IsolatedAsyncioTestCase):

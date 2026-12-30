@@ -1188,13 +1188,18 @@ async def save_modified_files(
             note_change(report, entry, content, "post_failed", path=path)
             continue
         note_change(report, entry, content, "", path=path)
-        # A new version is not a publication receipt: it is reported on its own.
+        # The store made a deliverable of what the turn saved
+        # (ProjectFiles.deliver_saved): the answer links it like a publication.
+        delivered = version.get("deliverable")
+        if isinstance(delivered, dict):
+            report.setdefault("receipts", []).append(delivered)
         report.setdefault("saved_modified", []).append(
             {
                 "path": str(file["relative_path"]),
                 "folder_id": str(file["folder_id"]),
                 "file_id": str(file["id"]),
                 "file_version_id": version["id"],
+                "delivered": isinstance(delivered, dict),
             }
         )
 
@@ -1340,14 +1345,13 @@ SAVED = {
     "es": "Archivo del proyecto actualizado: ",
     "it": "File del progetto aggiornato: ",
 }
-NOT_SAVED = {
-    "fr": "Non enregistrés (approbation refusée ou expirée) : ",
-    "de": "Nicht gespeichert (Freigabe abgelehnt oder abgelaufen): ",
-    "es": "No guardados (aprobación denegada o caducada): ",
-    "it": "Non salvati (approvazione negata o scaduta): ",
+# A file the project holds, given as it is (exact_files.py).
+GIVEN = {
+    "fr": "Fichier du projet : ",
+    "de": "Projektdatei: ",
+    "es": "Archivo del proyecto: ",
+    "it": "File del progetto: ",
 }
-
-
 UNCHANGED = {
     "fr": "Fichier du projet (déjà à jour) : ",
     "de": "Projektdatei (bereits aktuell): ",
@@ -1359,13 +1363,18 @@ UNCHANGED = {
 def project_file_lines(
     report: dict[str, Any], org: str, project: str, lang: str
 ) -> str:
-    """Links to the project files a turn changed, or wrote again unchanged."""
+    """Links to the project files a turn changed, wrote again unchanged, or
+    gave as they are. One the store made a deliverable of (delivered) has its
+    own links and card."""
     text = ""
     for key, labels, default in (
         ("saved_modified", SAVED, "Project file updated: "),
         ("unchanged", UNCHANGED, "Project file (already up to date): "),
+        ("given", GIVEN, "Project file: "),
     ):
         for entry in report.get(key, []):
+            if entry.get("delivered"):
+                continue
             text += (
                 "\n\n"
                 + labels.get(lang, default)
@@ -1373,20 +1382,3 @@ def project_file_lines(
                 + f"/files/{entry['file_id']}/content?version={entry['file_version_id']})"
             )
     return text
-
-
-def not_saved_paths(report: dict[str, Any], tools: Any) -> list[str]:
-    """The files of a turn left unsaved: workspace files whose overwrite was not
-    approved, then delivered files whose new version the person declined in
-    project mode (project_document_tools.publish_revision). The answer names
-    them after not_saved_line."""
-    return [
-        str(entry.get("path", ""))
-        for entry in report.get("not_saved", [])
-        if isinstance(entry, dict)
-        and not kept_work.said_apart(str(entry.get("reason")))
-    ] + list(getattr(tools, "not_published", None) or [])
-
-
-def not_saved_line(lang: str) -> str:
-    return "\n\n" + NOT_SAVED.get(lang, "Not saved (approval denied or expired): ")
