@@ -74,6 +74,19 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(efforts["glm-5.2"], "medium")
         self.assertEqual(efforts["qwen3.5-397b-a17b"], "none")
 
+    def test_a_setting_without_quotes_reads_the_same(self) -> None:
+        # An instance's settings file refuses quotes and braces.
+        pairs = "glm-5.2=medium, qwen3.5-397b-a17b=low"
+        with patch.dict(os.environ, configured({}), clear=True):
+            os.environ["ATLAS_REASONING_EFFORTS"] = pairs
+            efforts = ServerlessPolicy().efforts
+            self.assertEqual(efforts["glm-5.2"], "medium")
+            self.assertEqual(efforts["qwen3.5-397b-a17b"], "low")
+            for wrong in ("glm-5.2", "glm-5.2=much"):
+                os.environ["ATLAS_REASONING_EFFORTS"] = wrong
+                with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                    ServerlessPolicy()
+
     def test_preset_and_routing_capability_sources(self) -> None:
         hetzner = dict(presets()["hetzner"])
         hetzner["reasoning_efforts"] = {"Qwen/Qwen3.8-27B": "low"}
