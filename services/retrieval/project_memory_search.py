@@ -96,10 +96,15 @@ def search(
             and files.scope.project_data["state"] == "active"
         )
         chunks = []
+        # The index of a source holds all its passages with their vectors: read
+        # once per source. Read for each passage, a workbook of a few hundred
+        # passages kept the project store for tens of seconds.
+        records: dict[str, dict[str, Any]] = {}
+        positions: dict[str, dict[str, int]] = {}
         for key, value in values.items():
             is_memory = "kind" in value
             parent = value["id"] if is_memory else value["version_id"]
-            record = documents.derived(parent)
+            record = records.get(parent) or documents.derived(parent)
             if is_memory and not record:
                 record = dict(
                     files.new(),
@@ -129,7 +134,10 @@ def search(
                         "UPDATE atlas_projects.resources SET data=%s WHERE org_id=%s AND project_id=%s AND id=%s",
                         (Jsonb(record), files.org, files.project, record["id"]),
                     )
-            position = next(i for i, p in enumerate(parts) if p["chunk_id"] == key)
+            if parent not in records:
+                records[parent] = record
+                positions[parent] = {p["chunk_id"]: i for i, p in enumerate(parts)}
+            position = positions[parent][key]
             chunks.append(
                 Chunk(
                     chunk_id=hashlib.sha256(key.encode()).hexdigest(),

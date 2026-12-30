@@ -469,15 +469,15 @@ class Transcript:
             if p["file_id"] != instructions["file_id"]
             and (not selected or p["version_id"] in selected)
         ]
-        permitted_passages = []
-        for passage in passages:
+        permitted = set()
+        for version_id in {p["version_id"] for p in passages}:
             try:
-                self.check_sources([passage["version_id"]])
-                permitted_passages.append(passage)
+                self.check_sources([version_id])
+                permitted.add(version_id)
             except ProjectError as exc:
                 if exc.status not in {403, 404, 409}:
                     raise
-        passages = permitted_passages
+        passages = [p for p in passages if p["version_id"] in permitted]
         words = set(query.casefold().split())
         passages.sort(
             key=lambda p: (
