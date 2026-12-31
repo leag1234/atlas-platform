@@ -78,8 +78,31 @@ class ActivityTests(ProjectConversationTests):
         reply = self.broker("finish", body, key="turn")
         self.assertEqual(reply.status_code, 200, reply.text)
         (row,) = self.activity()
-        self.assertEqual(row["error"], "quota_exceeded")
+        self.assertEqual((row["error"], row["limited"]), ("quota_exceeded", True))
         self.assertEqual(row["situation"], "over_budget")
+
+    def test_a_ceiling_of_the_turn_is_told_from_a_fault(self) -> None:
+        from services.orchestrator.project_transcript import work_error
+
+        steps = dict(measured="40", limit="40", unit="steps")
+        for number, (category, limited) in enumerate(
+            (("repeated_failure", False), ("tool_error", False), ("step_limit", True))
+        ):
+            key, self.turn_id = f"turn-{number}", str(uuid4())
+            self.begin(key=key)
+            body = dict(
+                self.finish_body(),
+                state="failed",
+                content_refs=[],
+                error=work_error(dict(steps, category=category), "It stopped."),
+            )
+            reply = self.broker("finish", body, key=key)
+            self.assertEqual(reply.status_code, 200, reply.text)
+            row = self.activity()[0]
+            self.assertEqual(
+                (row["error"], row["limited"], row["situation"]),
+                ("invalid_request", limited, "failed"),
+            )
 
     def test_situations(self) -> None:
         now = clock()

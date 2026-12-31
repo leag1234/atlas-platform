@@ -317,12 +317,22 @@ class LedProjectTests(SupervisionTests):
             waiting=[],
             scheduled=False,
             error=None,
+            limited=False,
         )
         now = clock()
         step = supervision.decide(row, supervision.fresh("t"), now, True)
         self.assertEqual(step and step.act, "relaunch")
         step = supervision.decide(row, supervision.fresh("t"), now)
         self.assertEqual(step and step.act, "tell")
+        # Whatever the ceiling: the steps or the time of one turn, as its cost.
+        row.update(situation="failed", error="invalid_request", limited=True)
+        step = supervision.decide(row, supervision.fresh("t"), now, True)
+        self.assertEqual(step and step.act, "relaunch")
+        for changes, led in ((dict(limited=False), True), ({}, False)):
+            step = supervision.decide(
+                {**row, **changes}, supervision.fresh("t"), now, led
+            )
+            self.assertEqual(step and step.act, "tell")
 
     def test_the_person_s_message_ends_what_was_led(self) -> None:
         self.led()

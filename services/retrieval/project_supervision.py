@@ -141,7 +141,7 @@ def decide(
         return None
     if kind == "stalled" or kind == "over_budget" and not led:
         return Step("tell", kind, key)
-    if kind == "over_budget":
+    if led and (kind == "over_budget" or kind == "failed" and row["limited"]):
         # The turn's own ceiling, not the project's: the work goes on in another.
         again = kept["relaunches"] < RELAUNCHES
         return Step("relaunch" if again else "tell", kind, key)

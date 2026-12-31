@@ -33,6 +33,7 @@ class DecideTests(unittest.TestCase):
             waiting=[],
             scheduled=False,
             error=None,
+            limited=False,
             updated_at=(clock() - LATER).isoformat(),
         )
         return {**value, **changes}

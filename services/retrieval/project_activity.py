@@ -136,7 +136,8 @@ def row_view(
     usage = row["usage"] or turn.get("usage") or {}
     plan = [item for item in row["plan"] or [] if isinstance(item, dict)]
     place = (scope.identity.org, row["project_id"])
-    progress, error = turn["updated_at"], None
+    # limited: a ceiling of the turn itself stopped it, and its error measures it.
+    progress, error, limited = turn["updated_at"], None, False
     if turn["state"] == "running":
         step = scope.db.execute(
             "SELECT data->>'timestamp' AS at FROM atlas_projects.ledger_events WHERE org_id=%s AND project_id=%s AND data->>'request_id'=%s ORDER BY seq DESC LIMIT 1",
@@ -145,11 +146,12 @@ def row_view(
         progress = max(turn["created_at"], step["at"] or "") if step else progress
     elif turn["state"] == "failed":
         ended = scope.db.execute(
-            "SELECT data->'error'->>'error' AS code FROM atlas_projects.transcript_progress WHERE org_id=%s AND project_id=%s AND turn_id=%s AND data->>'type'='error' ORDER BY seq DESC LIMIT 1",
+            "SELECT data->'error'->>'error' AS code,data->'error'->'measurements' AS measured FROM atlas_projects.transcript_progress WHERE org_id=%s AND project_id=%s AND turn_id=%s AND data->>'type'='error' ORDER BY seq DESC LIMIT 1",
             (*place, row["id"]),
         ).fetchone()
         # A turn whose process disappeared left no error of its own.
         error = ended["code"] if ended else "interrupted"
+        limited = bool(ended and ended["measured"])
     value = dict(
         project_id=str(row["project_id"]),
         project_name=row["project_name"],
@@ -162,6 +164,7 @@ def row_view(
         updated_at=turn["updated_at"],
         progress_at=progress,
         error=error,
+        limited=limited,
         waiting=waiting.get(conversation, []),
         # The turn ended on a question or a plan (waits_for_person.py): said to
         # the person; the supervisor still reads how it ended.
