@@ -660,6 +660,11 @@ async def _turn(
 
     def before_final(executed: list[str]) -> str | None:
         nonlocal skill_reminded
+        from services.orchestrator.connectors import left_undone_there
+
+        undone = left_undone_there(tools, executed)
+        if undone is not None:
+            return undone
         step = guard.next_step(RUN_TOOL, executed) if guard is not None else None
         if step is not None:
             skill_reminded = True
@@ -1855,6 +1860,7 @@ async def process_work(
             if not request._api_key_request:
                 tools.connectors = await prepare_connectors(request)
             if tools.connectors is not None:
+                tools.connectors.their_side = remote_turn
                 tools.selection.add_connectors(tools.connectors)
             from services.orchestrator.skill_tools import SkillTools
 

@@ -802,6 +802,7 @@ class RegistryTests(unittest.TestCase):
                         dict(type="text", text="The handbook update was published.")
                     ]
                 ),
+                acted=True,
             ),
         )
         self.assertEqual(

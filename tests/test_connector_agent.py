@@ -1016,10 +1016,12 @@ class BrokerTests(unittest.TestCase):
         # The first click runs the action itself: no permission to open before.
         self.assertEqual(decide(first, allow=True, always=True)["trust"], "untrusted")
         self.assertEqual(self.computer.calls()[-1]["name"], "send_letter")
+        # A receipt says that a call acted there; a reading call has none.
+        self.assertNotIn("acted", asked("find_notes", words="x"))
         # Another card that waited still holds, and "always" was for one tool.
         self.assertEqual(decide(second, allow=True)["trust"], "untrusted")
         self.assertEqual(self.computer.calls()[-1]["name"], "shred_note")
-        self.assertEqual(asked("send_letter", **letters)["trust"], "untrusted")
+        self.assertIs(asked("send_letter", **letters)["acted"], True)
         self.assertEqual(asked("shred_note", id="8")["state"], "approval_required")
         # A refusal remembers nothing.
         self.ok(
