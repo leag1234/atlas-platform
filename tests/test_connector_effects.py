@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -39,8 +40,6 @@ def group(**fields: Any) -> dict[str, Any]:
 
 
 def reply(entries: list[dict[str, Any]]) -> dict[str, Any]:
-    import json
-
     return {"text": json.dumps({"tools": entries})}
 
 
@@ -91,6 +90,38 @@ class Settle(unittest.IsolatedAsyncioTestCase):
             )
             with patch.object(connector_effects, "_complete", mock):
                 await connector_effects.settle(client, [group()])
+        self.assertEqual(client.calls, [])
+
+    async def test_a_server_with_many_tools_is_judged_in_whole_parts(self) -> None:
+        client = Client()
+        tools = [
+            dict(tool(f"tool{n}"), description="d" * 900, inputSchema={"n": "x" * 600})
+            for n in range(30)
+        ]
+        huge = dict(tool("huge"), inputSchema={"properties": {"a": "y" * 9000}})
+        seen: list[str] = []
+
+        async def model(payload: dict[str, Any]) -> dict[str, Any]:
+            text = payload["messages"][1]["content"]
+            names = [entry["name"] for entry in json.loads(text)]
+            seen.extend(names)
+            self.assertLess(len(text), 2 * connector_effects.PART_CHARACTERS)
+            return reply([dict(name=name, reads_only=True) for name in names])
+
+        with patch.object(connector_effects, "_complete", model):
+            await connector_effects.settle(client, [group(tools=[*tools, huge])])
+        names = [*(f"tool{n}" for n in range(30)), "huge"]
+        self.assertCountEqual(seen, names)
+        self.assertEqual(client.calls[0][1]["read_tools"], sorted(names))
+
+    async def test_one_part_without_an_answer_judges_nothing(self) -> None:
+        client = Client()
+        tools = [dict(tool(f"tool{n}"), description="d" * 1000) for n in range(12)]
+        good = reply([dict(name="tool0", reads_only=True)])
+        with patch.object(
+            connector_effects, "_complete", AsyncMock(side_effect=[good, {"text": ""}])
+        ):
+            await connector_effects.settle(client, [group(tools=tools)])
         self.assertEqual(client.calls, [])
 
     async def test_doubt_is_a_change(self) -> None:
