@@ -46,6 +46,8 @@ ANSWERS = 2
 TURNS_PER_DAY = 10
 EVENT_EUR = Decimal("0.01")
 DAY_EUR = Decimal("0.10")
+# What the journal keeps of an entry: all the points of a review fit.
+DETAIL_CHARACTERS = 8000
 JOURNAL = 100
 # Model questions started in one pass; the others wait for the next minute.
 JOBS = 5
@@ -285,7 +287,7 @@ class Supervision:
                 turn_id=turn or row["turn_id"],
                 kind=kind,
                 state=state,
-                detail=detail[:600],
+                detail=detail[:DETAIL_CHARACTERS],
                 cost_eur=cost,
                 read=kind != "tell",
             )

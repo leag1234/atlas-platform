@@ -17,8 +17,14 @@ PAGE = examiner.Delivered("garden.html", b"<title>Garden</title><div class=bed><
 class Model:
     """Answers by role; a judge's answer may depend on what it was sent."""
 
-    def __init__(self, critic_says: list[Any], reader_says: dict[str, list[Any]]):
+    def __init__(
+        self,
+        critic_says: list[Any],
+        reader_says: dict[str, list[Any]],
+        suspects: Any = (),
+    ):
         self.critic_says, self.reader_says = critic_says, reader_says
+        self.suspects = suspects
         self.sent: list[str] = []
 
     async def complete(
@@ -29,6 +35,8 @@ class Model:
         self.sent.append(messages[-1]["content"])
         if messages[0]["content"] == critic.CRITIC:
             value = self.critic_says.pop(0)
+        elif messages[0]["content"] == critic.SUSPECT:
+            value = {"suspects": self.suspects}
         else:
             asked = messages[1]["content"]
             value = next(
@@ -177,7 +185,7 @@ class CriticTests(unittest.TestCase):
         self.assertEqual(
             [len(steps) for steps, _ in browser.calls if steps], [10, 20, 30, 10]
         )
-        self.assertIn("opened as new", model.sent[-1])
+        self.assertTrue(any("opened as new" in text for text in model.sent))
 
     def test_known_points_are_tried_again_without_a_new_look(self) -> None:
         first = critic.Defect(
@@ -190,6 +198,25 @@ class CriticTests(unittest.TestCase):
         report = review(model, Browser(), known=[first])
         self.assertEqual([item.finding for item in report.defects], ["works"])
         self.assertEqual(first.finding, "stands")
+
+    def test_what_is_read_in_the_source_is_tried_like_the_rest(self) -> None:
+        report = {"disappoints": [defect("Roses fade")], "level": "Fair."}
+        readers = {
+            "Roses": [use("Roses"), {"finding": "works", "shown": "+ Roses planted"}],
+            "Water": [
+                use("Pump"),
+                {"finding": "stands", "shown": "+ Pump planted", "cause": "No tank"},
+            ],
+        }
+        model = Model([use("Beds"), report], readers, [defect("Water runs out")])
+        read = review(model, Browser())
+        self.assertEqual([item.what for item in read.standing()], ["Water runs out"])
+        asked = next(text for text in model.sent if "ALREADY REPORTED" in text)
+        self.assertIn("- Roses fade", asked)
+        self.assertIn("<div class=bed>", asked)
+        # A review that was only half made is no proof that all is well.
+        model = Model([use("Beds"), {"disappoints": []}], {}, "none")
+        self.assertFalse(review(model, Browser()).completed)
 
     def test_a_critic_that_cannot_finish_says_nothing_of_the_product(self) -> None:
         class Silent(Model):

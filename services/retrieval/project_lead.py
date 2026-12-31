@@ -36,7 +36,7 @@ from services.retrieval.project_files import ProjectFiles
 from services.retrieval.project_store import Scope
 
 # What one review may cost, charged to the person's day like a turn.
-REVIEW_EUR = Decimal("1.00")
+REVIEW_EUR = Decimal("1.50")
 # Corrections in a row that solve nothing.
 IDLE = 2
 # Looks in a row that prove nothing important before the person is told it is ready.
@@ -77,7 +77,7 @@ class Reviewed(BaseModel):
     conversation_id: UUID
     turn_id: UUID
     completed: bool
-    points: list[Point] = Field(default_factory=list, max_length=8)
+    points: list[Point] = Field(default_factory=list, max_length=16)
     reason: str = Field(default="", max_length=100)
     cost_eur: float = Field(default=0, ge=0, allow_inf_nan=False)
     # The stage these files deliver and the one after it, as the review read them.
