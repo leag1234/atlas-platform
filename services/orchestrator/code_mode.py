@@ -2228,6 +2228,13 @@ async def process_work(
                             request.lang,
                         ),
                     )
+                    if not tool_failure:
+                        # The turn's own ceiling, as the loop measured it.
+                        item.work_failure |= {
+                            name: str(value)
+                            for name, value in result.limit_stop.items()
+                            if name in {"measured", "limit", "unit"}
+                        }
                 item.reponse += "\n\nWork failed: " + reason
             saved = (
                 saved_first

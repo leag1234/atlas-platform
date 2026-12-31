@@ -101,6 +101,22 @@ def answer_content(text: str) -> str:
     return "\n".join(lines).strip()
 
 
+def work_error(failure: dict[str, str], message: str) -> dict[str, object]:
+    """How a stopped Work turn is stored. A ceiling of the turn itself is measured
+    there: the work can go on in another turn, the request was not at fault."""
+    from services.orchestrator.code_tools import measurement
+
+    limited = "limit" in failure and failure["category"] in {
+        "step_limit",
+        "time_limit",
+        "budget",
+    }
+    measured = measurement(dict(failure)) if limited else None
+    return ProjectError(
+        422, "invalid_request", message, measurements=[measured] if measured else None
+    ).body
+
+
 def failure_message(item: Interaction, lang: str) -> str:
     """The message stored with a failed turn's error.
 
@@ -856,7 +872,7 @@ async def process_scoped_project(request: ChatRequest, item: Interaction) -> Non
                 item.reponse = temporarily_unavailable(scoped.lang)
             message = known or failure_message(item, scoped.lang)
             if item.work_failure:
-                error = ProjectError(422, "invalid_request", message).body
+                error = work_error(item.work_failure, message)
             else:
                 # No known reason: the model or a dependency failed. Say so, never
                 # as a malformed request, and let the client retry the turn.
