@@ -23,7 +23,7 @@ from typing import Any, TYPE_CHECKING
 from uuid import UUID, uuid4
 
 from services.retrieval.project_identity import ProjectError
-from services.runner.connector_gateway import tools_digest
+from services.runner.connector_gateway import server_notes, tools_digest
 
 if TYPE_CHECKING:
     from services.retrieval.connector_service import Service
@@ -243,13 +243,24 @@ class Agents:
             self.service.validated_tools, listed.get("tools")
         )
         digest = tools_digest(tools)
+        # Absent from a computer paired before the gateway sent it.
+        notes = server_notes(listed.get("instructions"))
         saved = self.tools(connector["id"])
         if not saved.get("digest") or saved["digest"] == digest:
-            saved = dict(tools=tools, digest=digest, pending=None, checked_at=now())
+            saved = dict(
+                tools=tools,
+                digest=digest,
+                instructions=notes,
+                pending=None,
+                checked_at=now(),
+            )
             state = "connected"
         else:
             # A different list waits for the member's word before any call.
-            saved = dict(saved, pending=dict(tools=tools, digest=digest))
+            saved = dict(
+                saved,
+                pending=dict(tools=tools, digest=digest, instructions=notes),
+            )
             state = "tools_changed"
         self.store.put(self.org, "tools", self.member, connector["id"], saved)
         return state
@@ -277,7 +288,12 @@ class Agents:
             "tools",
             self.member,
             connector["id"],
-            dict(tools=pending["tools"], digest=pending["digest"], pending=None),
+            dict(
+                tools=pending["tools"],
+                digest=pending["digest"],
+                instructions=pending.get("instructions", ""),
+                pending=None,
+            ),
         )
 
     async def forget(self, connector: Json) -> None:

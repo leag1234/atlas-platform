@@ -89,7 +89,7 @@ class LevelModelTests(unittest.TestCase):
         for capability in ("inference", "vision", "ocr", "web_search", "embeddings"):
             self.assertTrue(privacy.allows(capability))
             privacy.require_shared(capability)
-        tools = [{"function": {"name": n}} for n in ("web_search", "mcp_x", "calc")]
+        tools = [{"function": {"name": n}} for n in ("web_search", "mcp_call", "calc")]
         self.assertEqual(privacy.allowed_tools(tools), tools)
         self.assertFalse(privacy.owned_only())
 
@@ -115,7 +115,7 @@ class LevelModelTests(unittest.TestCase):
             privacy.require_shared("currency_rates")
             tools = [
                 {"function": {"name": n}}
-                for n in ("web_search", "web_fetch", "web_images", "mcp_notes")
+                for n in ("web_search", "web_fetch", "web_images", "mcp_call")
             ] + [{"function": {"name": "currency_convert"}}, {"name": "calc"}]
             return {
                 "refused": refused,
@@ -127,7 +127,7 @@ class LevelModelTests(unittest.TestCase):
         result = at("enhanced", check)
         self.assertTrue(result["owned_only"])
         self.assertEqual(result["headers"], {"X-Atlas-Privacy": "enhanced"})
-        self.assertEqual(result["tools"], ["mcp_notes", "currency_convert", "calc"])
+        self.assertEqual(result["tools"], ["mcp_call", "currency_convert", "calc"])
         inference = result["refused"]["inference"]
         self.assertEqual(inference.code, "enhanced_privacy_unavailable")
         self.assertEqual(inference.status, 403)

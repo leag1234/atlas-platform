@@ -32,6 +32,8 @@ PROTOCOL = "2025-11-25"
 REQUEST_LIMIT = 64 * 1024
 RESPONSE_LIMIT = 256 * 1024
 DEADLINE_S = 30.0
+# Characters kept of what a server says about its own use.
+NOTES_LIMIT = 2048
 KINDS = ("forbid", "one_of", "addresses")
 METHODS = ("tools/list", "tools/call")
 
@@ -45,6 +47,20 @@ class Refused(Exception):
 
 
 # ---- Policy: shared with the Atlas broker (services/retrieval/connector_service.py)
+
+
+def server_notes(value: Any) -> str:
+    """What an MCP server says about its own use (`instructions` of initialize),
+    as bounded text: data about the connector, never an authority."""
+    if not isinstance(value, str):
+        return ""
+    text = "".join(
+        character if character.isprintable() or character in "\n\t" else " "
+        for character in value
+    ).strip()
+    if len(text) <= NOTES_LIMIT:
+        return text
+    return text[:NOTES_LIMIT].rstrip() + "…"
 
 
 def tools_digest(tools: List[Dict[str, Any]]) -> str:
@@ -329,8 +345,8 @@ class Server:
                 raise Refused("connector_server_error")
             return result
 
-    def start(self) -> None:
-        self.request(
+    def start(self) -> Dict[str, Any]:
+        hello = self.request(
             "initialize",
             {
                 "protocolVersion": PROTOCOL,
@@ -339,6 +355,7 @@ class Server:
             },
         )
         self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        return hello
 
     def close(self) -> None:
         try:
@@ -389,11 +406,15 @@ def handle(request: Dict[str, Any]) -> Dict[str, Any]:
     policy = merge(server_policy, local_policy(name))
     server = Server(entry, time.monotonic() + DEADLINE_S)
     try:
-        server.start()
+        hello = server.start()
         tools = listing(server)
         if method == "tools/list":
             # The whole list: Atlas pins it; the policy decides calls, not discovery.
-            return {"tools": tools, "digest": tools_digest(tools)}
+            listed: Dict[str, Any] = {"tools": tools, "digest": tools_digest(tools)}
+            notes = server_notes(hello.get("instructions"))
+            if notes:
+                listed["instructions"] = notes
+            return listed
         expected = request.get("digest")
         if expected != tools_digest(tools):
             raise Refused("connector_tools_changed")

@@ -13,13 +13,12 @@ from unittest.mock import AsyncMock, call, patch
 from uuid import uuid4
 from typing import Any
 
-from services.orchestrator.connectors import Client, Selection
+from services.orchestrator.connectors import FIND, Client, Selection
 from services.orchestrator.api_key_edge import key_call
 from services.orchestrator.cache import Cache
 from services.orchestrator.loop import Call
 from services.orchestrator.mcp_transport import invoke
 from services.orchestrator.tools import Runtime
-from services.orchestrator.work_tool_selection import WorkToolSelection
 from services.retrieval.connector_service import check_references
 
 
@@ -35,7 +34,7 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
         group = dict(
             id=str(uuid4()),
             name="Handbook",
-            tools=[dict(name="read", description="Read", inputSchema={})],
+            tools=[dict(name="read_page", description="Read", inputSchema={})],
         )
         listed = dict(connectors=[group])
         refused = RuntimeError("refused")
@@ -61,8 +60,8 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
                     tools=[dict(type="function", function=dict(name="web_search"))]
                 )
                 selection.bind(model)
-                switch = model.tools[0]["function"]["description"]
-                self.assertEqual("could not be listed" in switch, not tools)
+                said = str(model.tools[-2 if tools else -1]["function"])
+                self.assertEqual("could not be listed" in said, not tools)
                 self.assertIn(
                     "web_search", [tool["function"]["name"] for tool in model.tools]
                 )
@@ -109,9 +108,7 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
             )
             expected = {"error": "insufficient_scope", "missing_scope": "connectors"}
             self.assertEqual(
-                await selection.execute(
-                    Call("switch", "switch_connector_group", "{}"), 1
-                ),
+                await selection.execute(Call("find", FIND, "{}"), 1),
                 expected,
             )
             self.assertEqual(
@@ -120,7 +117,7 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
             with tempfile.TemporaryDirectory() as root:
                 runtime = Runtime(Cache(Path(root) / "cache.sqlite"), Decimal(0))
                 runtime.connectors = selection
-                for name in ("mcp_call", "switch_connector_group", connector_tool):
+                for name in ("mcp_call", FIND, connector_tool):
                     self.assertEqual(
                         await runtime.execute(Call(name, name, "{}"), 1), expected
                     )
@@ -177,14 +174,6 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
             selection = await prepare(request)
             assert selection is not None
             selection.bind(SimpleNamespace(tools=[]))
-            await selection.execute(
-                Call(
-                    "switch",
-                    "switch_connector_group",
-                    json.dumps(dict(group=next(iter(selection.groups)))),
-                ),
-                1,
-            )
             name = next(iter(selection.targets))
             with patch.dict(os.environ, {"ATLAS_CONNECTOR_APPROVAL_WAIT_S": "0.01"}):
                 result = await selection.execute(Call("read", name, "{}"), 1)
@@ -226,15 +215,14 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
         mocked = patch.object(client, "call", call_mock)
         mocked.start()
         self.addCleanup(mocked.stop)
-        selection = Selection(client, [])
-        selection.targets = {"read": ("connector", "search")}
-        selection.model = SimpleNamespace(tools=[{"function": {"name": "read"}}])
+        tool = dict(name="find_page", description="Find", inputSchema={})
+        selection = Selection(client, [dict(id="a", name="Pages", tools=[tool])])
         selection.turn_deadline = time.monotonic() + 2
         sink = AsyncMock()
         token = sink_context.set(sink)
         self.addCleanup(sink_context.reset, token)
         with patch.dict(os.environ, {"ATLAS_CONNECTOR_APPROVAL_WAIT_S": "120"}):
-            result = await selection.execute(Call("read", "read", "{}"), 120)
+            result = await selection.execute(Call("read", "find_page", "{}"), 120)
         self.assertEqual(result, dict(data="document"))
         self.assertEqual(call_mock.await_count, 3)
         self.assertEqual(
@@ -254,102 +242,12 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
         mocked = patch.object(client, "call", call_mock)
         mocked.start()
         self.addCleanup(mocked.stop)
-        selection = Selection(client, [])
-        selection.targets = {"read": ("connector", "search")}
-        selection.model = SimpleNamespace(tools=[{"function": {"name": "read"}}])
+        tool = dict(name="find_page", description="Find", inputSchema={})
+        selection = Selection(client, [dict(id="a", name="Pages", tools=[tool])])
         with patch.dict(os.environ, {"ATLAS_CONNECTOR_APPROVAL_WAIT_S": "0.01"}):
-            result = await selection.execute(Call("read", "read", "{}"), 120)
+            result = await selection.execute(Call("read", "find_page", "{}"), 120)
         self.assertEqual(result, dict(state="approval_timeout"))
         self.assertEqual(call_mock.await_count, 2)
-
-    async def test_invalid_group_arguments_are_safe_tool_errors(self) -> None:
-        selection = Selection(Client("member", str(uuid4())), [])
-        selection.bind(SimpleNamespace(tools=[]))
-        for arguments in ("{", "[]", "null", '{"group":[]}', '{"group":"missing"}'):
-            result = await selection.execute(
-                Call("1", "switch_connector_group", arguments), 1
-            )
-            self.assertEqual(result, dict(error="invalid_connector_group"))
-
-    async def test_chat_groups_cap_focus_and_unselected_denial(self) -> None:
-        identifier = str(uuid4())
-        client = Client("member", str(uuid4()))
-        call_mock = AsyncMock(return_value=dict(data="document"))
-        mocked = patch.object(client, "call", call_mock)
-        mocked.start()
-        self.addCleanup(mocked.stop)
-        selection = Selection(
-            client,
-            [
-                dict(
-                    id=identifier,
-                    name="Handbook",
-                    tools=[
-                        dict(
-                            name=f"read_{i}",
-                            description="Read documents",
-                            inputSchema=dict(type="object"),
-                        )
-                        for i in range(15)
-                    ],
-                )
-            ],
-        )
-        model = SimpleNamespace(
-            tools=[dict(type="function", function=dict(name="mcp_call"))]
-        )
-        selection.bind(model)
-        key = next(iter(selection.groups))
-        last = selection.groups[key][-1]
-        denied = await selection.execute(Call("1", last, "{}"), 1)
-        self.assertIn("error", denied)
-        call_mock.assert_not_awaited()
-        result = await selection.execute(
-            Call(
-                "2", "switch_connector_group", json.dumps(dict(group=key, focus=last))
-            ),
-            1,
-        )
-        self.assertEqual(len(model.tools), 8)
-        assert isinstance(result["tools"], list)
-        self.assertIn(last, result["tools"])
-        self.assertEqual(
-            await selection.execute(Call("3", last, "{}"), 1), dict(data="document")
-        )
-        self.assertNotIn("approve", json.dumps(model.tools))
-        other = Selection(client, [])
-        other.bind(SimpleNamespace(tools=[]))
-        self.assertEqual(other.groups, {})
-
-    async def test_work_groups_do_not_leak_between_requests(self) -> None:
-        client = Client("member", str(uuid4()))
-        selection = Selection(
-            client,
-            [
-                dict(
-                    id=str(uuid4()),
-                    name="Handbook",
-                    tools=[
-                        dict(
-                            name=f"read_{i}",
-                            description="Read documents",
-                            inputSchema=dict(type="object"),
-                        )
-                        for i in range(12)
-                    ],
-                )
-            ],
-        )
-        work = WorkToolSelection("files")
-        work.add_connectors(selection)
-        group = next(iter(selection.groups))
-        last = selection.groups[group][-1]
-        work.switch(json.dumps(dict(group=group, focus=last)))
-        declarations = work.declarations()
-        self.assertLessEqual(len(declarations), 16)
-        self.assertIn(last, work.names)
-        self.assertNotIn(group, WorkToolSelection("files").groups)
-        self.assertNotIn("approve", work.names)
 
     async def test_stdio_tools_list_paginated(self) -> None:
         server = """import json,sys

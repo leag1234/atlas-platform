@@ -81,10 +81,19 @@ class Completion(BaseModel):
 FILE_OUTPUT_CEILING = 16000
 
 
+# Declarations one call may carry: the 16 of a Work step (GATEWAY_CAPACITY of
+# work_tool_selection.py, unchanged) and, beside them, the connectors' own
+# allowance (DECLARED_TOOLS of connectors.py: 24, the tool that finds the others
+# and the two settings tools), with room for a chat turn's longer list. Measured
+# 2026-12-31: with 70 declarations at once the right one was called 24 times of
+# 24; published guidance sees the choice degrade past 30 to 50, so it stops there.
+TOOL_CAPACITY = 48
+
+
 class AgentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     messages: list[dict[str, object]] = Field(min_length=1, max_length=100)
-    tools: list[dict[str, object]] = Field(min_length=0, max_length=16)
+    tools: list[dict[str, object]] = Field(min_length=0, max_length=TOOL_CAPACITY)
     tool_choice: Literal["auto", "none"] | dict[str, object] = Field(
         default="auto", exclude_if=lambda value: value == "auto"
     )

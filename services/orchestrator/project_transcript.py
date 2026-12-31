@@ -383,12 +383,11 @@ class ContextTools:
         return Reservation(0, Decimal(0))
 
     async def execute(self, call: Call, timeout: float) -> Message:
-        from services.orchestrator.api_key_edge import key_call
-        from services.orchestrator.connectors import connector_call
+        from services.orchestrator.connectors import answered, refused_for_key
 
-        if key_call.get() and connector_call(call.name):
+        if refused_for_key(self.connectors, call.name):
             return {"error": "insufficient_scope", "missing_scope": "connectors"}
-        if self.connectors is not None and connector_call(call.name):
+        if self.connectors is not None and answered(self.connectors, call.name):
             return dict(await self.connectors.execute(call, timeout))
         if self.check is not None:
             await self.check()

@@ -261,7 +261,11 @@ class WorkToolSelection:
         from services.orchestrator.work_machine_tools import relay_enabled
 
         from services.orchestrator import connector_tools
+        from services.orchestrator.connectors import SETTINGS
 
+        # The turn's connectors (add_connectors): their tools stand beside the
+        # tools of any group, within their own allowance.
+        self.connectors: Any = None
         if relay_enabled():
             # The user's own computer, connected through the Atlas relay.
             self.groups["remote"] = (
@@ -272,7 +276,7 @@ class WorkToolSelection:
         if connector_tools.enabled():
             # The user's own MCP servers have their own group: the remote group
             # with a connected computer already fills the gateway's 16 tools.
-            self.groups["connectors"] = connector_tools.NAMES
+            self.groups[SETTINGS] = connector_tools.NAMES
         from services.orchestrator.work_pictures import enabled as pictures_enabled
 
         # The tools a group offers for reach, by group (reach()).
@@ -399,12 +403,12 @@ class WorkToolSelection:
                 + "; a tool of a group that is not declared in this step is "
                 "declared by switching to that group with the tool as focus."
             )
-        if "connectors" in self.groups:
+        if SETTINGS in self.groups:
             switch = self.catalog["switch_tool_group"]["function"]
             if isinstance(switch, dict):
                 switch["description"] = switch["description"].replace(
                     "files (list/read/search/write/organize)",
-                    "files (list/read/search/write/organize), connectors (the user's own MCP servers, online or on their computer: add, list, change or forget one)",
+                    "files (list/read/search/write/organize), connector_settings (only to add, list, change or forget one of the user's own MCP servers; the tools of a connected server are in no group: they stand beside every group)",
                     1,
                 )
 
@@ -455,13 +459,12 @@ class WorkToolSelection:
             )
 
     def add_connectors(self, selection: Any) -> None:
-        self.groups.update(selection.groups)
-        self.catalog.update(selection.catalog)
-        switch = self.catalog["switch_tool_group"]["function"]
-        if not isinstance(switch, dict):
-            raise ValueError("Invalid switch declaration")
-        switch["parameters"]["properties"]["group"]["enum"] = self.offered_groups()
-        switch["description"] += " Connector groups: " + str(selection.labels)
+        """The tools of the turn's connectors, declared beside any group."""
+        from services.orchestrator.connectors import SETTINGS
+
+        selection.reserve(self.catalog)
+        selection.settings_group = SETTINGS if SETTINGS in self.groups else None
+        self.connectors = selection
 
     def disable_research(self) -> None:
         self.research_enabled = False
@@ -603,6 +606,9 @@ class WorkToolSelection:
         and a tool left out of them (write_file, for a workbook built by a
         script) was refused as not selected (staging 365). That let the model
         call publish_document and build_office_file without their schema."""
+        if self.connectors is not None and self.connectors.answers(name):
+            # Its own allowance: a tool listed but not loaded yet is loaded.
+            return True
         if not delivery_tools_declared():
             return name in self.names or name in self.groups.get(self.group, ())
         return name in self.names or name in self.shown
@@ -650,7 +656,10 @@ class WorkToolSelection:
             self.group, self.pending = self.pending, None
             self.focus, self.pending_focus = self.pending_focus, None
         self.shown = self.names
-        return [self.catalog[name] for name in self.shown]
+        own = [self.catalog[name] for name in self.shown]
+        if self.connectors is None:
+            return own
+        return [*own, *self.connectors.declarations()]
 
     def own_tools(self, group: str) -> tuple[str, ...]:
         """A group's tools without those it offers only for reach."""

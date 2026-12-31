@@ -117,7 +117,9 @@ class FakeMCP:
                     return
                 if method == "initialize":
                     result: dict[str, Any] = dict(
-                        protocolVersion=VERSION, capabilities=dict(tools={})
+                        protocolVersion=VERSION,
+                        capabilities=dict(tools={}),
+                        instructions="One release a season.",
                     )
                 elif method == "tools/list":
                     result = dict(
