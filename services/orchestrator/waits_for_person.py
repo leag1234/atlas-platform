@@ -12,8 +12,15 @@ no examination judges files nobody asked for yet, and the turn is completed and
 marked as awaiting a reply. Another tool called after it in the same round takes
 it back: a turn that works owes its result as any other. The reply is not asked
 for in a round of its own: told to write it, atlas-mistral repeated the call
-until another model took the turn over (6 of 7 waiting turns, same day). A scheduled run has nobody to answer and is not
-offered the tool.
+until another model took the turn over (6 of 7 waiting turns, same day).
+
+It is for a person who asked to be consulted before the work, and only then.
+Offered also for "what only the user knows", it turned an ordinary request (a
+short report, with its subject and title) into a list of questions, where the
+forty checks before it had delivered the file (staging, same day). What the
+person did not say is supposed, or left as a marked blank, and said.
+
+A scheduled run has nobody to answer and is not offered the tool.
 """
 
 from __future__ import annotations
@@ -30,22 +37,23 @@ NAME = "wait_for_person"
 MESSAGE_CHARACTERS = 20_000
 DESCRIPTION = (
     "Reply to the user and end this turn there, waiting for their answer; the work "
-    "goes on in the next turn. Call it when the request asks you to propose a plan "
-    "or to ask something before the work, or when only the user knows something "
-    "without which the result would be useless to them. message is all the user "
-    "reads: your questions, or the plan and what they must agree to, complete, in "
-    "their language, in Markdown; no file is announced in it. Do not call it for "
-    "what you can decide, look up or suppose: do the work then, and say what you "
-    "supposed."
+    "goes on in the next turn. Only for a user who asked to be consulted before the "
+    "work: to see a plan first, to be asked questions first, to agree before "
+    "something is done. message is all the user reads: your questions, or the plan "
+    "and what they must agree to, complete, in their language, in Markdown; no file "
+    "is announced in it. For any other request do the work now: decide, look up or "
+    "suppose what the user did not say, leave what only they know as a marked blank "
+    "in the result, and say both in your reply."
 )
 # Added to what a writer is told when it answers without the requested file.
 OFFER = (
-    f" If your answer is a question to the user or a plan they asked to see first, "
-    f"call {NAME} instead."
+    f" If the user asked to see a plan or to be asked questions before the work, "
+    f"call {NAME} with it instead."
 )
 ENDING = (
-    f"A question the user must answer before the work, or a plan they must agree to, "
-    f"is given with {NAME}. Any other turn does the work."
+    f"What the user asked to see, or to be asked, before the work is given with "
+    f"{NAME}. Any other turn does the work: what only the user knows is a marked "
+    f"blank in the result, never a question instead of it."
 )
 
 
