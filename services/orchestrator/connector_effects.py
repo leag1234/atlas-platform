@@ -14,6 +14,7 @@ judged again on a later turn, with the card meanwhile.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from decimal import Decimal
@@ -24,6 +25,11 @@ log = logging.getLogger(__name__)
 CLASSIFY_SECONDS = 20.0
 CLASSIFY_BUDGET_EUR = Decimal("0.01")
 MAX_TOOLS = 64
+# What one question holds. A server with many tools is judged in several
+# questions asked together: one question for all of them went past its own cost
+# limit and was cut in the middle of a tool, so nothing was judged and every
+# reading asked for an approval (a mail server of 30 tools, 2026-12-31).
+PART_CHARACTERS = 8000
 
 INSTRUCTION = (
     "You decide, for each tool of an external service, whether calling it only "
@@ -45,18 +51,34 @@ def undeclared(tool: dict[str, Any]) -> bool:
     )
 
 
-def described(tools: list[dict[str, Any]]) -> str:
-    return json.dumps(
-        [
-            dict(
-                name=tool["name"],
-                description=str(tool.get("description", ""))[:1000],
-                parameters=tool.get("inputSchema", {}),
-            )
-            for tool in tools[:MAX_TOOLS]
-        ],
-        ensure_ascii=False,
-    )[:24000]
+def described(tool: dict[str, Any]) -> str:
+    """One tool as the model reads it, whole: past the size of a question, its
+    parameters are given by name only."""
+    parameters = tool.get("inputSchema", {})
+    entry = dict(
+        name=tool["name"],
+        description=str(tool.get("description", ""))[:1000],
+        parameters=parameters,
+    )
+    text = json.dumps(entry, ensure_ascii=False)
+    if len(text) > PART_CHARACTERS:
+        names = [str(name)[:64] for name in parameters.get("properties") or {}]
+        text = json.dumps(dict(entry, parameters=names[:64]), ensure_ascii=False)
+    return text
+
+
+def parts(tools: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """The tools in questions of a bounded size, no tool cut in two."""
+    found: list[list[dict[str, Any]]] = []
+    size = 0
+    for tool in tools[:MAX_TOOLS]:
+        length = len(described(tool)) + 2
+        if not found or size + length > PART_CHARACTERS:
+            found.append([])
+            size = 0
+        found[-1].append(tool)
+        size += length
+    return found
 
 
 async def _complete(payload: dict[str, Any]) -> dict[str, Any]:
@@ -74,17 +96,28 @@ async def _complete(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 async def reading_tools(tools: list[dict[str, Any]]) -> list[str] | None:
-    """Names of the tools the model judged to only read; None when no usable
-    answer came (judged again on a later turn)."""
+    """Names of the tools the model judged to only read; None when a part had no
+    usable answer (all are judged again on a later turn)."""
+    answers = await asyncio.gather(*(read_part(part) for part in parts(tools)))
+    reading: list[str] = []
+    for answer in answers:
+        if answer is None:
+            return None
+        reading.extend(answer)
+    return sorted(reading)
+
+
+async def read_part(tools: list[dict[str, Any]]) -> list[str] | None:
     from packages.model_json import object_content
     from services.orchestrator.dictation_cleanup import fast_profile
 
-    if not tools:
-        return []
     payload: dict[str, Any] = {
         "messages": [
             {"role": "system", "content": INSTRUCTION},
-            {"role": "user", "content": described(tools)},
+            {
+                "role": "user",
+                "content": "[" + ", ".join(described(tool) for tool in tools) + "]",
+            },
         ],
         "tools": [],
         "profile": fast_profile(),
@@ -102,7 +135,7 @@ async def reading_tools(tools: list[dict[str, Any]]) -> list[str] | None:
         reply = await _complete(payload)
         value = object_content(str(reply.get("text") or ""))
     except Exception as error:  # the card stays: never a reason to fail a turn
-        log.info("connector_effects unavailable: %s", type(error).__name__)
+        log.warning("connector_effects unavailable: %s", error)
         return None
     names = {tool["name"] for tool in tools}
     entries = value.get("tools") if isinstance(value, dict) else None
@@ -139,7 +172,7 @@ async def settle(client: Any, groups: list[dict[str, Any]]) -> None:
             log.info("connector_effects not recorded: %s", type(error).__name__)
             continue
         group["judged"] = True
-        log.info(
+        log.warning(
             "connector_effects judged connector=%s undeclared=%d reading=%d",
             group["id"],
             len(tools),

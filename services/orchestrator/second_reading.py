@@ -52,7 +52,13 @@ def question(kind: str) -> str:
         "file": "Does this last message ask you to produce or change a file now (a report that it is wrong counts)?",
         "app": "Does this last message ask you to create, change or fix an app now (a report that it does not work counts)?",
         "run": "Does this last message ask you to run code or a multi-step task now?",
-        "remote": "Does this last message ask you to act on a machine?",
+        # "remote" is also a service of the person's: asked about a machine only, a
+        # draft to save in their mailbox was cleared (2026-12-31).
+        "remote": (
+            "Does this last message ask you to do something on a computer or server, "
+            "or in a service or folder of the person's own (their mail, calendar, "
+            "files, notes, tasks or another account of theirs)?"
+        ),
         "drawing": "Does this last message ask you to create, change or fix a picture now (a report that it is wrong counts)?",
     }[kind]
 
