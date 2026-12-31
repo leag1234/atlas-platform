@@ -297,6 +297,10 @@ def by_hand(method: str, path: str) -> bool:
     return False
 
 
+def supervisor_enabled() -> bool:
+    return os.environ.get("ATLAS_SUPERVISOR") == "1"
+
+
 @router.api_route(
     "/api/atlas/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"]
 )
@@ -310,9 +314,9 @@ async def scoped_proxy(request: Request, path: str) -> Response:
     )
     reply: aiohttp.ClientResponse | None = None
     try:
-        if "scheduled-tasks" in path.split("/") and request.headers.get(
-            "authorization"
-        ):
+        if {"scheduled-tasks", "supervisor"} & set(
+            path.split("/")
+        ) and request.headers.get("authorization"):
             browser_origin(request)
             raise ProjectError(403, "permission_denied")
         if request.method == "GET" and DOWNLOAD_ROUTE.fullmatch(path):
@@ -336,6 +340,7 @@ async def scoped_proxy(request: Request, path: str) -> Response:
                         chat=True,
                         work=True,
                         scheduled_tasks=True,
+                        supervisor=supervisor_enabled(),
                         skills_execute=False,
                         local_reads=False,
                         sync=False,

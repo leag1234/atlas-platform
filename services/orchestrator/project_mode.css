@@ -392,3 +392,26 @@ html.dark .atlas-project-move-menu, html.dark .atlas-project-row-menu { backgrou
 /* Before the project view is mounted, the same frame holds its loading state over the starting chat shell. */
 .atlas-project-pending { position:fixed; z-index:35; inset:14px 14px 14px calc(var(--atlas-sidebar-width,250px) + 28px); display:flex; border-radius:var(--atlas-radius,20px); background:var(--atlas-chat-panel,var(--atlas-bg)); color:var(--atlas-text); }
 @media (max-width:767px) { .atlas-project-pending { inset:0; border-radius:0; } }
+/* The permanent supervisor: its page, its entry's badge and the mark on what it sent. */
+#atlas-project[data-view=supervisor] {grid-template-columns:minmax(0,1fr);}
+#atlas-project[data-view=supervisor] > .atlas-project-right {display:none;}
+@media(min-width:761px) {#atlas-project[data-owned=true][data-view=supervisor] {grid-template-columns:230px minmax(0,1fr);}}
+.atlas-project-nav-row button[data-supervisor] {flex:1 0 100%;text-align:left;}
+.atlas-project-supervisor-badge {display:inline-block;min-width:18px;margin-left:8px;padding:0 5px;box-sizing:border-box;border-radius:9px;background:var(--atlas-accent,#c2410c);color:var(--atlas-bg,#fff);font-size:11.5px;font-weight:600;line-height:18px;text-align:center;}
+.atlas-project-supervisor-badge[hidden] {display:none;}
+.atlas-project .atlas-project-supervisor-intro {max-width:680px;margin:0 0 24px;color:var(--project-muted);line-height:1.5;}
+.atlas-project-supervisor {display:grid;gap:28px;max-width:760px;}
+.atlas-project-supervisor h2 {margin:0 0 8px;font-size:16px;}
+.atlas-project-supervisor-row {display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;padding:12px 0;border-top:1px solid var(--project-line);}
+.atlas-project-supervisor-row > :is(p,small) {flex:1 0 100%;margin:0;line-height:1.45;overflow-wrap:anywhere;}
+.atlas-project-supervisor-row small,.atlas-project-supervisor-spent {color:var(--project-muted);font-size:12.5px;}
+.atlas-project .atlas-project-supervisor-title {flex:1 1 auto;min-width:0;padding:0;border:0;background:transparent;color:inherit;font:inherit;font-weight:600;text-align:left;overflow-wrap:anywhere;cursor:pointer;}
+.atlas-project .atlas-project-supervisor-title:hover {text-decoration:underline;}
+.atlas-project-supervisor-state {color:var(--project-muted);font-size:13px;}
+.atlas-project-supervisor-row:is([data-situation=waiting],[data-situation=stalled],[data-situation=over_budget],[data-situation=failed]) .atlas-project-supervisor-state {color:var(--project-accent);font-weight:600;}
+.atlas-project-supervisor-row[data-unread] .atlas-project-supervisor-title::before {content:"";display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:50%;background:var(--project-accent);}
+.atlas-project-supervisor-detail {padding-left:12px;border-left:2px solid var(--project-line);}
+.atlas-project-supervisor-spent {display:block;padding-top:12px;}
+.atlas-project .atlas-project-supervisor-switch {display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:44px;margin:0;border-top:1px solid var(--project-line);overflow-wrap:anywhere;cursor:pointer;}
+.atlas-project-supervisor-switch input {flex:none;width:20px;height:20px;margin:0;accent-color:var(--project-accent);}
+.atlas-project-supervised {display:block;color:var(--project-muted);font-size:12px;text-align:right;}

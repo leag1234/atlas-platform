@@ -356,6 +356,16 @@ class DailyLedger:
                 )
         return CostReservation(user, amount, day, month, True)
 
+    def spent_today(self, user: str) -> tuple[Decimal, Decimal | int | None]:
+        """What the person's day measured so far, and their daily limit if any."""
+        limited = user not in _exempt_users() and not user.startswith(OWN_BUDGET_PREFIX)
+        with self.connection() as db:
+            used = self._total(db, "day", self.day(), user, "measured_micro")
+        return (
+            Decimal(used) / 1_000_000,
+            _limit("ATLAS_USER_DAILY_EUR") if limited else None,
+        )
+
     def settle_cost(self, reservation: CostReservation, measured: Decimal) -> None:
         if not reservation.enabled:
             return
