@@ -567,6 +567,7 @@ class TypedMemoryTests(unittest.TestCase):
                     ],
                     usage=empty_usage(),
                     error=None,
+                    awaits_reply=False,
                 )
             )
             transcript.files.memory(

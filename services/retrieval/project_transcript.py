@@ -431,6 +431,7 @@ class Transcript:
                 error=ProjectError(
                     422, "invalid_request", "Work cancelled by request"
                 ).body,
+                awaits_reply=False,
             )
         )
 
@@ -864,6 +865,7 @@ class Transcript:
             state="stale" if stale else terminal,
             usage=usage,
             content_refs=turn["content_refs"] + refs,
+            **(dict(awaits_reply=True) if data["awaits_reply"] else {}),
         )
         self.files.save(turn)
         private["finish_digest"] = digest

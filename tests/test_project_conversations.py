@@ -475,6 +475,7 @@ class ProjectConversationTests(ProjectIsolationTests):
             ],
             usage=dict(empty_usage(), cost_eur=0.02),
             error=None,
+            awaits_reply=False,
         )
 
     def test_chat_model_boundary_and_persisted_sse_through_real_broker(self) -> None:

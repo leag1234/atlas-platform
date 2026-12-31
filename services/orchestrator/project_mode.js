@@ -373,7 +373,7 @@ const atlasId = () =>
     follow.append(node('h2', t('supervisorFollows')), supervisorSwitch(t('supervisorAll'), value.everywhere, null), ...value.projects.map(project => supervisorSwitch(project.name, project.enabled, project.id)));
     const open = entry => { const link = node('button', shortTitle(entry.title), 'atlas-project-supervisor-title'); link.type = 'button'; link.addEventListener('click', guarded(() => choose({org:scope.org,project:entry.project_id,conversation:entry.conversation_id}))); return link; };
     state.append(node('h2', t('supervisorNow')));
-    const order = ['waiting','stalled','over_budget','failed','moving','finished'], going = [...value.activity].sort((a, b) => order.indexOf(a.situation) - order.indexOf(b.situation));
+    const order = ['waiting','stalled','over_budget','failed','moving','finished'], going = value.activity.map(row => row.awaits_reply ? {...row, situation:'waiting'} : row).sort((a, b) => order.indexOf(a.situation) - order.indexOf(b.situation));
     for (const row of going) {
       const item = node('article', null, 'atlas-project-supervisor-row'); item.dataset.situation = row.situation;
       item.append(open(row), node('span', t('supervisor_' + row.situation), 'atlas-project-supervisor-state'), node('small', [row.project_name, row.steps_total ? `${t('steps')} ${row.steps_done}/${row.steps_total}` : '', relativeTime(row.progress_at)].filter(Boolean).join(' · '))); state.append(item);
@@ -723,7 +723,7 @@ const atlasId = () =>
       }
       const article = node('article', null, 'atlas-project-turn'); article.dataset.turn = turn.id;
       const answers = turn.content_refs.filter(ref => ref.kind !== 'question' && ref.text);
-      if (answers.length) article.append(node('small', `Atlas · ${t(turn.state)}${proposalsOf(turn).some(item => item.state === 'waiting') ? ` · ${t('proposalAwaits')}` : ''}`));
+      if (answers.length) article.append(node('small', `Atlas · ${t(turn.awaits_reply && turn === turns[turns.length - 1] ? 'awaitsReply' : turn.state)}${proposalsOf(turn).some(item => item.state === 'waiting') ? ` · ${t('proposalAwaits')}` : ''}`));
       // An imported app link repeats the link already written in the answer text: show it once.
       const appTarget = ref => ref.text.match(/\]\((\/api\/atlas\/artifacts\/[0-9a-f]{32}\/versions\/\d+\/open)[#)]/)?.[1];
       const repeated = ref => ref.kind === 'artifact_link' && appTarget(ref) && answers.some(other => other.kind !== 'artifact_link' && other.text.includes(appTarget(ref)));

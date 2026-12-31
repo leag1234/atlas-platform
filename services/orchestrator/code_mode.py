@@ -24,6 +24,7 @@ from services.orchestrator import (
     kept_work,
     refused_files,
     takeover,
+    waits_for_person,
     workspace_copies,
 )
 from services.orchestrator.chat_schema import ChatRequest
@@ -662,6 +663,8 @@ async def _turn(
         nonlocal skill_reminded
         from services.orchestrator.connectors import left_undone_there
 
+        if waits_for_person.waiting(tools):
+            return None
         undone = left_undone_there(tools, executed)
         if undone is not None:
             return undone
@@ -756,9 +759,9 @@ async def _turn(
         # The examination of what is delivered before the answer is accepted:
         # the examiner's when it governs the turn, else only whether the
         # project would refuse a file the turn wrote.
-        examine=partial(governed.at_final, tools, model)
+        examine=waits_for_person.unless(tools, partial(governed.at_final, tools, model))
         if governed is not None and governed.available
-        else partial(refused_files.at_final, tools)
+        else waits_for_person.unless(tools, partial(refused_files.at_final, tools))
         if isinstance(tools, WorkTools)
         else None,
     )
@@ -773,8 +776,14 @@ async def _turn(
     assert isinstance(result, CodeResult)
     # While the examiner's evidence decides, the reply is written from it
     # (process_work): the notices and notes code adds below stand aside.
-    ruled = examiner_turn.governs()
-    if isinstance(tools, WorkTools) and guard is not None and result.state == "done":
+    # A turn that waits for the person owes nothing yet.
+    ruled = examiner_turn.governs() or waits_for_person.waiting(tools)
+    if (
+        isinstance(tools, WorkTools)
+        and guard is not None
+        and result.state == "done"
+        and not waits_for_person.waiting(tools)
+    ):
         guard.record(
             str(event["tool"])
             for event in result.trace
@@ -1897,6 +1906,8 @@ async def process_work(
                 tools.selection.catalog["publish_scheduled_file"] = (
                     publish_declaration()
                 )
+            # Nobody reads a scheduled run while it runs.
+            tools.selection.waiting_enabled = not request._scheduled_run
             model.work_tools = tools.selection.declarations
             model.sink = None
             model.usage_sink = tools.sink
@@ -2029,7 +2040,16 @@ async def process_work(
             saved_first: dict[str, Any] | None = None
             closing: Any = None
             kept_work.worked(tools, result.tool_calls)
-            if governed is not None:
+            # The turn ends on a question or a plan: its reply is that text,
+            # and what the request names is judged when it is due.
+            waits = waits_for_person.waiting(tools) and result.state == "done"
+            item.awaits_reply = waits
+            if waits:
+                # The plan shown in a chat does not close as carried out.
+                from services.orchestrator.work_delivery import MISSING_KEY
+
+                request.__dict__[MISSING_KEY] = True
+            if governed is not None and not waits:
                 # The best examined version is the one saved, and the person
                 # is asked to approve a changed file once, for its final bytes.
                 await governed.before_save(
@@ -2133,7 +2153,11 @@ async def process_work(
                     )
             item.cout_eur = float(model.spent)
             item.tokens = {"in": model.input_tokens, "out": model.output_tokens}
-            still_open = open_failures(tools.validation_failures, tools.deliverables)
+            still_open = (
+                {}
+                if waits
+                else open_failures(tools.validation_failures, tools.deliverables)
+            )
             reason = result.reason or next(iter(still_open.values()), "")
             terminal = (
                 "completed" if result.state == "done" and not reason else "failed"
@@ -2306,7 +2330,11 @@ async def process_work(
             examination.finish(tools, model, terminal)
         if isinstance(tools.takeover, takeover.Takeover):
             pending = getattr(tools.selection, "deliverable_pending", None)
-            tools.takeover.ended(terminal, bool(callable(pending) and pending()))
+            tools.takeover.ended(
+                terminal,
+                bool(callable(pending) and pending())
+                and not waits_for_person.waiting(tools),
+            )
         if not ended and terminal == "failed" and not interrupted:
             # An exception ended the turn before its files were saved.
             try:

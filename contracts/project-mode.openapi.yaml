@@ -6747,6 +6747,9 @@ components:
           anyOf:
           - $ref: '#/components/schemas/Error'
           - type: 'null'
+        awaits_reply:
+          type: boolean
+          description: The turn ended on a question or a plan and waits for the person.
       required:
       - request_id
       - conversation_id
@@ -6754,6 +6757,7 @@ components:
       - content_refs
       - usage
       - error
+      - awaits_reply
     TranscriptEvents:
       type: object
       additionalProperties: false
@@ -8933,6 +8937,9 @@ components:
           enum:
           - content
           - metadata_only
+        awaits_reply:
+          type: boolean
+          description: The turn ended on a question or a plan and waits for the person.
       required:
       - id
       - created_at
