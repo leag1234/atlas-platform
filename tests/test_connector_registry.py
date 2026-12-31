@@ -169,6 +169,9 @@ class RegistryTests(unittest.TestCase):
     def test_discovery_reads_writes_and_member_revocation(self) -> None:
         discovery = self.call("discover", {}).json()
         self.assertEqual(discovery["connectors"][0]["tools"][0]["name"], "search")
+        self.assertEqual(
+            discovery["connectors"][0]["instructions"], "One release a season."
+        )
         read = self.call("call", self.action(self.identifier))
         self.assertEqual(read.status_code, 200, read.text)
         self.assertIn("12 November", json.dumps(read.json()))
@@ -376,13 +379,16 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(ran.status_code, 200, ran.text)
             self.assertNotEqual(ran.json().get("state"), "approval_required")
             # Once the member sets a policy, Atlas's judgment is ignored.
-            self.assertEqual(
-                self.call(
-                    "member-change",
-                    dict(connector_id=identifier, allow=["search", "publish"]),
-                ).status_code,
-                200,
+            card = self.call(
+                "member-change",
+                dict(connector_id=identifier, allow=["search", "publish"]),
+            ).json()
+            self.assertEqual(card["state"], "approval_required")
+            approved = self.call(
+                "approve",
+                dict(approval_id=card["approval_id"], conversation_id=None, allow=True),
             )
+            self.assertEqual(approved.status_code, 200, approved.text)
             asked = self.call("call", self.action(identifier, "publish")).json()
             self.assertEqual(asked["state"], "approval_required")
 

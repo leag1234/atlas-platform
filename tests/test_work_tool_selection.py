@@ -333,11 +333,13 @@ class RemoteGroupTests(unittest.TestCase):
         ):
             selection = WorkToolSelection("remote")
         self.assertIn("machine_connect", selection.groups["remote"])
-        self.assertIn("connector_add", selection.groups["connectors"])
+        self.assertIn("connector_add", selection.groups["connector_settings"])
         switch = selection.catalog["switch_tool_group"]["function"]
         assert isinstance(switch, dict)
         self.assertIn("MCP servers", switch["description"])
-        self.assertIn("connectors", switch["parameters"]["properties"]["group"]["enum"])
+        self.assertIn(
+            "connector_settings", switch["parameters"]["properties"]["group"]["enum"]
+        )
         # Every group still fits the gateway's 16 declarations.
         for group in selection.groups:
             selection.group = group

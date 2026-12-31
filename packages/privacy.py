@@ -315,13 +315,10 @@ def local_encyclopedia() -> bool:
 
 
 def tool_capability(name: str) -> str | None:
-    if name.startswith("mcp_"):
-        return "connectors"
-    if name.startswith("mcplocal_"):
-        # The member's own computer (docs/35-local-connector-agent.md): owned
-        # infrastructure. switch_connector_group has no capability either: in a
-        # strict turn the connector groups hold only such connectors.
-        return None
+    """What an Atlas tool needs from outside. A connector's own tool has no entry
+    here and never bears one of these names (connectors.own_tool_names): which
+    connectors serve a turn is decided when they are listed (Selection.load) and
+    again by the broker (local_only)."""
     if name == "encyclopedia" and local_encyclopedia():
         # The local mirror is an Atlas-operated server: at a level that refuses the
         # live API the lookup reads it and stays inside Atlas (Wikidata facts come

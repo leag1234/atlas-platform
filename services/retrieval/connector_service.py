@@ -19,7 +19,7 @@ from services.retrieval.connector_agents import CONNECTORS, Agents
 from services.retrieval.connector_store import BrokerStore, Closed, Connector, allowed
 from services.retrieval.project_identity import ProjectError
 from services.retrieval.project_store import Scope
-from services.runner.connector_gateway import Refused, check, valid_policy
+from services.runner.connector_gateway import Refused, check, server_notes, valid_policy
 
 
 class Tool(Closed):
@@ -37,6 +37,60 @@ def call_details(arguments: dict[str, Any]) -> list[list[str]]:
             value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
         )
         details.append([str(key)[:60], text[:300] + ("…" if len(text) > 300 else "")])
+    return details
+
+
+def change_details(
+    policy: dict[str, Any], tools: list[dict[str, Any]], saved: dict[str, Any]
+) -> list[list[str]]:
+    """What the member approves when what a connector may do changes. Every name
+    is shown in full: nothing is allowed that the card did not say."""
+    reads = {
+        tool["name"]
+        for tool in tools
+        if tool["annotations"].get("readOnlyHint") is True
+    }
+    allow, quiet = policy["allow"], policy["without_approval"]
+    details = [
+        [
+            "Tools Atlas may use",
+            "Only the tools marked read-only"
+            if allow is None
+            else ", ".join(allow) or "None",
+        ],
+        [
+            "Without asking you each time",
+            ", ".join(
+                name if name in reads else name + " (not marked read-only)"
+                for name in quiet
+            )
+            or "Only the tools marked read-only",
+        ],
+    ]
+    if policy["rules"]:
+        details.append(
+            [
+                "Limits",
+                "; ".join(
+                    f"{rule['tool']}.{rule['argument']} {rule['kind']} "
+                    + json.dumps(rule.get("values", []), ensure_ascii=False)
+                    for rule in policy["rules"]
+                ),
+            ]
+        )
+    if saved:
+        before = {tool["name"]: tool for tool in saved.get("tools", [])}
+        after = {tool["name"]: tool for tool in tools}
+        for label, names in (
+            ("New tools", after.keys() - before.keys()),
+            ("Removed tools", before.keys() - after.keys()),
+            (
+                "Changed tools",
+                {n for n in after.keys() & before.keys() if after[n] != before[n]},
+            ),
+        ):
+            if names:
+                details.append([label, ", ".join(sorted(names))])
     return details
 
 
@@ -68,6 +122,8 @@ class Service:
     def __init__(self, scope: Scope, store: BrokerStore) -> None:
         self.scope, self.store = scope, store
         self.org, self.member = scope.identity.org, scope.identity.member
+        # What each server listed here said about its own use (discover).
+        self.notes: dict[str, str] = {}
 
     def connector(
         self,
@@ -172,8 +228,10 @@ class Service:
                 raise ProjectError(409, "connector_tools_changed")
             if not saved.get("digest"):
                 raise ProjectError(409, "computer_offline")
+            self.notes[connector.id] = server_notes(saved.get("instructions"))
             return list(saved["tools"])
         result = await self.exchange(connector, "tools/list", {})
+        self.notes[connector.id] = server_notes(result.get("instructions"))
         return self.validated_tools(result.get("tools"))
 
     def validated_tools(self, values: Any) -> list[dict[str, Any]]:
@@ -382,20 +440,23 @@ class Service:
         self.scope.event("connector_reads_judged")
         return dict(connector_id=identifier, read_tools=value["read_tools"])
 
-    async def change(self, data: dict[str, Any]) -> dict[str, Any]:
-        """What the member allows, said in the conversation (docs/35, 3.3)."""
+    async def planned(self, data: dict[str, Any]) -> dict[str, Any]:
+        """What a change of a connector's policy would record, checked only."""
         identifier = str(UUID(data["connector_id"]))
         value = self.store.get(self.org, "connector", self.member, identifier)
         if value is None:
             raise ProjectError(404, "connector_not_found")
         connector = Connector.model_validate(value)
-        if data.get("accept_tools") is True and connector.agent_id:
-            self.agents.accept(value)
+        saved: dict[str, Any] = {}
+        accepted = None
         if connector.agent_id:
             saved = self.agents.tools(identifier)
-            known = {tool["name"] for tool in saved.get("tools", [])}
+            if data.get("accept_tools") is True:
+                accepted = saved.get("pending")
+            tools = list((accepted or saved).get("tools", []))
         else:
-            known = {tool["name"] for tool in await self.discover(connector)}
+            tools = await self.discover(connector)
+        known = {tool["name"] for tool in tools}
         current = self.policy(connector)
         wanted = {
             key: data[key] if key in data else current.get(key)
@@ -422,14 +483,79 @@ class Service:
                 + ". Known: "
                 + ", ".join(sorted(known)),
             )
-        value["policy"] = policy
+        # What the member approves is this change to this connector as it is now.
+        digest = hashlib.sha256(
+            json.dumps(
+                [value, policy, saved.get("digest"), (accepted or {}).get("digest")],
+                sort_keys=True,
+            ).encode()
+        ).hexdigest()
+        return dict(
+            connector=connector,
+            value=value,
+            policy=policy,
+            digest=digest,
+            details=change_details(policy, tools, saved if accepted else {}),
+        )
+
+    async def propose(self, data: dict[str, Any]) -> dict[str, Any]:
+        """A change of what a connector may do, said in the conversation
+        (docs/35, 3.3): recorded by the member's click only, never by a model."""
+        data = dict(data)
+        conversation = data.pop("conversation_id", None)
+        self.conversation(conversation)
+        plan = await self.planned(data)
+        connector: Connector = plan["connector"]
+        action = Action(
+            connector_id=connector.id,
+            tool="connector_change",
+            arguments={},
+            conversation_id=conversation,
+        )
+        identifier = str(uuid4())
+        self.store.put(
+            self.org,
+            "approval",
+            self.member,
+            identifier,
+            dict(
+                action=action.model_dump(),
+                change=data,
+                project=self.scope.identity.project,
+                conversation_id=conversation,
+                digest=plan["digest"],
+                expires=time.time() + 300,
+            ),
+        )
+        self.record("approval_requested", action, "intent", identifier)
+        return dict(
+            state="approval_required",
+            approval_id=identifier,
+            conversation_id=conversation,
+            connector=connector.name,
+            action="Change what Atlas may do with this connector",
+            visibility_warning="Nothing changes until you approve. A tool that runs "
+            "without asking shows no approval card any more.",
+            details=plan["details"],
+        )
+
+    async def change(self, data: dict[str, Any], approved: str) -> dict[str, Any]:
+        """Record the change the member approved, if nothing moved since."""
+        plan = await self.planned(data)
+        if plan["digest"] != approved:
+            raise ProjectError(409, "connector_configuration_changed")
+        connector: Connector = plan["connector"]
+        value = plan["value"]
+        if data.get("accept_tools") is True and connector.agent_id:
+            self.agents.accept(value)
+        value["policy"] = plan["policy"]
         Connector.model_validate(value)
-        self.store.put(self.org, "connector", self.member, identifier, value)
+        self.store.put(self.org, "connector", self.member, connector.id, value)
         self.scope.event("connector_policy_changed")
         return dict(
-            connector_id=identifier,
+            connector_id=connector.id,
             name=connector.name,
-            policy=policy,
+            policy=plan["policy"],
             state=self.agents.state(value) if connector.agent_id else "connected",
         )
 
@@ -475,6 +601,7 @@ class Service:
                 "rules",
                 "without_approval",
                 "accept_tools",
+                "conversation_id",
             },
             "agent-connector": {"id", "name", "computer"},
             "agent-enrol": {"agent_id", "nonce", "host_key", "os", "arch"},
@@ -540,7 +667,7 @@ class Service:
         if operation == "member-reads":
             return await self.reads(data)
         if operation == "member-change":
-            return await self.change(data)
+            return await self.propose(data)
         if operation == "member-forget":
             identifier = str(UUID(data["connector_id"]))
             name = self.store.get(self.org, "connector", self.member, identifier)
@@ -636,6 +763,8 @@ class Service:
                                 for tool in await self.discover(connector)
                                 if self.permitted(connector, tool)
                             ]
+                            if self.notes.get(connector.id):
+                                group["instructions"] = self.notes[connector.id]
                     groups.append(group)
                 except ProjectError as exc:
                     if exc.status not in {403, 409}:
@@ -655,7 +784,7 @@ class Service:
             ):
                 raise ProjectError(409, "connector_approval_expired")
             action = Action.model_validate(pending["action"])
-            if data["allow"]:
+            if data["allow"] and not pending.get("change"):
                 self.connector(
                     action.connector_id,
                     project=pending.get("project") is None,
@@ -688,7 +817,11 @@ class Service:
                 pending,
             )
             try:
-                result = await self.call(action, pending)
+                result = await (
+                    self.change(pending["change"], pending["digest"])
+                    if pending.get("change")
+                    else self.call(action, pending)
+                )
             except ProjectError as exc:
                 # A refusal after approval (the computer's own policy, a changed
                 # tool list, a computer gone offline) reaches the model as such.

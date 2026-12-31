@@ -115,7 +115,7 @@ DELIVERED = frozenset({"proven", "delivered_with_open_checks"})
 BOOKKEEPING = frozenset(
     {
         "switch_tool_group",
-        "switch_connector_group",
+        "find_connector_tools",
         "load_skill",
         "project_memory",
         "request_approval",

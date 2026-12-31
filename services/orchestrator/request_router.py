@@ -1423,7 +1423,7 @@ def capability_statement(
                     "facts about the subject: search again with that context or "
                     "say what could not be confirmed."
                 )
-        if "mcp_call" in offered or any(name.startswith("mcp_") for name in offered):
+        if {"mcp_call", "find_connector_tools"} & offered:
             parts.append("This conversation can use the connectors offered to it.")
     if "publish_document" in offered or "terminal_command" in offered:
         parts.append(
