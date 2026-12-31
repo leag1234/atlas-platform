@@ -53,6 +53,44 @@ class HandoffReview(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertIsNone(self.run_review(value)[0])
 
+    def test_the_review_reads_what_the_tools_did(self) -> None:
+        messages: list[dict[str, Any]] = [
+            {"role": "user", "content": "Invite Paule on Thursday."},
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": "a",
+                        "function": {
+                            "name": "createEvent",
+                            "arguments": '{"title": "Budget"}',
+                        },
+                    },
+                    {"id": "b", "function": {"name": "lost", "arguments": "{}"}},
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "a",
+                "content": "window open, waits for the user " + "x" * 2000,
+            },
+        ]
+        done = handoff_review.calls(messages)
+        self.assertEqual([call["tool"] for call in done], ["createEvent"])
+        self.assertLess(len(done[0]["answer"]), handoff_review.CALL_CHARACTERS + 10)
+        asyncio.run(
+            handoff_review.handed_back(
+                "Invite Paule on Thursday.",
+                "The window is open: click Save.",
+                ["createEvent"],
+                complete=reply({"handed_back": False, "task": ""}),
+                done=done,
+            )
+        )
+        prompt = SEEN["payload"]["messages"][0]["content"]
+        self.assertIn("window open, waits for the user", prompt)
+        self.assertIn("would do it twice", prompt)
+
     def test_the_instruction_keeps_only_what_the_person_alone_can_give(self) -> None:
         text = handoff_review.instruction("Ping the scanner.")
         self.assertIn("Ping the scanner.", text)
