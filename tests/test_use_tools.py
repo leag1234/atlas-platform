@@ -628,6 +628,36 @@ document.getElementById('boxes').addEventListener('change', (e) => {
 document.getElementById('bad').onclick = () => { missingHelper(); };
 draw();
 </script></body></html>"""
+HORN = """<!DOCTYPE html><html><head><title>Horn</title></head><body>
+<button id="soft">Soft</button><button id="harsh">Harsh</button>
+<button id="stop">Stop</button><button id="rec">Record</button>
+<button id="save">Save</button><p id="told"></p>
+<script>
+let context, horn, level;
+const play = (gain) => {
+  if (!context) {
+    context = new AudioContext(); horn = context.createOscillator();
+    level = context.createGain(); horn.connect(level).connect(context.destination);
+    horn.start();
+  }
+  level.gain.value = gain;
+};
+document.getElementById('soft').onclick = () => play(0.5);
+document.getElementById('harsh').onclick = () => play(3);
+document.getElementById('stop').onclick = () => level.disconnect(context.destination);
+document.getElementById('rec').onclick = async () => {
+  const input = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const recorder = new MediaRecorder(input);
+  recorder.ondataavailable = (event) => {
+    if (event.data.size) document.getElementById('told').textContent = 'recorded';
+  };
+  recorder.start(); setTimeout(() => recorder.stop(), 500);
+};
+document.getElementById('save').onclick = () => {
+  const link = document.createElement('a'); link.download = 'horn.txt';
+  link.href = URL.createObjectURL(new Blob(['tones'])); link.click();
+};
+</script></body></html>"""
 STEPS: list[dict[str, Any]] = [
     {"action": "set", "target": "New errand", "value": "Post office"},
     {"action": "click", "target": "Add"},
@@ -673,6 +703,43 @@ class AppSteps(unittest.IsolatedAsyncioTestCase):
         environment.start()
         self.addCleanup(environment.stop)
         app_render._semaphore = None
+
+    async def test_what_the_page_plays_records_and_gives_is_reported(self) -> None:
+        steps = [
+            {"action": action, "target": target, "value": value}
+            for action, target, value in (
+                ("click", "Soft", None),
+                ("wait", "", 400),
+                ("click", "Harsh", None),
+                ("wait", "", 400),
+                ("click", "Stop", None),
+                ("wait", "", 400),
+                ("wait", "", 400),
+                ("click", "Record", None),
+                ("wait", "recorded", None),
+                ("click", "Save", None),
+                ("wait", "", 400),
+            )
+        ]
+        result = await app_render.use(HORN.encode(), steps, list(use_tools.READ_ALL))
+        self.assertEqual(result["page_errors"], [], result)
+        states = [step["state"] for step in result["steps"]]
+        # Nothing plays before the page makes a sound.
+        self.assertNotIn("sound", states[0])
+        self.assertTrue(0.3 < states[2]["sound"]["peak"] <= 1, states[2])
+        self.assertNotIn("distorted", states[2]["sound"])
+        self.assertTrue(states[4]["sound"]["distorted"], states[4])
+        self.assertEqual(states[7]["sound"]["peak"], 0)
+        self.assertIn("recorded", states[9]["text"])
+        given = result["downloads"]
+        self.assertEqual(
+            [(file["name"], file["size_bytes"], file["step"]) for file in given],
+            [("horn.txt", 5, 10)],
+        )
+        # The plain page of the other tests plays nothing and gives nothing.
+        quiet = await app_render.use(NOTES.encode(), [], list(use_tools.READ_ALL))
+        self.assertEqual(quiet["downloads"], [])
+        self.assertNotIn("sound", quiet["steps"][0]["state"])
 
     async def test_steps_reload_and_storage(self) -> None:
         result = await app_render.use(NOTES.encode(), STEPS, list(use_tools.READ_ALL))

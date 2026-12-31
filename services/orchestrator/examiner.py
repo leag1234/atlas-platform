@@ -438,7 +438,7 @@ class Instruments(Protocol):
         ({"action": click|set|key|reload|wait, "target", "value"}); return, as
         app_render.use does: "loaded", "steps" (each with "ok", "error" and
         the "state" after it: "title", "text", "fields", "storage"),
-        "final", "page_errors", "blocked_requests", "dialogs"; or
+        "final", "page_errors", "blocked_requests", "dialogs", "downloads"; or
         {"error": cause}."""
         ...
 
