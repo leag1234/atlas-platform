@@ -420,7 +420,7 @@ def status_text(
     for kind in ("waiting", "moving", "stalled", "over_budget", "failed"):
         lines = []
         for org, row in rows:
-            if row["situation"] != kind:
+            if said(row) != kind:
                 continue
             line = f"{link(org, row)} ({words['project']} {plain(row['project_name'])})"
             if row["steps_total"]:
@@ -434,7 +434,7 @@ def status_text(
             parts.append("\n".join([words[kind] + "\n", *bullets(lines, words)]))
     if quiet:
         parts.append(words["quiet"])
-    done = sum(row["situation"] == "finished" for _, row in rows)
+    done = sum(said(row) == "finished" for _, row in rows)
     facts = [f"{words['finished']}{colon(lang)} {done}"]
     tasks = [task for _, value in places for task in value["tasks"]]
     if tasks:
@@ -459,6 +459,12 @@ def status_text(
         facts.append(line)
     parts.append("\n".join("- " + fact for fact in facts))
     return "\n\n".join(parts)
+
+
+def said(row: dict[str, Any]) -> str:
+    """The situation as the person reads it: a turn that ended on a question to
+    them waits for them."""
+    return "waiting" if row.get("awaits_reply") else str(row["situation"])
 
 
 def colon(lang: str) -> str:

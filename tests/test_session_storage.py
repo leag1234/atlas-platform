@@ -81,6 +81,7 @@ class SessionStorageTests(unittest.TestCase):
                     ],
                     usage=empty_usage(),
                     error=None,
+                    awaits_reply=False,
                 )
             )
             old = states.read(binding)
@@ -173,6 +174,7 @@ class SessionStorageTests(unittest.TestCase):
                         content_refs=[answer],
                         usage=empty_usage(),
                         error=None,
+                        awaits_reply=False,
                     )
                 )
             last = dict(request_id=asked[-1], conversation_id=conversation)

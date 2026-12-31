@@ -236,6 +236,7 @@ class ProjectWorkTests(ProjectIsolationTests):
                 content_refs=[],
                 usage=empty_usage(),
                 error=None,
+                awaits_reply=False,
             ),
         )
         self.assertEqual(finished.status_code, 200, finished.text)
@@ -321,6 +322,7 @@ class ProjectWorkTests(ProjectIsolationTests):
                         error=ProjectError(
                             409, "session_busy", "Work cancellation requested"
                         ).body,
+                        awaits_reply=False,
                     )
                 )
             self.assertEqual(finished["state"], "cancelled")

@@ -579,6 +579,7 @@
     supervisorSpent: ['Its own questions today:','Ses propres questions aujourd’hui :','Seine eigenen Rückfragen heute:','Sus propias preguntas hoy:','Le sue domande oggi:'],
     supervisorSent: ['Sent by the supervisor','Envoyé par le superviseur','Vom Supervisor gesendet','Enviado por el supervisor','Inviato dal supervisore'],
     supervisor_moving: ['In progress','En cours','In Arbeit','En curso','In corso'],
+    awaitsReply: ['waiting for your reply','attend votre réponse','wartet auf Ihre Antwort','espera su respuesta','attende la tua risposta'],
     supervisor_waiting: ['Waiting for you','Attend votre réponse','Wartet auf Sie','Espera su respuesta','Attende la tua risposta'],
     supervisor_stalled: ['No progress','Sans progrès','Kein Fortschritt','Sin avance','Nessun progresso'],
     supervisor_over_budget: ['Stopped by a spending limit','Arrêté par un plafond de dépense','Durch eine Ausgabengrenze gestoppt','Detenido por un límite de gasto','Fermato da un limite di spesa'],

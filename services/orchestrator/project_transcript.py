@@ -942,6 +942,7 @@ async def process_scoped_project(request: ChatRequest, item: Interaction) -> Non
                         content_refs=answer_refs(item),
                         usage=usage,
                         error=error,
+                        awaits_reply=item.awaits_reply and terminal == "completed",
                     ),
                     turn["request_id"] + ":finish",
                 )

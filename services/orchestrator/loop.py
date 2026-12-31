@@ -1066,11 +1066,12 @@ async def run(
                     # An answer that hands the person work the tools could do
                     # goes back once with that task (owner golden rule,
                     # 2026-12-21). Only after the turn has used a tool.
-                    from services.orchestrator import handoff_review
+                    from services.orchestrator import handoff_review, waits_for_person
 
                     if (
                         not handoff_checked
                         and not governed
+                        and not waits_for_person.waiting(tools)
                         and result.tool_calls
                         and offered
                         and handoff_review.enabled()

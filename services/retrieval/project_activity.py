@@ -163,6 +163,9 @@ def row_view(
         progress_at=progress,
         error=error,
         waiting=waiting.get(conversation, []),
+        # The turn ended on a question or a plan (waits_for_person.py): said to
+        # the person; the supervisor still reads how it ended.
+        awaits_reply=turn["state"] == "completed" and bool(turn.get("awaits_reply")),
         steps_done=sum(item.get("status") == "completed" for item in plan),
         steps_total=len(plan),
         cost_eur=float(usage.get("cost_eur") or 0),
