@@ -14,9 +14,11 @@ is aborted and recorded. Nothing reaches the network.
 from __future__ import annotations
 
 import json
+import mimetypes
 import sys
 import time
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 APP_URL = "https://app.atlas-render.invalid/app.html"
 BUTTONS = "button, [role=button], input[type=button], input[type=submit]"
@@ -594,11 +596,29 @@ def use_set(locator: Any, value: Any) -> None:
         locator.evaluate(SET_ANY, "" if value is None else value)
 
 
+def unpack(
+    manifest: object, received: bytes
+) -> tuple[bytes, dict[str, tuple[str, bytes]]]:
+    """The page, then the files beside it, sent one after the other."""
+    sizes = [(str(name), int(size)) for name, size in manifest or []]  # type: ignore[attr-defined]
+    at = len(received) - sum(size for _, size in sizes)
+    document, files = received[:at], {}
+    for name, size in sizes:
+        kind = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        if kind.startswith("text/") or kind.endswith(("javascript", "json")):
+            kind += "; charset=utf-8"
+        files[name] = (kind, received[at : at + size])
+        at += size
+    return document, files
+
+
 def use_main(settings: dict[str, Any], document: bytes) -> int:
     """Open the page, run the agent's steps, report the state after each."""
     from playwright.sync_api import ConsoleMessage, Error, Route, sync_playwright
 
     use = settings["use"]
+    document, beside = unpack(settings.get("files"), document)
+    origin = APP_URL.rsplit("/", 1)[0] + "/"
     read = [str(item) for item in use.get("read") or []]
     steps = [step for step in use.get("steps") or [] if isinstance(step, dict)]
     load_ms = int(settings.get("load_ms", 6000))
@@ -643,6 +663,16 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
             if url == APP_URL:
                 request_route.fulfill(status=200, headers=headers, body=document)
                 return
+            if url.startswith(origin):
+                # A file of the app itself, as it is in its folder.
+                own = beside.get(unquote(urlsplit(url).path).lstrip("/"))
+                if own is not None:
+                    request_route.fulfill(
+                        status=200,
+                        headers={"Content-Type": own[0], "Cache-Control": "no-store"},
+                        body=own[1],
+                    )
+                    return
             if len(blocked) < MAX_ITEMS:
                 blocked.append(short(url)[:120])
             request_route.abort()

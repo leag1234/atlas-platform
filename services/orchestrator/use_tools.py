@@ -22,10 +22,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 from typing import Annotated, Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+log = logging.getLogger(__name__)
 
 NAMES = ("use_file", "use_app")
 # The worker's own limit (code_worker.USE_SECONDS) plus a container start.
@@ -97,7 +100,7 @@ DESCRIPTIONS = {
     ),
     "use_app": (
         "Use a workspace HTML app in a headless browser as the person will: "
-        "open the file, run steps in order (click, set a field's value, key "
+        "open the file with the scripts, styles and data of its folder, run steps in order (click, set a field's value, key "
         "press, reload the page, wait for text or milliseconds), and get the "
         "visible text, field values, localStorage and sessionStorage, page "
         "errors, console errors and dialogs after each step. A target is a "
@@ -148,6 +151,20 @@ async def execute(tools: Any, name: str, raw: str, timeout: float) -> dict[str, 
     return await use_app(tools, args, timeout)
 
 
+async def beside(workspace: Any, path: str, timeout: float) -> dict[str, bytes]:
+    """The files a page of the workspace can load from its folder; none when they
+    cannot be read: the page is then opened alone, and says what it misses."""
+    try:
+        read = await workspace.invoke("read_beside", {"path": path}, timeout)
+        return {
+            str(name): base64.b64decode(content, validate=True)
+            for name, content in read["files"].items()
+        }
+    except Exception as error:  # noqa: BLE001 - said by the page itself
+        log.warning("app_files_unread error=%s", type(error).__name__)
+        return {}
+
+
 async def use_app(tools: Any, args: dict[str, Any], timeout: float) -> dict[str, Any]:
     from services.orchestrator import app_render
 
@@ -172,5 +189,6 @@ async def use_app(tools: Any, args: dict[str, Any], timeout: float) -> dict[str,
         [dict(step) for step in args["steps"]],
         list(args["read"]),
         timeout,
+        beside=await beside(tools.workspace, path, min(timeout, 60)),
     )
     return {"path": path, "sha256": digest, "size_bytes": len(content), **result}
