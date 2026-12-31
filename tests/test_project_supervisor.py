@@ -92,6 +92,17 @@ class JudgementTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("Chart the tides", text)
         return value["basis"], len(calls), value["note"]
 
+    async def test_accepting_the_files_is_no_question_once_led(self) -> None:
+        sent: list[str] = []
+
+        async def complete(payload: dict[str, Any], seconds: float) -> dict[str, Any]:
+            sent.append(payload["messages"][0]["content"])
+            return dict(text=json.dumps(dict(verdict="done")))
+
+        for led in (False, True):
+            await supervisor.judgement(dict(judge_job(), led=led), complete)
+        self.assertEqual([supervisor.TAKEN in text for text in sent], [False, True])
+
     async def test_a_passage_is_kept_only_when_a_second_reading_agrees(self) -> None:
         passage, note = "Always use metric units.", "Metres or feet?"
         yes = dict(answered=True, personal=False)

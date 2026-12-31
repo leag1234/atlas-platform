@@ -45,7 +45,7 @@ QUESTION = (
     "nothing from the person.\n"
     '"question": the assistant cannot go on without an answer or a choice.\n'
     '"drift": what was done is clearly something else than what was asked.\n'
-    "When unsure, done.\n"
+    "{taken}When unsure, done.\n"
     "question: only for a question, what the assistant asks, in one sentence.\n"
     "basis: only for a question, the passage of the request or of the standing "
     "instructions that answers it, copied word for word in its own language. "
@@ -54,6 +54,12 @@ QUESTION = (
     "what is missing or what differs. Empty for done.\n"
     'Reply with JSON only: {{"verdict": "...", "question": "...", "basis": "...", '
     '"note": "..."}}'
+)
+# A project seen through: its new versions are taken without the person.
+TAKEN = (
+    "The new versions of the project's own files are already accepted: asking the "
+    "person to approve them, or saying that they wait for it, is no question. A "
+    "work that waits only for that is done.\n"
 )
 # Asked apart, on the two sentences alone: the first reading, given everything,
 # also copied passages beside the point (measured 2026-12-31).
@@ -159,6 +165,7 @@ async def judgement(
                 instructions=job["instructions"][:3000],
                 # How it ends is at the end.
                 answer=job["answer"][-5000:],
+                taken=TAKEN if job.get("led") else "",
             ),
             budget,
             400,

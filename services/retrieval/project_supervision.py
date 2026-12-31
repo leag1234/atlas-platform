@@ -431,6 +431,7 @@ class Supervision:
                         conversation_id=conversation,
                         turn_id=row["turn_id"],
                         root=kept["root"],
+                        led=led,
                         locale=self.record["locale"],
                         budget_eur=float(EVENT_EUR),
                     )
@@ -488,11 +489,12 @@ class Supervision:
             if data.verdict == "question":
                 words = quoted(data.basis, *texts)
                 launched = self.launch(row, kept, "answer", words) if words else None
-            elif led:
+            if launched is None and led:
                 # Used by someone else whatever its author says of it: an honest
-                # "not verified" had it started again and never tried.
+                # "not verified" had it started again and never tried. A question
+                # is told to the person; what can go on without the answer does.
                 launched = self.look(row, kept)
-            elif data.verdict == "unfinished":
+            elif launched is None and data.verdict == "unfinished":
                 launched = self.launch(row, kept, "relaunch")
             short = data.verdict in {"unfinished", "drift"}
             if short and launched is not None and launched["job"] == "review":
