@@ -515,10 +515,10 @@ class FeatureTests(unittest.IsolatedAsyncioTestCase):
             selection = await connectors.prepare(request)
             assert selection is not None
             names = list(selection.targets)
-            self.assertTrue(names and all(n.startswith("mcplocal_") for n in names))
+            self.assertEqual(names, ["Mail_search"])
             self.assertTrue(all(privacy.tool_allowed(name) for name in names))
-            self.assertTrue(privacy.tool_allowed("switch_connector_group"))
-            self.assertFalse(privacy.tool_allowed("mcp_ticket_list"))
+            self.assertTrue(privacy.tool_allowed(connectors.FIND))
+            self.assertFalse(privacy.tool_allowed("mcp_call"))
             result = await mcp_client.execute('{"server": "x", "tool": "y"}', 5)
         self.assertEqual(sent, [("discover", {"local_only": True})])
         self.assertEqual(result["error"], privacy.CODE)
@@ -600,15 +600,13 @@ class FeatureTests(unittest.IsolatedAsyncioTestCase):
                 max_tokens=2048,
             ),
         )
-        model.tools.append(
-            {"type": "function", "function": {"name": "mcp_ticket_list"}}
-        )
+        model.tools.append({"type": "function", "function": {"name": "mcp_call"}})
         names = {privacy.tool_name(t) for t in model.available_tools([])}
-        self.assertTrue({"web_search", "mcp_ticket_list"} <= names)
+        self.assertTrue({"web_search", "mcp_call"} <= names)
         with strict():
             names = {privacy.tool_name(t) for t in model.available_tools([])}
             self.assertTrue(model.strict)
-        self.assertFalse(names & (privacy.STRICT_EXCLUDED_TOOLS | {"mcp_ticket_list"}))
+        self.assertFalse(names & (privacy.STRICT_EXCLUDED_TOOLS))
         self.assertIn("calculator", names)
 
     def test_strict_turn_never_runs_a_tool_it_does_not_offer(self) -> None:

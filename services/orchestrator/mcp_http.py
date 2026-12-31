@@ -14,7 +14,7 @@ from aiohttp.abc import ResolveResult
 from aiohttp.resolver import ThreadedResolver
 
 from packages.limits import LimitError
-from services.orchestrator.mcp_transport import LIMIT, VERSION
+from services.orchestrator.mcp_transport import LIMIT, VERSION, with_notes
 from services.orchestrator.web import public_ip
 
 
@@ -258,7 +258,7 @@ class HTTP:
                     cursor = result.get("nextCursor")
                 if cursor is not None or len(tools) > 128:
                     raise ValueError("mcp_discovery_limit")
-                return dict(tools=tools)
+                return with_notes(dict(tools=tools), hello)
             if result.get("isError"):
                 # A tool error is the server's answer (bad argument, missing item):
                 # its text goes back to the model so it can correct or explain,

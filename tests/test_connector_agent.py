@@ -48,6 +48,7 @@ for line in sys.stdin:
     method = message["method"]
     if method == "initialize":
         result = {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
+                  "instructions": "Notes are filed by season.",
                   "serverInfo": {"name": "fake", "version": "1"}}
     elif method == "tools/list":
         result = {"tools": TOOLS}
@@ -397,6 +398,7 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
 
         class Client:
             subject, org = "member@example.org", str(uuid4())
+            conversation = None
 
             async def call(self, operation: str, data: dict[str, Any]) -> Any:
                 sent.append((operation, data))
@@ -411,8 +413,11 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
                     connector_id=data["connector_id"], policy={}, state="connected"
                 )
 
+        from services.orchestrator.connectors import Selection
+
         tools = SimpleNamespace(
-            connectors=SimpleNamespace(client=Client()), machine_commands={}
+            connectors=Selection(Client(), []),  # type: ignore[arg-type]
+            machine_commands={},
         )
         environment = dict(
             ATLAS_MCP_CONNECTORS="1",
@@ -455,6 +460,7 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
                 dict(
                     connector_id=added["connector_id"],
                     accept_tools=False,
+                    conversation_id=None,
                     allow=["find_notes"],
                     without_approval=["find_notes"],
                 ),
@@ -514,14 +520,11 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
         assert isinstance(function, dict)
         switch = str(function["description"])
         self.assertEqual(switch.count("remote ("), 1)
-        self.assertEqual(switch.count("connectors ("), 1)
-        self.assertIn("connectors", work.groups)
+        self.assertEqual(switch.count("connector_settings ("), 1)
+        self.assertIn("connector_settings", work.groups)
 
     async def test_a_connector_waiting_for_the_users_choice_says_so(self) -> None:
-        from types import SimpleNamespace
-
         from services.orchestrator.connectors import Client, Selection
-        from services.orchestrator.loop import Call
 
         def tool(name: str, read_only: bool) -> dict[str, Any]:
             return dict(name=name, read_only=read_only, summary=name)
@@ -554,25 +557,28 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
                 ),
             ],
         )
-        selection.bind(SimpleNamespace(tools=[]))
-        first = "connector_" + notes.replace("-", "")
-        second = "connector_" + diary.replace("-", "")
-        self.assertEqual(selection.labels[first]["not_allowed"], 1)
-        self.assertEqual(selection.labels[second]["state"], "computer_offline")
-        switched = await selection.execute(
-            Call("1", "switch_connector_group", json.dumps(dict(group=first))), 1
+        said = selection.overview()["function"]["description"]
+        entries = {
+            entry["connector"]: entry
+            for entry in json.loads(said.split("Connectors: ", 1)[1])
+        }
+        self.assertEqual(
+            entries,
+            {
+                "Field notes": dict(
+                    connector="Field notes",
+                    connector_id=notes,
+                    not_allowed=["send_letter"],
+                ),
+                "Diary": dict(
+                    connector="Diary",
+                    state="computer_offline",
+                    connector_id=diary,
+                    not_allowed=["read_day"],
+                ),
+            },
         )
-        self.assertEqual(switched["not_allowed"], ["send_letter"])
-        self.assertIn("connector_change", str(switched["next_step"]))
-        self.assertNotIn("state", switched)
-        tools = switched["tools"]
-        assert isinstance(tools, list)
-        self.assertEqual(len(tools), 2)
-        offline = await selection.execute(
-            Call("2", "switch_connector_group", json.dumps(dict(group=second))), 1
-        )
-        self.assertEqual(offline["state"], "computer_offline")
-        self.assertEqual(offline["not_allowed"], ["read_day"])
+        self.assertIn("connector_change", said)
 
     async def test_the_chat_routes_a_computer_connectors_tool_to_the_selection(
         self,
@@ -580,13 +586,16 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
         from decimal import Decimal
 
         from services.orchestrator.cache import Cache
-        from services.orchestrator.connectors import connector_call
+        from services.orchestrator.connectors import FIND
         from services.orchestrator.loop import Call
         from services.orchestrator.tools import Runtime
 
         received: list[str] = []
 
         class Selection:
+            def answers(self, name: str) -> bool:
+                return name in {"find_notes", FIND}
+
             async def execute(self, call: Call, timeout: float) -> dict[str, Any]:
                 received.append(call.name)
                 return dict(data="notes")
@@ -594,35 +603,20 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             runtime = Runtime(Cache(Path(directory) / "cache.sqlite"), Decimal(0))
             runtime.connectors = Selection()  # type: ignore[assignment]
-            for name in ("mcplocal_" + "a" * 24, "mcp_" + "b" * 24):
+            for name in ("find_notes", FIND):
                 self.assertEqual(
                     await runtime.execute(Call("1", name, "{}"), 1), dict(data="notes")
                 )
-        self.assertEqual(received, ["mcplocal_" + "a" * 24, "mcp_" + "b" * 24])
-        self.assertTrue(connector_call("switch_connector_group"))
-        self.assertFalse(connector_call("rag_search"))
+        self.assertEqual(received, ["find_notes", FIND])
 
-    async def test_the_chat_records_what_a_connector_may_do(self) -> None:
-        from decimal import Decimal
+    async def test_the_chat_keeps_the_settings_in_view(self) -> None:
         from types import SimpleNamespace
 
-        from services.orchestrator.cache import Cache
-        from services.orchestrator.connectors import SETTINGS, Selection
-        from services.orchestrator.loop import Call
-        from services.orchestrator.tools import Runtime
+        from services.orchestrator.connectors import FIND, Client, Selection
 
-        sent: list[tuple[str, dict[str, Any]]] = []
-
-        class Client:
-            subject, org = "member@example.org", str(uuid4())
-
-            async def call(self, operation: str, data: dict[str, Any]) -> Any:
-                sent.append((operation, data))
-                return dict(connector_id=data["connector_id"], state="connected")
-
-        notes = str(uuid4())
-        group = dict(
-            id=notes,
+        client = Client("member@example.org", str(uuid4()))
+        notes = dict(
+            id=str(uuid4()),
             name="Field notes",
             transport="agent",
             state="connected",
@@ -630,45 +624,17 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
             tools=[],
         )
         with patch.dict(os.environ, dict(ATLAS_MCP_CONNECTORS="1")):
-            empty = Selection(Client(), [])  # type: ignore[arg-type]
-            empty.bind(SimpleNamespace(tools=[]))
-            empty.offer_settings()
-            self.assertNotIn(SETTINGS, empty.groups)
-            model = SimpleNamespace(tools=[])
-            selection = Selection(Client(), [group])  # type: ignore[arg-type]
-            selection.bind(model)
-            selection.offer_settings()
-            switch = model.tools[0]["function"]["description"]
-            self.assertIn("connector_change", switch)
-            # The settings tools are in view without any switch.
-            shown = [tool["function"]["name"] for tool in model.tools]
-            self.assertEqual(shown[1:3], ["connector_list", "connector_change"])
-            switched = await selection.execute(
-                Call("1", "switch_connector_group", json.dumps(dict(group=SETTINGS))),
-                1,
-            )
-            self.assertIn("connector_change", str(switched["tools"]))
-            with tempfile.TemporaryDirectory() as directory:
-                runtime = Runtime(Cache(Path(directory) / "cache.sqlite"), Decimal(0))
-                runtime.connectors = selection
-                changed = await runtime.execute(
-                    Call(
-                        "2",
-                        "connector_change",
-                        json.dumps(dict(connector_id=notes, without_approval=[])),
-                    ),
-                    1,
+            for groups, shown in (
+                ([], []),
+                ([notes], ["connector_list", "connector_change", FIND]),
+            ):
+                model = SimpleNamespace(tools=[])
+                selection = Selection(client, groups)
+                selection.bind(model)
+                selection.offer_settings()
+                self.assertEqual(
+                    [tool["function"]["name"] for tool in model.tools], shown
                 )
-        self.assertEqual(changed["state"], "connected")
-        self.assertEqual(
-            sent,
-            [
-                (
-                    "member-change",
-                    dict(connector_id=notes, accept_tools=False, without_approval=[]),
-                )
-            ],
-        )
 
 
 class RunnerTests(unittest.TestCase):
@@ -852,6 +818,15 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return dict(response.json())
 
+    def allow(self, data: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        """A proposed change, the member's click, and what the model is told."""
+        card = self.ok("member-change", data)
+        self.assertEqual(card["state"], "approval_required")
+        decision = dict(approval_id=card["approval_id"], conversation_id=None)
+        self.assertEqual(self.ok("approval-status", decision), dict(state="pending"))
+        self.ok("approve", dict(decision, allow=True))
+        return card, self.ok("approval-status", decision)
+
     def announce(self, agent: str, user: str, at: int) -> dict[str, Any]:
         message = f"atlas-connect-v1\n{agent}\n{user}\n{at}\n"
         return self.ok(
@@ -895,6 +870,7 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(len(discovered), 1)
         group = discovered[0]
         self.assertEqual((group["transport"], group["state"]), ("agent", "connected"))
+        self.assertEqual(group["instructions"], "Notes are filed by season.")
         # Until the member says more, only the reading tool is offered.
         self.assertEqual([tool["name"] for tool in group["tools"]], ["find_notes"])
         self.assertEqual(
@@ -927,12 +903,32 @@ class BrokerTests(unittest.TestCase):
             ),
             dict(tool="send_letter", argument="direct", kind="forbid", values=[]),
         ]
-        changed = self.ok(
-            "member-change",
-            dict(
-                connector_id=connector, allow=["find_notes", "send_letter"], rules=rules
-            ),
+        wanted = dict(
+            connector_id=connector, allow=["find_notes", "send_letter"], rules=rules
         )
+        # Proposed only: nothing is allowed before the click, nor after a refusal.
+        held = self.ok("member-change", wanted)
+        self.assertEqual(held["state"], "approval_required")
+        early = self.call("call", self.action(connector, letter("ada@example.org")))
+        self.assertEqual(early.json()["error"], "connector_tool_not_allowed")
+        denied = dict(
+            approval_id=held["approval_id"], conversation_id=None, allow=False
+        )
+        self.assertEqual(self.ok("approve", denied)["state"], "denied")
+        early = self.call("call", self.action(connector, letter("ada@example.org")))
+        self.assertEqual(early.json()["error"], "connector_tool_not_allowed")
+        # Two proposals: once one is approved, the other no longer holds.
+        stale = self.ok("member-change", wanted)
+        card, changed = self.allow(wanted)
+        self.assertIn(
+            ["Tools Atlas may use", "find_notes, send_letter"], card["details"]
+        )
+        self.assertIn("ada@example.org", json.dumps(card["details"]))
+        late = self.call(
+            "approve",
+            dict(approval_id=stale["approval_id"], conversation_id=None, allow=True),
+        )
+        self.assertEqual(late.json()["error"], "connector_configuration_changed")
         self.assertEqual(changed["policy"]["allow"], ["find_notes", "send_letter"])
         before = len(self.computer.calls())
         for arguments in (
@@ -944,10 +940,7 @@ class BrokerTests(unittest.TestCase):
             refused = self.call("call", self.action(connector, arguments))
             self.assertEqual(refused.status_code, 403, arguments)
         self.assertEqual(len(self.computer.calls()), before)
-        self.ok(
-            "member-change",
-            dict(connector_id=connector, without_approval=["find_notes"]),
-        )
+        self.allow(dict(connector_id=connector, without_approval=["find_notes"]))
         quiet = self.ok(
             "call",
             self.action(connector, dict(name="find_notes", arguments=dict(words="y"))),
@@ -1029,12 +1022,14 @@ class BrokerTests(unittest.TestCase):
             self.action(connector, dict(name="find_notes", arguments=dict(words="x"))),
         )
         self.assertEqual(held.json()["error"], "connector_tools_changed")
-        self.ok("member-change", dict(connector_id=connector, accept_tools=True))
+        card, _ = self.allow(dict(connector_id=connector, accept_tools=True))
+        self.assertIn(["Changed tools", "find_notes"], card["details"])
         self.ok(
             "call",
             self.action(connector, dict(name="find_notes", arguments=dict(words="x"))),
         )
         local = self.ok("discover", dict(local_only=True))["connectors"]
+        self.assertEqual(local[0]["instructions"], "Notes are filed by season.")
         self.assertEqual([item["id"] for item in local], [connector])
         self.ok(
             "call",

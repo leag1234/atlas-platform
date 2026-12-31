@@ -780,10 +780,9 @@ class WorkTools(CodeTools):
 
     async def execute_call(self, call: Call, timeout: float) -> Message:
         await self.execution.check()
-        from services.orchestrator.api_key_edge import key_call
-        from services.orchestrator.connectors import connector_call
+        from services.orchestrator.connectors import answered, refused_for_key
 
-        if key_call.get() and connector_call(call.name):
+        if refused_for_key(self.connectors, call.name):
             return {"error": "insufficient_scope", "missing_scope": "connectors"}
         from services.orchestrator import project_document_tools
 
@@ -839,14 +838,17 @@ class WorkTools(CodeTools):
                 output=result,
             )
             return result
-        if self.connectors is not None and call.name in self.connectors.targets:
+        if self.connectors is not None:
             self.connectors.turn_deadline = getattr(self, "turn_deadline", None)
+        if self.connectors is not None and answered(self.connectors, call.name):
             return dict(await self.connectors.execute(call, timeout))
         from services.orchestrator import connector_tools
 
         if call.name in connector_tools.NAMES:
-            # The user's own MCP servers, set up from the Work turn (connectors group).
-            result = await connector_tools.execute(self, call.name, call.arguments)
+            # The user's own MCP servers, set up from the Work turn.
+            result = await connector_tools.execute(
+                self, call.name, call.arguments, timeout
+            )
             await self.emit(
                 "tool",
                 tool=call.name,

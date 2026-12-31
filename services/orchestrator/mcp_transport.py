@@ -12,6 +12,16 @@ LIMIT = 256 * 1024
 VERSION = "2025-11-25"
 
 
+def with_notes(
+    listed: dict[str, object], hello: dict[str, object]
+) -> dict[str, object]:
+    """A tool list, with what the server said about its own use, when it did."""
+    from services.runner.connector_gateway import server_notes
+
+    notes = server_notes(hello.get("instructions"))
+    return dict(listed, instructions=notes) if notes else listed
+
+
 async def invoke(
     command: str,
     args: list[str],
@@ -126,7 +136,7 @@ async def invoke(
                         raise ValueError("mcp_discovery_limit")
                     cursor = result.get("nextCursor")
                     if cursor is None:
-                        return {"tools": discovered}
+                        return with_notes({"tools": discovered}, hello)
                     if not isinstance(cursor, str) or len(cursor) > 1024:
                         raise ValueError("mcp_cursor_invalid")
                     params = {"cursor": cursor}

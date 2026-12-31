@@ -3314,10 +3314,6 @@ async def _process(
 
     if not request._api_key_request:
         tools.connectors = await prepare_connectors(request)
-    if tools.connectors is not None:
-        tools.connectors.bind(model)
-        # The chat can also change what a connector may do (Runtime runs these).
-        tools.connectors.offer_settings()
     from services.orchestrator.skill_tools import SkillTools, offer
 
     if os.environ.get("ATLAS_SKILLS_ENABLED") == "1":
@@ -3332,6 +3328,11 @@ async def _process(
             model.tools = offer(model.tools, tools.skills.declaration())
     if tools.recall_messages is not None and not appearance:
         model.tools.append(chat_recall.declaration())
+    if tools.connectors is not None:
+        # After the turn's own tools are settled: they keep their place and names.
+        tools.connectors.bind(model)
+        # The chat can also change what a connector may do (Runtime runs these).
+        tools.connectors.offer_settings()
     tools.model = model
     tools.terminal_code_disabled = structured_presentation
     file_context = ""
