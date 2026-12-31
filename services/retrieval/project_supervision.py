@@ -648,23 +648,31 @@ def prepared(scope: Scope, job: dict[str, Any]) -> dict[str, Any] | None:
         else AGAIN[job["locale"]].format(words=question_of(files, job["root"])),
     )
     if asked["action"] == "work":
-        # The same folders as the person's own turn, at their present state.
-        first = files.row("work_session", kept["work_session_id"])["private"]
-        folders = [
+        # What the page opens at each message of the person: every file of the
+        # project as it stands. The folders of the first request held none of
+        # what the work has made since in a project that began empty: each turn
+        # found an empty workspace and wrote the file again, or not at all.
+        allowed = {
             folder["id"]
             for folder in files.listing("folder")
-            if folder["id"] in first["folder_ids"]
-            and folder["locality"] != "local_only"
-            and folder["model_use"] == "allow"
+            if folder["locality"] != "local_only" and folder["model_use"] == "allow"
+        }
+        opened = [
+            file
+            for file in files.listing("file")
+            if file["folder_id"] in allowed
+            and file.get("version_id")
+            and file.get("locality") != "local_only"
+            and file.get("availability") != "not_retained"
+            and file["id"] != scope.project_data["instructions_file_id"]
         ]
         session = Work(scope).create(
             dict(
                 conversation_id=job["conversation_id"],
-                folder_ids=folders,
+                folder_ids=sorted({file["folder_id"] for file in opened}),
                 base_versions=[
                     dict(file_id=file["id"], version_id=file["version_id"])
-                    for file in files.listing("file")
-                    if file["folder_id"] in folders and file.get("version_id")
+                    for file in opened
                 ],
             )
         )

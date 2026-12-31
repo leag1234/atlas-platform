@@ -16,7 +16,7 @@ from psycopg.types.json import Jsonb
 
 from services.retrieval import project_supervision as supervision
 from services.retrieval.project_activity import STALL, clock
-from services.retrieval.project_identity import ProjectError
+from services.retrieval.project_identity import ProjectError, sign
 from test_project_conversations import ProjectConversationTests
 import own_tests
 
@@ -389,7 +389,7 @@ class SupervisionTests(ProjectConversationTests):
             ).fetchone() or ({},)
         self.assertEqual(record["journal"], [])
 
-    def test_work_starts_again_in_the_same_folders(self) -> None:
+    def test_work_starts_again_with_what_the_project_holds_by_then(self) -> None:
         conversation = self.request(
             "POST",
             self.project_path() + "/conversations",
@@ -428,6 +428,26 @@ class SupervisionTests(ProjectConversationTests):
             key=key,
         )
         self.assertEqual(ended.status_code, 200, ended.text)
+        # The project held nothing at the person's message; the work made this.
+        folder = self.request("GET", self.project_path() + "/folders", "editor").json()[
+            "items"
+        ][0]
+        written = self.client.post(
+            self.project_path() + "/files?folder_id=" + folder["id"],
+            headers={
+                "X-Atlas-Project-Identity": sign(
+                    self.identity("editor"), self.key.encode()
+                ),
+                "Idempotency-Key": str(uuid4()),
+            },
+            files=[
+                ("file", ("tides.html", b"<!doctype html><p>High at noon")),
+                ("path", (None, "tides.html")),
+                ("expected_parent_revision", (None, str(folder["revision"]))),
+            ],
+        )
+        self.assertEqual(written.status_code, 201, written.text)
+        made = written.json()["file"]
         (job,) = self.tick()
         self.assertEqual((job["action"], job["subject"]), ("work", "editor"))
         self.assertNotEqual(job["session_id"], session.json()["id"])
@@ -438,6 +458,10 @@ class SupervisionTests(ProjectConversationTests):
         ).json()
         self.assertEqual(
             (again["state"], again["conversation_id"]), ("ready", conversation)
+        )
+        self.assertIn(
+            dict(file_id=made["id"], version_id=made["version_id"]),
+            again["base_file_versions"],
         )
 
     def test_over_http_a_judgement_then_the_turn_it_leads_to(self) -> None:
