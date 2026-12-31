@@ -119,6 +119,11 @@ def execute(
         from services.retrieval.project_schedules import Schedules
 
         return 200, {"items": Schedules.visible(scope), "next_cursor": None}
+    if scope.project is None and tail == ["activity"] and method == "GET":
+        from services.retrieval.project_activity import activity
+        from services.retrieval.project_schedules import Schedules
+
+        return 200, dict(activity=activity(scope), tasks=Schedules.visible(scope))
     if scope.project is not None and tail and tail[0] == "scheduled-tasks":
         from services.retrieval.project_schedules import Schedules
 

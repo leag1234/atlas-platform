@@ -2661,3 +2661,108 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
   const start = () => { setInterval(probe, 500); probe(); };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start, { once: true }); else start();
 })();
+
+// Commands (slash_commands.py): "/" typed first in a composer lists them, in the chat and in a
+// project alike. Choosing one writes its name in the composer; the person sends it. A word of the
+// list is matched by its own letters; anything else after "/" is ordinary text and closes the list.
+// Open WebUI and OpenAtelierUI open their own list there for saved prompts: when it shows, ours
+// stands above it and leaves it the keyboard.
+(() => {
+  "use strict";
+  const WORDS = {
+    en: { title: "Commands", status: "What is running, what waits for you, what was spent", connections: "Connected services and computers, and what each may do", schedule: "See the scheduled tasks, or prepare one", plan: "Propose a plan before any work", verify: "Check the last result again" },
+    fr: { title: "Commandes", status: "Ce qui tourne, ce qui attend votre réponse, ce qui a été dépensé", connections: "Services et ordinateurs reliés, et leurs droits", schedule: "Voir les tâches planifiées, ou en préparer une", plan: "Proposer un plan avant de travailler", verify: "Contrôler de nouveau le dernier résultat" },
+    de: { title: "Befehle", status: "Was läuft, was auf Sie wartet, was ausgegeben wurde", connections: "Verbundene Dienste und Computer und ihre Rechte", schedule: "Geplante Aufgaben ansehen oder eine vorbereiten", plan: "Vor der Arbeit einen Plan vorschlagen", verify: "Das letzte Ergebnis noch einmal prüfen" },
+    es: { title: "Comandos", status: "Lo que está en curso, lo que espera su respuesta, lo gastado", connections: "Servicios y ordenadores conectados, y sus permisos", schedule: "Ver las tareas programadas o preparar una", plan: "Proponer un plan antes de trabajar", verify: "Comprobar de nuevo el último resultado" },
+    it: { title: "Comandi", status: "Che cosa è in corso, che cosa attende la tua risposta, che cosa è stato speso", connections: "Servizi e computer collegati, e i loro diritti", schedule: "Vedere le attività pianificate o prepararne una", plan: "Proporre un piano prima di lavorare", verify: "Controllare di nuovo l’ultimo risultato" },
+  };
+  const NAMES = ["status", "connections", "schedule", "plan", "verify"];
+  const FIELD = "#chat-input, .atlas-project-composer textarea";
+  const NATIVE = "#commands-container, #suggestions-container";
+  const words = () => {
+    let stored = "";
+    try { stored = localStorage.getItem("locale") || ""; } catch { stored = ""; }
+    return WORDS[(stored || document.documentElement.lang || navigator.language || "en").toLowerCase().split("-")[0]] || WORDS.en;
+  };
+  let list = null, field = null, shown = [], chosen = 0, dismissed = "";
+  const textOf = node => (node instanceof HTMLTextAreaElement ? node.value : node.innerText.replace(/\n$/, ""));
+  const open = () => Boolean(list && !list.hidden);
+  const close = () => { if (list) list.hidden = true; if (field) { field.removeAttribute("aria-controls"); field.removeAttribute("aria-activedescendant"); } };
+  const place = () => {
+    if (!open()) return;
+    const composer = field.closest("#message-input-container, form") || field, rect = composer.getBoundingClientRect();
+    if (!field.isConnected || !rect.width) { close(); return; }
+    const native = document.querySelector(NATIVE), top = native ? Math.min(rect.top, native.getBoundingClientRect().top) : rect.top;
+    const width = Math.min(460, rect.width, innerWidth - 16);
+    list.style.width = width + "px";
+    list.style.left = Math.round(Math.max(8, Math.min(rect.left, innerWidth - width - 8))) + "px";
+    list.style.bottom = Math.round(innerHeight - top + 8) + "px";
+    list.style.maxHeight = Math.max(120, Math.round(top - 16)) + "px";
+  };
+  // The whole field is the command word being written: its name takes its place.
+  const write = name => {
+    const text = "/" + name + " ", node = field, editor = node.editor;
+    if (editor && editor.view && editor.state && !editor.isDestroyed) {
+      const end = editor.state.doc.content.size - 1;
+      editor.view.dispatch(editor.state.tr.insertText(text, 1, end));
+      editor.view.focus();
+    } else {
+      node.focus({ preventScroll: true });
+      if (node instanceof HTMLTextAreaElement) node.select(); else getSelection().selectAllChildren(node);
+      document.execCommand("insertText", false, text);
+    }
+    close();
+  };
+  const render = () => {
+    const say = words();
+    if (!list) {
+      list = document.createElement("div"); list.id = "atlas-commands"; list.className = "atlas-commands"; list.setAttribute("role", "listbox");
+      // The composer keeps the focus.
+      list.addEventListener("mousedown", event => event.preventDefault());
+      document.body.append(list);
+    }
+    list.setAttribute("aria-label", say.title);
+    list.replaceChildren(...shown.map((name, index) => {
+      const row = document.createElement("button"); row.type = "button"; row.tabIndex = -1; row.id = "atlas-command-" + name;
+      row.setAttribute("role", "option"); row.setAttribute("aria-selected", String(index === chosen));
+      const label = document.createElement("span"); label.className = "atlas-command-name"; label.textContent = "/" + name;
+      const text = document.createElement("span"); text.className = "atlas-command-text"; text.textContent = say[name];
+      row.append(label, text);
+      row.addEventListener("click", () => write(name));
+      row.addEventListener("mousemove", () => { if (chosen !== index) { chosen = index; mark(); } });
+      return row;
+    }));
+    list.hidden = false; field.setAttribute("aria-controls", list.id); mark(); place();
+  };
+  const mark = () => {
+    [...list.children].forEach((row, index) => row.setAttribute("aria-selected", String(index === chosen)));
+    list.children[chosen]?.scrollIntoView({ block: "nearest" });
+    field.setAttribute("aria-activedescendant", "atlas-command-" + shown[chosen]);
+  };
+  const read = target => {
+    const node = target instanceof Element ? target.closest(FIELD) : null;
+    if (!node) return;
+    field = node;
+    const text = textOf(node);
+    if (text !== dismissed) dismissed = "";
+    const names = text.startsWith("/") && text !== dismissed ? NAMES.filter(name => ("/" + name).startsWith(text)) : [];
+    if (!names.length) { close(); return; }
+    if (names.join() !== shown.join() || !open()) { shown = names; chosen = 0; render(); } else place();
+  };
+  document.addEventListener("input", event => { const target = event.target; requestAnimationFrame(() => read(target)); }, true);
+  document.addEventListener("focusout", event => { if (open() && event.target === field) close(); });
+  document.addEventListener("keydown", event => {
+    if (!open() || event.isComposing || !(event.target instanceof Element) || event.target.closest(FIELD) !== field) return;
+    const take = () => { event.preventDefault(); event.stopImmediatePropagation(); };
+    if (event.key === "Escape") { dismissed = textOf(field); take(); close(); return; }
+    if (document.querySelector(NATIVE)) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      take(); chosen = (chosen + (event.key === "ArrowDown" ? 1 : shown.length - 1)) % shown.length; mark();
+    } else if (event.key === "Tab" && !event.shiftKey) { take(); write(shown[chosen]); }
+    else if (event.key === "Enter" && !event.shiftKey) {
+      // A name written whole is sent as it is.
+      if (textOf(field) === "/" + shown[chosen]) close(); else { take(); write(shown[chosen]); }
+    }
+  }, true);
+  addEventListener("resize", place, { passive: true });
+})();

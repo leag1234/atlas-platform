@@ -210,6 +210,11 @@
       "regex": 2,
       "word_tables": 0
     },
+    "packages/file_archive.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
     "packages/file_intent.py": {
       "language_tables": 0,
       "regex": 8,
@@ -278,6 +283,11 @@
     "packages/pasted_text.py": {
       "language_tables": 0,
       "regex": 14,
+      "word_tables": 0
+    },
+    "packages/picture_copy.py": {
+      "language_tables": 0,
+      "regex": 0,
       "word_tables": 0
     },
     "packages/ports.py": {
@@ -647,7 +657,7 @@
     },
     "services/orchestrator/code_verification.py": {
       "language_tables": 0,
-      "regex": 12,
+      "regex": 10,
       "word_tables": 0
     },
     "services/orchestrator/code_worker.py": {
@@ -880,9 +890,44 @@
       "regex": 3,
       "word_tables": 1
     },
+    "services/orchestrator/exact_files.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
     "services/orchestrator/exact_tools.py": {
       "language_tables": 0,
       "regex": 4,
+      "word_tables": 0
+    },
+    "services/orchestrator/examiner.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
+    "services/orchestrator/examiner_craft.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
+    "services/orchestrator/examiner_govern.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
+    "services/orchestrator/examiner_observe.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
+    "services/orchestrator/examiner_store.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
+    "services/orchestrator/examiner_turn.py": {
+      "language_tables": 0,
+      "regex": 0,
       "word_tables": 0
     },
     "services/orchestrator/expectations.py": {
@@ -923,6 +968,16 @@
     "services/orchestrator/file_results.py": {
       "language_tables": 4,
       "regex": 3,
+      "word_tables": 0
+    },
+    "services/orchestrator/file_states.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
+    "services/orchestrator/file_versions.py": {
+      "language_tables": 0,
+      "regex": 0,
       "word_tables": 0
     },
     "services/orchestrator/followup.py": {
@@ -970,6 +1025,11 @@
       "regex": 1,
       "word_tables": 1
     },
+    "services/orchestrator/image_deliverables.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
     "services/orchestrator/image_errors.py": {
       "language_tables": 2,
       "regex": 1,
@@ -1013,6 +1073,11 @@
     "services/orchestrator/journey.py": {
       "language_tables": 1,
       "regex": 4,
+      "word_tables": 0
+    },
+    "services/orchestrator/kept_work.py": {
+      "language_tables": 0,
+      "regex": 0,
       "word_tables": 0
     },
     "services/orchestrator/key_subject.py": {
@@ -1320,6 +1385,11 @@
       "regex": 10,
       "word_tables": 1
     },
+    "services/orchestrator/pictures/spelling.py": {
+      "language_tables": 0,
+      "regex": 1,
+      "word_tables": 0
+    },
     "services/orchestrator/pictures/store.py": {
       "language_tables": 0,
       "regex": 2,
@@ -1405,6 +1475,11 @@
       "regex": 0,
       "word_tables": 0
     },
+    "services/orchestrator/project_supervisor.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
     "services/orchestrator/project_transcript.py": {
       "language_tables": 2,
       "regex": 7,
@@ -1429,6 +1504,11 @@
       "language_tables": 0,
       "regex": 0,
       "word_tables": 1
+    },
+    "services/orchestrator/refused_files.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
     },
     "services/orchestrator/relative_dates.py": {
       "language_tables": 0,
@@ -1565,6 +1645,11 @@
       "regex": 0,
       "word_tables": 0
     },
+    "services/orchestrator/slash_commands.py": {
+      "language_tables": 1,
+      "regex": 0,
+      "word_tables": 1
+    },
     "services/orchestrator/slide_parts.py": {
       "language_tables": 0,
       "regex": 2,
@@ -1620,6 +1705,11 @@
       "regex": 0,
       "word_tables": 0
     },
+    "services/orchestrator/takeover.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
     "services/orchestrator/terminal_client.py": {
       "language_tables": 0,
       "regex": 2,
@@ -1668,6 +1758,11 @@
     "services/orchestrator/travel_rebuild.py": {
       "language_tables": 7,
       "regex": 30,
+      "word_tables": 0
+    },
+    "services/orchestrator/turn_end.py": {
+      "language_tables": 0,
+      "regex": 0,
       "word_tables": 0
     },
     "services/orchestrator/ui_injection.py": {
@@ -1721,6 +1816,11 @@
       "word_tables": 1
     },
     "services/orchestrator/voice_ui.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
+    },
+    "services/orchestrator/waiting_changes.py": {
       "language_tables": 0,
       "regex": 0,
       "word_tables": 0
@@ -1807,7 +1907,7 @@
     },
     "services/orchestrator/work_pictures.py": {
       "language_tables": 2,
-      "regex": 1,
+      "regex": 2,
       "word_tables": 0
     },
     "services/orchestrator/work_plan.py": {
@@ -1833,7 +1933,12 @@
     "services/orchestrator/work_tool_selection.py": {
       "language_tables": 0,
       "regex": 4,
-      "word_tables": 4
+      "word_tables": 3
+    },
+    "services/orchestrator/workspace_copies.py": {
+      "language_tables": 0,
+      "regex": 0,
+      "word_tables": 0
     }
   },
   "raised": [
@@ -1871,10 +1976,17 @@
       "kind": "regex",
       "reason": "Mask digit tokens in machine-text tool arguments and outputs to detect repeated technical commands and results.",
       "to": 1737
+    },
+    {
+      "date": "2026-12-31",
+      "from": 346,
+      "kind": "language_tables",
+      "reason": "One table of the sentences /status, /connections and /schedule answer with, in the interface's five languages; it is shown, nothing is matched against it",
+      "to": 347
     }
   ],
   "totals": {
-    "language_tables": 346,
+    "language_tables": 347,
     "regex": 1728,
     "word_tables": 284
   }
