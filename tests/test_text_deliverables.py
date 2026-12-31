@@ -9,8 +9,10 @@ import json
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import PurePosixPath
 from typing import Any
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 from packages.text_deliverables import (
     TEXT_MIMES,
@@ -207,6 +209,34 @@ class WorkToolTests(unittest.TestCase):
                         )
                     )
         self.assertEqual(len(captured), 4)
+
+    def test_a_workspace_path_names_the_file_of_the_project(self) -> None:
+        """The workspace holds a file under its folder's identifier: published
+        under that path, a corrected file became a second one."""
+        from services.orchestrator.project_document_tools import named_in_project
+
+        delivered, own, unknown = (str(uuid4()) for _ in range(3))
+        execution = AsyncMock()
+        execution.broker.public.return_value = (
+            200,
+            {"items": [{"id": delivered}, {"id": own}]},
+        )
+
+        def named(path: str) -> str:
+            return str(
+                asyncio.run(
+                    named_in_project(execution, PurePosixPath(path), {"id": delivered})
+                )
+            )
+
+        self.assertEqual(named(f"{delivered}/garden/plan.html"), "garden/plan.html")
+        for path in ("plan.html", "garden/plan.html"):
+            self.assertEqual(named(path), path)
+        execution.broker.public.assert_not_called()
+        # A folder of the person's own: the file is saved in its place.
+        with self.assertRaisesRegex(ValueError, "saved in its place"):
+            named(f"{own}/plan.html")
+        self.assertEqual(named(f"{unknown}/plan.html"), f"{unknown}/plan.html")
 
     def test_declaration_names_text_formats_and_office_stays_unchanged(self) -> None:
         from services.orchestrator.project_document_tools import (
