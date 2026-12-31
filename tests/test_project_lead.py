@@ -24,6 +24,7 @@ from services.orchestrator import critic, examiner
 from services.orchestrator import project_lead as runner
 from services.orchestrator import project_supervisor as supervisor
 from services.retrieval import project_lead as lead
+from services.retrieval import project_stages as stages
 from services.retrieval import project_supervision as supervision
 from services.retrieval.project_activity import clock
 from services.retrieval.project_files import ProjectFiles
@@ -55,6 +56,30 @@ def review(*points: dict[str, Any], **changes: Any) -> dict[str, Any]:
     )
 
 
+SPECIFICATION = """# A till for the club
+
+Goal: sell drinks on match nights.
+
+- [ ] Sell: two sales add up
+- [ ] Count: stock falls
+- [x] Print: a receipt
+"""
+
+
+class StagesTests(unittest.TestCase):
+    def test_the_stages_are_the_lines_of_a_task_list(self) -> None:
+        text = "- [X] a: b\r\n  * [ ] c: d\n- plain\n- [ ]\n- [ ] a: b\n"
+        self.assertEqual(stages.stages(text), ["a: b", "c: d"])
+        self.assertEqual(stages.due(text, []), ("a: b", "c: d"))
+        self.assertEqual(stages.due(text, ["a: b", "c: d"]), ("", ""))
+        self.assertEqual(
+            stages.ticked(text, ["c: d"]),
+            "- [ ] a: b\r\n  * [x] c: d\n- plain\n- [ ]\n- [ ] a: b\n",
+        )
+        self.assertEqual(set(stages.NAMES), set(supervision.AGAIN))
+        self.assertEqual(set(stages.NEXT), set(supervision.AGAIN))
+
+
 class NextStepTests(unittest.TestCase):
     def step(self, kept: dict[str, Any], *points: Any, **changes: Any) -> str:
         data = lead.Reviewed.model_validate(review(*points, **changes))
@@ -65,12 +90,27 @@ class NextStepTests(unittest.TestCase):
         self.assertEqual(self.step(kept, point("a"), point("b")), "correct")
         self.assertEqual(self.step(kept, point("b")), "correct")
         self.assertEqual(self.step(kept), "look")
-        self.assertEqual(self.step(kept, point("c", weight="minor")), "ready")
-        self.assertAlmostEqual(kept["eur"], 0.8)
+        # One look that finds nothing important is not enough.
+        small = point("c", weight="minor")
+        self.assertEqual(self.step(kept, small), "look")
+        self.assertEqual(self.step(kept, small), "ready")
+        self.assertAlmostEqual(kept["eur"], 1.0)
+
+    def test_what_the_second_look_finds_is_corrected(self) -> None:
+        kept = lead.fresh()
+        found = [self.step(kept), self.step(kept, point("a")), self.step(kept)]
+        self.assertEqual(found, ["look", "correct", "look"])
+        self.assertEqual([self.step(kept), self.step(kept)], ["look", "ready"])
+        # A stage takes one: the next ones have the whole product used again.
+        self.assertEqual(self.step(lead.fresh(), following="Next: it"), "ready")
+        # Nothing is known to be wrong when the amount ends the looks.
+        self.assertEqual(self.step(lead.fresh(), cost_eur=99), "ready")
 
     def test_how_it_looks_does_not_hold_a_project_back(self) -> None:
         remark = point("Bare", finding="remark", about="look")
-        self.assertEqual(self.step(lead.fresh(), remark), "ready")
+        kept = lead.fresh()
+        self.assertEqual(self.step(kept, remark), "look")
+        self.assertEqual(self.step(kept, remark), "ready")
         kept = lead.fresh()
         data = lead.Reviewed.model_validate(review(point(), remark))
         step, points = lead.next_step(kept, data)
@@ -158,12 +198,103 @@ class LedProjectTests(SupervisionTests):
         # It holds: looked at as new, then the person is told.
         job = self.reviewed()
         self.assertEqual((job["job"], job["known"]), ("review", []))
-        self.assertEqual(self.reviewed(point("Small", weight="minor")), {})
+        small = point("Small", weight="minor")
+        self.assertEqual(self.reviewed(small)["job"], "review")
+        self.assertEqual(self.reviewed(small), {})
         entry = self.view()["journal"][0]
         self.assertEqual(
             (entry["kind"], entry["state"], entry["read"]), ("tell", "ready", False)
         )
         self.assertIn("Small", entry["detail"])
+
+    def scoped(self) -> Any:
+        return store(self.app_dsn).scope(
+            self.identity("viewer"), self.org, self.project
+        )
+
+    def specified(self, text: str) -> None:
+        """The author's specification, as a file of the project."""
+        with store(self.app_dsn).scope(
+            self.identity("owner"), self.org, self.project
+        ) as scope:
+            files = ProjectFiles(scope)
+            found = stages.find(files)
+            if found is not None:
+                files.overwrite(found[0], text.encode())
+                return
+            folder = files.listing("folder")[0]
+            files.create_file(
+                folder["id"], stages.NAMES["fr"], text.encode(), folder["revision"]
+            )
+
+    def roomy(self) -> None:
+        with psycopg.connect(self.admin_dsn) as db:
+            for table, column in (
+                ("organizations", "policy"),
+                ("installation", "ceilings"),
+            ):
+                for name in ("upload_bytes", "stored_bytes", "versioned_bytes"):
+                    db.execute(
+                        f"UPDATE atlas_projects.{table} SET {column}=jsonb_set({column},'{{quotas,{name}}}','100000')"
+                    )
+
+    def told(self) -> str:
+        with self.scoped() as scope:
+            return stages.reference(ProjectFiles(scope))
+
+    def test_stage_after_stage_as_the_project_s_file_says(self) -> None:
+        self.assertEqual(self.told(), "")
+        self.roomy()
+        self.led()
+        self.assertIn("does not exist yet", self.told())
+        self.specified(SPECIFICATION)
+        self.assertIn(stages.DUE.format(stage="Sell: two sales add up"), self.told())
+        self.ended()
+        self.tick(LATER)
+        self.assertEqual(self.judged("done")["held"], [])
+        due = dict(stage="Sell: two sales add up", following="Count: stock falls")
+        turn = self.reviewed(**due)
+        self.assertEqual((turn["job"], turn["kind"]), ("turn", "stage"))
+        self.assertIn("Count: stock falls", turn["text"])
+        self.assertIn("tried it", turn["text"])
+        # This person may not write files: the stage is known all the same.
+        due_now = stages.DUE.format(stage="Count: stock falls")
+        self.assertIn(due_now, self.told())
+        # The file says it, and what its author ticked alone is ticked no more.
+        with store(self.app_dsn).scope(
+            self.identity("owner"), self.org, self.project
+        ) as scope:
+            stages.tick(ProjectFiles(scope), ["Sell: two sales add up"])
+        told = self.told()
+        self.assertIn("- [x] Sell: two sales add up", told)
+        self.assertIn("- [ ] Print: a receipt", told)
+        self.assertIn(due_now, told)
+        # The person changes what they expect: read as it stands.
+        self.specified(
+            SPECIFICATION.replace("Count: stock falls", "Refund: it is back")
+        )
+        self.assertIn(stages.DUE.format(stage="Refund: it is back"), self.told())
+        self.turn_id = turn["turn_id"]
+        self.ended()
+        self.tick(supervision.HOLD + timedelta(seconds=1))
+        self.assertEqual(self.judged("done")["held"], ["Sell: two sales add up"])
+        # The last one held: nothing is started, the person is told.
+        last = dict(stage="Print: a receipt")
+        self.assertEqual(self.reviewed(**last)["job"], "review")
+        self.assertEqual(self.reviewed(**last), {})
+        self.assertEqual(self.view()["journal"][0]["state"], "ready")
+
+    def test_a_stage_the_amount_does_not_reach_is_said(self) -> None:
+        self.led()
+        self.ended()
+        self.tick(LATER)
+        self.judged("done")
+        spent = dict(stage="Sell", following="Count: stock falls", cost_eur=11)
+        self.assertEqual(self.reviewed(**spent), {})
+        entry = self.view()["journal"][0]
+        self.assertEqual(
+            (entry["state"], entry["detail"]), ("spent", "Count: stock falls")
+        )
 
     def test_only_where_it_was_asked(self) -> None:
         self.switch()
@@ -204,6 +335,28 @@ class LedProjectTests(SupervisionTests):
         self.assertEqual(self.reviewed(point(), turn_id=before), {})
         self.assertEqual(self.journal(), [("checked", "done")])
 
+    def test_what_it_says_of_itself_does_not_decide(self) -> None:
+        """An author who says honestly what was not verified is tried all the same."""
+        self.led()
+        self.ended()
+        self.tick(LATER)
+        self.assertEqual(
+            self.judged("unfinished", note="Not verified")["job"], "review"
+        )
+        self.assertEqual(self.reviewed(point())["kind"], "correct")
+        self.assertEqual(self.journal(), [("correct", "finished")])
+
+    def test_unfinished_with_nothing_delivered_starts_again(self) -> None:
+        self.read = None  # type: ignore[assignment]
+        self.led()
+        self.ended()
+        self.tick(LATER)
+        granted = patch.object(lead, "grant")
+        with granted as grant:
+            turn = self.judged("unfinished", note="Stopped")
+        self.assertEqual((turn["job"], turn["kind"]), ("turn", "relaunch"))
+        self.assertEqual(grant.call_count, 1)
+
     def test_nothing_delivered_is_nothing_to_review(self) -> None:
         self.read = None  # type: ignore[assignment]
         self.led()
@@ -226,7 +379,12 @@ class MaterialTests(WaitingChangesTests):
                     mine,
                 ),
             )
-        job = dict(conversation_id=self.first["conversation"], turn_id=mine, own=[own])
+        job = dict(
+            conversation_id=self.first["conversation"],
+            turn_id=mine,
+            own=[own],
+            held=[],
+        )
         with patch.object(
             ProjectFiles,
             "listing",
@@ -248,6 +406,7 @@ class MaterialTests(WaitingChangesTests):
         self.assertEqual((read["model"], read["privacy"]), (PROFILES[0], "standard"))
         self.assertEqual([file["name"] for file in read["files"]], ["tides.csv"])
         self.assertEqual(read["files"][0]["size_bytes"], len(CHANGED))
+        self.assertEqual((read["stage"], read["following"]), ("", ""))
         # Written as the next version, the earlier one kept.
         self.assertEqual(len(self.stored("tides.csv")), 2)
         self.assertEqual(self.one(item).json()["state"], "allowed")

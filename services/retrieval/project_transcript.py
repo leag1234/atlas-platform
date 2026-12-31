@@ -520,6 +520,7 @@ class Transcript:
         sources = [
             {k: p[k] for k in ("file_id", "version_id", "locator")} for p in passages
         ]
+        from services.retrieval import project_lead, project_stages
         from services.retrieval.project_session_state import SessionStates
 
         states = SessionStates(self)
@@ -528,7 +529,8 @@ class Transcript:
         return dict(
             privacy=self.scope.project_data.get("privacy", "standard"),
             instructions_version=instructions["version"],
-            instructions_text=instructions["text"],
+            instructions_text=instructions["text"]
+            + (project_stages.reference(self.files) if project_lead.enabled() else ""),
             memory_revision=base["memory_revision"],
             facts=sorted(
                 [f for f in base["memory"] if pinned(f)], key=lambda f: f["id"]
