@@ -630,6 +630,14 @@ document.getElementById('boxes').addEventListener('change', (e) => {
 document.getElementById('bad').onclick = () => { missingHelper(); };
 draw();
 </script></body></html>"""
+SKETCH = """<!DOCTYPE html><html><head><title>Sketch</title></head><body>
+<button onclick="ink.fillRect(at += 20, 10, 15, 15)">Draw</button>
+<button>Idle</button>
+<button onclick="setInterval(() => ink.fillRect(at += 1, 40, 1, 9), 16)">Run</button>
+<canvas id="board" width="900" height="80"></canvas>
+<script>const ink = document.getElementById("board").getContext("2d"); let at = 0;</script>
+</body></html>"""
+
 GARDEN = """<!DOCTYPE html><html><head><title>Garden</title><style>
 #garden { display: grid; grid-template-columns: repeat(3, 60px); gap: 4px; }
 .bed { height: 60px; background: #ddd; } .planted { background: #4a4; }
@@ -734,6 +742,25 @@ class AppSteps(unittest.IsolatedAsyncioTestCase):
         environment.start()
         self.addCleanup(environment.stop)
         app_render._semaphore = None
+
+    async def test_a_change_that_is_only_drawn_is_told(self) -> None:
+        from services.orchestrator.examiner_observe import describe_app
+
+        steps: list[dict[str, Any]] = [
+            dict(action="click", target=name, value=None)
+            for name in ("Draw", "Idle", "Run", "Idle")
+        ]
+        read: list[str] = [*use_tools.READ_ALL]
+        result = await app_render.use(SKETCH.encode(), steps, read, step_text=4000)
+        states = [step["state"].get("drawn") for step in result["steps"]]
+        self.assertEqual(states, [None, "changed", None, "moves", "moves"])
+        told = describe_app("sketch.html", result, asked=steps)
+        self.assertEqual(told.count("only what is drawn changed"), 1)
+        self.assertEqual(told.count("nothing changed on the page"), 1)
+        self.assertEqual(told.count("the drawing moves by itself"), 2)
+        # The one who writes the page is not charged the time it takes.
+        plain = await app_render.use(SKETCH.encode(), steps[:1], read)
+        self.assertNotIn("drawn", plain["steps"][1]["state"])
 
     async def test_controls_without_a_label_are_named_and_used(self) -> None:
         steps = [

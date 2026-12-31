@@ -14,6 +14,7 @@ is aborted and recorded. Nothing reaches the network.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import mimetypes
 import os
@@ -681,6 +682,28 @@ CONTROLS = r"""
 """
 CONTROL_LIMITS = {"most": 600, "groups": 40, "labels": 16}
 LOOKS_TOLD = 6
+# Where things are and what is drawn: the place of every element, and the largest
+# drawings to take a picture of. Never the whole page: a click on a control that does
+# nothing still moves its focus ring and lights what the mouse is over.
+DRAWING = """() => {
+  const places = [], drawn = [];
+  for (const element of [...document.body.querySelectorAll('*')].slice(0, 1500)) {
+    const box = element.getBoundingClientRect();
+    if (!box.width || !box.height) continue;
+    if (!element.closest(':hover') || element.matches('canvas,svg,img,video')) {
+      if (!element.closest('button:hover,a:hover,label:hover,[role=button]:hover'))
+        places.push([box.x, box.y, box.width, box.height].map(Math.round).join());
+    }
+    if (element.matches('canvas,svg,img,video') && !element.closest('button,a,label')) {
+      const x = Math.max(0, box.x), y = Math.max(0, box.y);
+      const width = Math.min(innerWidth, box.right) - x;
+      const height = Math.min(innerHeight, box.bottom) - y;
+      if (width >= 8 && height >= 8) drawn.push({x, y, width, height});
+    }
+  }
+  drawn.sort((a, b) => b.width * b.height - a.width * a.height);
+  return {places: places.join(';'), boxes: drawn.slice(0, 4)};
+}"""
 NOT_RUN = "not_run: the time of this call was used up before it, not by the page"
 HIDDEN = "hidden now: it is on the page, open what holds it first"
 HEARD = "() => (window.__atlasHeard ? window.__atlasHeard() : null)"
@@ -914,6 +937,28 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
 
         controls: dict[str, Any] = {"list": None, "looks": {}}
 
+        drawing = {"last": b""}
+
+        def drawn() -> str:
+            """Whether the page looks otherwise than after the step before:
+            "changed", "moves" when it does by itself, or nothing. A curve, a
+            game or a wave drawn on a canvas changes no text and no field."""
+
+            def shot() -> bytes:
+                seen_now = page.evaluate(DRAWING)
+                digest = hashlib.sha256(str(seen_now["places"]).encode())
+                for box in seen_now["boxes"]:
+                    digest.update(page.screenshot(clip=box, timeout=2000))
+                return digest.digest()
+
+            before, now = drawing["last"], shot()
+            drawing["last"] = now
+            if not before or now == before:
+                return ""
+            page.wait_for_timeout(60)
+            drawing["last"] = shot()
+            return "changed" if drawing["last"] == now else "moves"
+
         def observe(final: bool = False) -> dict[str, Any]:
             try:
                 state = dict(page.evaluate(OBSERVE, limits(final)))
@@ -926,6 +971,10 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
                     if now["list"] != controls["list"]:
                         state["controls"] = now["list"]
                     controls.update(now)
+                if not final and use.get("step_text"):
+                    with suppress(Error):
+                        if how := drawn():
+                            state["drawn"] = how
                 peak = None if final else page.evaluate(HEARD)
                 if isinstance(peak, (int, float)):
                     state["sound"] = {"peak": peak}

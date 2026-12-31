@@ -749,6 +749,14 @@ def step_changes(before: Any, after: Any, indent: str = "   ") -> list[str]:
     return lines
 
 
+# What a step that changed no text, field, control or stored data is told as.
+NOTHING_CHANGED = "   nothing changed on the page or in its stored data"
+DRAWN = dict(
+    changed="   only what is drawn changed (a picture, a canvas, the place of things)",
+    moves="   nothing changed in the text or the stored data; the drawing moves by itself",
+)
+
+
 def describe_app(
     name: str,
     outcome: dict[str, Any],
@@ -851,7 +859,8 @@ def describe_app(
                         + _clip("; ".join(map(str, now["looks_changed"])), STATE_ITEMS)
                     )
             if len(block) == 1:
-                block.append("   nothing changed on the page or in its stored data")
+                how = now.get("drawn") if isinstance(now, dict) else None
+                block.append(DRAWN.get(str(how), NOTHING_CHANGED))
             sound = now.get("sound") if isinstance(now, dict) else None
             if isinstance(sound, dict):
                 block.append(
