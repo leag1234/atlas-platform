@@ -7,7 +7,13 @@ import unittest
 from unittest.mock import patch
 
 from agent_provider import AgentProvider, AgentRequest
-from quality import WORK_BYTES_PER_TOKEN, input_bound, stream_quality, work_step
+from quality import (
+    WORK_BYTES_PER_TOKEN,
+    incoming_tokens,
+    input_bound,
+    stream_quality,
+    work_step,
+)
 from serverless import ServerlessPolicy
 from serverless_support import environment
 from test_quality_gateway import request, result
@@ -76,6 +82,29 @@ class WorkInputEstimateTests(unittest.IsolatedAsyncioTestCase):
         assert isinstance(answer, dict)
         self.assertLess(Decimal(str(answer["cost_eur"])), Decimal("0.10"))
         self.assertEqual(answer["usage"]["prompt_tokens"], expected)
+
+    def test_connector_declarations_are_measured_as_json(self) -> None:
+        messages: list[dict[str, object]] = [{"role": "user", "content": "x" * 900}]
+        tools: list[dict[str, object]] = [
+            {
+                "type": "function",
+                "function": {"name": f"buoy_{n}", "description": "Read a buoy. " * 20},
+            }
+            for n in range(20)
+        ]
+        alone = input_bound(messages, [])
+        self.assertEqual(incoming_tokens(alone, []), alone)
+        # Without connectors nothing changes.
+        whole = input_bound(messages, tools)
+        self.assertEqual(incoming_tokens(whole, tools), whole)
+        finder: dict[str, object] = {
+            "type": "function",
+            "function": {"name": "find_connector_tools"},
+        }
+        whole = input_bound(messages, [finder, *tools])
+        reserved = incoming_tokens(whole, [finder, *tools])
+        self.assertGreater(reserved, alone)
+        self.assertLess(reserved - alone, (whole - alone) / 2)
 
     async def test_non_work_request_reserves_the_full_byte_bound(self) -> None:
         req = request(

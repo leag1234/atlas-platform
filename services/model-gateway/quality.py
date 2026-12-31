@@ -52,7 +52,8 @@ from serverless import REASONING_OUTPUT_TOKENS, ServerlessPolicy, classify_task
 CONTEXT_TRUNCATION_MARKER = "\n[atlas: fetched page truncated to fit model context]\n"
 
 # Work steps contain source and tool output, which averages about three bytes
-# per token; other requests keep the conservative byte-for-token reservation.
+# per token. So do the declarations of the tools when the person's connectors
+# bring theirs; everything else keeps the conservative byte-for-token reservation.
 WORK_BYTES_PER_TOKEN = 3
 SHORT_CALL_TOKENS = 200
 
@@ -276,12 +277,31 @@ def input_bound(
     )
 
 
-def work_step(tools: list[dict[str, object]]) -> bool:
+def incoming_tokens(input_bytes: int, tools: list[dict[str, object]]) -> int:
+    """The input tokens one call reserves, from its input_bound.
+
+    Declarations counted one token a byte made a conversation with a few
+    connectors reserve several times its price, so that a failed attempt could
+    not be made again within the call budget (staging 2026-12-31).
+    """
+    if work_step(tools):
+        return ceil(input_bytes / WORK_BYTES_PER_TOKEN)
+    if not declares(tools, "find_connector_tools"):
+        return input_bytes
+    declared = len(json.dumps(tools, ensure_ascii=False).encode())
+    return input_bytes - declared + ceil(declared / WORK_BYTES_PER_TOKEN)
+
+
+def declares(tools: list[dict[str, object]], name: str) -> bool:
     return any(
         isinstance(function := tool.get("function"), dict)
-        and function.get("name") == "switch_tool_group"
+        and function.get("name") == name
         for tool in tools
     )
+
+
+def work_step(tools: list[dict[str, object]]) -> bool:
+    return declares(tools, "switch_tool_group")
 
 
 def profile_candidates(
@@ -343,11 +363,7 @@ async def stream_quality(
                     )
                 )
     input_bytes = input_bound(request.messages, request.tools)
-    incoming = (
-        ceil(input_bytes / WORK_BYTES_PER_TOKEN)
-        if work_step(request.tools)
-        else input_bytes
-    )
+    incoming = incoming_tokens(input_bytes, request.tools)
     spent = Decimal(0)
     prompt_tokens = completion_tokens = trace_tokens = answer_tokens = 0
     retry_completion_tokens = 0
@@ -505,11 +521,7 @@ async def stream_quality(
         )
         current = request
         input_bytes = input_bound(request.messages, request.tools)
-        incoming = (
-            ceil(input_bytes / WORK_BYTES_PER_TOKEN)
-            if work_step(request.tools)
-            else input_bytes
-        )
+        incoming = incoming_tokens(input_bytes, request.tools)
         logging.getLogger(__name__).info(
             json.dumps({"event": "quality_answer_budget", "remaining_eur": str(budget)})
         )
@@ -650,11 +662,7 @@ async def stream_quality(
                 request = request.model_copy(update={"messages": messages})
                 current = current.model_copy(update={"messages": messages})
                 input_bytes = input_bound(request.messages, request.tools)
-                incoming = (
-                    ceil(input_bytes / WORK_BYTES_PER_TOKEN)
-                    if work_step(request.tools)
-                    else input_bytes
-                )
+                incoming = incoming_tokens(input_bytes, request.tools)
                 logging.getLogger(__name__).info(
                     json.dumps(
                         {
@@ -1083,11 +1091,7 @@ async def stream_quality(
                 }
             )
             input_bytes = input_bound(request.messages, request.tools)
-            incoming = (
-                ceil(input_bytes / WORK_BYTES_PER_TOKEN)
-                if work_step(request.tools)
-                else input_bytes
-            )
+            incoming = incoming_tokens(input_bytes, request.tools)
         incomplete = result.get("finish_reason") == "length"
         trimmed = False
         if incomplete:

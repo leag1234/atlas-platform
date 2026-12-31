@@ -1431,9 +1431,13 @@ class Governed(Examination):
         if self.missing_handed or self.guarded():
             return None
         from services.orchestrator.code_mode import code_deliverable_pending
+        from services.orchestrator.connectors import decided_there
         from services.orchestrator.tool_failures import round_affordable
 
         self.missing_stop = ""
+        if decided_there(tools):
+            self._not_asked("decided_in_a_connector")
+            return None
         if not self.exam.done():
             if not round_affordable(tools):
                 self._not_asked("envelope")

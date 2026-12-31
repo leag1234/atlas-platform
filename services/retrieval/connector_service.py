@@ -54,7 +54,7 @@ def change_details(
     details = [
         [
             "Tools Atlas may use",
-            "Only the tools marked read-only"
+            "All its tools, each action that changes something on your approval"
             if allow is None
             else ", ".join(allow) or "None",
         ],
@@ -175,7 +175,7 @@ class Service:
                 connector.model_dump(),
                 method,
                 params,
-                policy=self.policy(connector),
+                policy=self.sent(connector, str(params.get("name", ""))),
                 digest=self.agents.tools(connector.id).get("digest"),
             )
         token = self.token(connector)
@@ -207,16 +207,25 @@ class Service:
 
     @staticmethod
     def policy(connector: Connector) -> dict[str, Any]:
-        """What the member allowed; agents start with the read-only tools."""
+        """What the member allowed. Without a list of theirs (allow is None) every
+        tool can be called, and the approval card decides on each action that
+        changes something, whatever the transport (owner decision 2026-12-31)."""
         if connector.policy is not None:
             return connector.policy
-        return dict(allow=None, rules=[])
+        return dict(allow=None, rules=[], without_approval=[])
+
+    def sent(self, connector: Connector, tool: str) -> dict[str, Any]:
+        """The policy one exchange runs under, as the member's computer reads it:
+        there, no list means the reading tools only, so the call names its tool."""
+        policy = self.policy(connector)
+        allow = policy["allow"]
+        return dict(
+            allow=[tool] if allow is None and tool else allow, rules=policy["rules"]
+        )
 
     def permitted(self, connector: Connector, tool: dict[str, Any]) -> bool:
-        if connector.policy is None and not connector.agent_id:
-            return True
         try:
-            check(self.policy(connector), tool, {})
+            check(self.sent(connector, tool["name"]), tool, {})
         except Refused as refused:
             return refused.code != "connector_tool_not_allowed"
         return True
@@ -287,16 +296,16 @@ class Service:
         Draft202012Validator(tool["inputSchema"], registry=Registry()).validate(
             action.arguments
         )
-        if connector.policy is not None or connector.agent_id:
-            try:
-                check(self.policy(connector), tool, action.arguments)
-            except Refused as refused:
-                self.record("tool_completed", action, "denied")
-                raise ProjectError(
-                    403,
-                    refused.code,
-                    ", ".join(f"{k}={v}" for k, v in sorted(refused.details.items())),
-                ) from None
+        try:
+            check(self.sent(connector, tool["name"]), tool, action.arguments)
+        except Refused as refused:
+            self.record("tool_completed", action, "denied")
+            raise ProjectError(
+                403,
+                refused.code,
+                ", ".join(f"{k}={v}" for k, v in sorted(refused.details.items())),
+            ) from None
+        policy = self.policy(connector)
         token = self.token(connector)
         if len(action.model_dump_json().encode()) > 16384:
             raise ProjectError(
@@ -309,7 +318,12 @@ class Service:
         digest = hashlib.sha256(
             json.dumps(
                 dict(
-                    connector=connector.model_dump(),
+                    # What runs without asking is not part of this action: a
+                    # tool the member always allows leaves the other cards valid.
+                    connector=dict(
+                        connector.model_dump(exclude={"read_tools"}),
+                        policy=dict(allow=policy["allow"], rules=policy["rules"]),
+                    ),
                     tool=tool,
                     credential_digest=hashlib.sha256(token.encode()).hexdigest(),
                     command=json.loads(os.environ.get("ATLAS_MCP_COMMANDS", "{}")).get(
@@ -322,17 +336,24 @@ class Service:
             ).encode()
         ).hexdigest()
         personal = connector.kind == "personal" and shared
-        # Tools the member let run without asking (connector_change), else the
-        # server's read-only hint, else (while the member set nothing) Atlas's
-        # own reading of the tool, decide whether this call waits for approval.
-        quiet = tool["name"] in self.policy(connector).get("without_approval", []) or (
-            connector.policy is None and tool["name"] in (connector.read_tools or [])
+        # Tools the member let run without asking (the card, or connector_change),
+        # else the server's read-only hint, else (while the member set no list)
+        # Atlas's own reading of the tool, decide whether this call waits.
+        quiet = tool["name"] in policy.get("without_approval", []) or (
+            policy["allow"] is None and tool["name"] in (connector.read_tools or [])
         )
         needs_approval = personal or (
             tool["annotations"].get("readOnlyHint") is not True and not quiet
         )
         if needs_approval and approved is None:
             identifier = str(uuid4())
+            # Only the member's own connector can remember "always", and a call
+            # whose result the whole project sees is asked each time.
+            always = (
+                not personal
+                and self.store.get(self.org, "connector", self.member, connector.id)
+                is not None
+            )
             self.store.put(
                 self.org,
                 "approval",
@@ -340,6 +361,7 @@ class Service:
                 identifier,
                 dict(
                     action=action.model_dump(),
+                    always=always,
                     project=self.scope.identity.project,
                     conversation_id=action.conversation_id,
                     digest=digest,
@@ -353,6 +375,8 @@ class Service:
                 conversation_id=action.conversation_id,
                 connector=connector.name,
                 action=action.tool,
+                always=always,
+                warning="shared" if personal else "external",
                 visibility_warning="The result will be visible to every member of this project."
                 if personal
                 else "This action may change external data.",
@@ -415,13 +439,13 @@ class Service:
 
     async def reads(self, data: dict[str, Any]) -> dict[str, Any]:
         """Atlas's judgment of which tools only read, kept apart from the
-        member's policy and ignored as soon as the member sets one."""
+        member's policy and ignored as soon as the member sets a list."""
         identifier = str(UUID(data["connector_id"]))
         value = self.store.get(self.org, "connector", self.member, identifier)
         if value is None:
             raise ProjectError(404, "connector_not_found")
         connector = Connector.model_validate(value)
-        if connector.agent_id or connector.policy is not None:
+        if self.policy(connector)["allow"] is not None:
             return dict(connector_id=identifier, read_tools=None)
         names = data["read_tools"]
         if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
@@ -462,16 +486,20 @@ class Service:
             key: data[key] if key in data else current.get(key)
             for key in ("allow", "rules", "without_approval")
         }
-        if "without_approval" not in data:
+        if "without_approval" not in data and wanted["allow"] is not None:
             # A narrower allow list also narrows what runs without asking.
             wanted["without_approval"] = [
                 name
                 for name in wanted["without_approval"] or []
-                if name in (wanted["allow"] or [])
+                if name in wanted["allow"]
             ]
         policy = valid_policy(wanted)
         unknown = sorted(
-            {*(policy["allow"] or []), *(rule["tool"] for rule in policy["rules"])}
+            {
+                *(policy["allow"] or []),
+                *policy["without_approval"],
+                *(rule["tool"] for rule in policy["rules"]),
+            }
             - known
         )
         if unknown:
@@ -534,6 +562,7 @@ class Service:
             conversation_id=conversation,
             connector=connector.name,
             action="Change what Atlas may do with this connector",
+            warning="change",
             visibility_warning="Nothing changes until you approve. A tool that runs "
             "without asking shows no approval card any more.",
             details=plan["details"],
@@ -548,6 +577,10 @@ class Service:
         value = plan["value"]
         if data.get("accept_tools") is True and connector.agent_id:
             self.agents.accept(value)
+            # The tools are not the ones Atlas read: they are read again.
+            value["read_tools"] = None
+        if "without_approval" in data:
+            value["read_tools"] = []
         value["policy"] = plan["policy"]
         Connector.model_validate(value)
         self.store.put(self.org, "connector", self.member, connector.id, value)
@@ -558,6 +591,23 @@ class Service:
             policy=plan["policy"],
             state=self.agents.state(value) if connector.agent_id else "connected",
         )
+
+    def remember(self, action: Action) -> None:
+        """The member's "always allow" on a card: this tool of this connector
+        runs without asking from now on. Said in the conversation, it is
+        changed back (connector_change)."""
+        value = self.store.get(
+            self.org, "connector", self.member, str(action.connector_id)
+        )
+        if value is None:
+            raise ProjectError(404, "connector_not_found")
+        policy = self.policy(Connector.model_validate(value))
+        quiet = {*(policy.get("without_approval") or []), action.tool}
+        value["policy"] = valid_policy(dict(policy, without_approval=sorted(quiet)))
+        self.store.put(
+            self.org, "connector", self.member, str(action.connector_id), value
+        )
+        self.scope.event("connector_policy_changed")
 
     def record(
         self, kind: str, action: Action, outcome: str, approval_id: str | None = None
@@ -615,7 +665,7 @@ class Service:
             "oauth-start": {"connector_id"},
             "oauth-finish": {"connector_id", "state", "code"},
             "call": set(Action.model_fields),
-            "approve": {"approval_id", "conversation_id", "allow"},
+            "approve": {"approval_id", "conversation_id", "allow", "always"},
             "approval-status": {"approval_id", "conversation_id"},
         }
         if operation not in fields or set(data) - fields[operation]:
@@ -734,8 +784,10 @@ class Service:
                         auth=connector.auth,
                         own=connector.id in own,
                         judged=connector.read_tools is not None
-                        or connector.policy is not None,
+                        or self.policy(connector)["allow"] is not None,
                     )
+                    if connector.policy is not None:
+                        group["policy"] = connector.policy
                     if connector.agent_id:
                         group.update(
                             transport="agent",
@@ -771,7 +823,10 @@ class Service:
                         raise
             return dict(connectors=groups)
         if operation == "approve":
-            if type(data.get("allow")) is not bool:
+            if (
+                type(data.get("allow")) is not bool
+                or type(data.get("always", False)) is not bool
+            ):
                 raise ValueError("connector_decision_required")
             identifier = str(data["approval_id"])
             pending = self.store.get(self.org, "approval", self.member, identifier)
@@ -808,6 +863,10 @@ class Service:
                     state="denied",
                     message="The connector was not run; no result is available.",
                 )
+            if data.get("always") is True:
+                if not pending.get("always"):
+                    raise ProjectError(409, "connector_always_unavailable")
+                self.remember(action)
             pending["claimed"] = True
             self.store.put(
                 self.org,

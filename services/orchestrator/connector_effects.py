@@ -6,8 +6,8 @@ card; anything that may change something keeps the card. A tool that declares
 nothing, which made every call wait for an approval. For those, the model reads
 each tool's own name, description and input schema once and says whether
 calling it only retrieves information. The answer is recorded on the connector,
-apart from the member's own policy, and is ignored as soon as the member sets
-one: what the member says always wins. A connector is judged once. Doubt means
+apart from the member's own policy, and is ignored as soon as the member lists
+the tools allowed: what the member says always wins. A connector is judged once. Doubt means
 "changes something", so the card stays; no usable answer means the connector is
 judged again on a later turn, with the card meanwhile.
 """
@@ -123,7 +123,8 @@ async def settle(client: Any, groups: list[dict[str, Any]]) -> None:
         if (
             not group.get("own")
             or group.get("judged")
-            or group.get("transport") == "agent"
+            # A computer that is not there gives no tools: nothing to read yet.
+            or not group.get("tools")
         ):
             continue
         tools = [tool for tool in group.get("tools", []) if undeclared(tool)]

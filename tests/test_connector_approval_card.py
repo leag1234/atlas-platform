@@ -167,6 +167,48 @@ class ConnectorApprovalCardTest(unittest.TestCase):
         )
         self.assertEqual(self.errors, [])
 
+    def test_always_is_offered_only_when_it_can_be_remembered(self) -> None:
+        def waiting(number: int, **more: Any) -> dict[str, Any]:
+            return dict(
+                approval_id=f"approval-{number}",
+                conversation_id=None,
+                state="approval_required",
+                action=f"file_{number}",
+                **more,
+            )
+
+        self.page.evaluate("() => localStorage.setItem('locale', 'fr')")
+        cards = self.page.locator(".atlas-connector-approval")
+        always = self.page.locator(".atlas-connector-always")
+        self.send(waiting(1, warning="shared", always=False))
+        self.assertEqual(always.count(), 0)
+        # Two actions that wait at the same time both keep their card.
+        self.send(waiting(2, warning="external", always=True))
+        self.assertEqual(cards.count(), 2)
+        self.assertEqual(
+            always.inner_text(), "Toujours autoriser ce type d\u2019action"
+        )
+        always.click()
+        self.page.wait_for_timeout(20)
+        self.assertEqual(
+            [request["body"] for request in self.requests],
+            [
+                dict(
+                    approval_id="approval-2",
+                    conversation_id=None,
+                    allow=True,
+                    always=True,
+                )
+            ],
+        )
+        self.assertIn("file_1", cards.first.inner_text())
+        self.assertIn("ne demanderont plus", cards.last.inner_text())
+        # The decided card makes room for the next action.
+        self.send(waiting(3, warning="external", always=True))
+        self.assertEqual(cards.count(), 2)
+        self.assertIn("file_3", cards.last.inner_text())
+        self.assertEqual(self.errors, [])
+
     def test_the_card_shows_approved_and_denied_results(self) -> None:
         for allow, selector, expected in [
             (True, ".atlas-connector-approve", "Approved"),
