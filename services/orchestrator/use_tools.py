@@ -67,15 +67,15 @@ class UseFile(Arguments):
 
 
 class AppStep(Arguments):
-    action: Literal["click", "set", "key", "reload", "wait"]
+    action: Literal["click", "set", "key", "reload", "wait", "hold", "drag"]
     target: str = Field(
         default="",
         max_length=300,
-        description="CSS selector, or the label, placeholder or visible text of the element",
+        description="CSS selector, or the label, placeholder or visible text of the element. One of several alike, counted from 0: div.cell:visible >> nth=5",
     )
     value: Value = Field(
         default=None,
-        description="set: the value (true or false for a checkbox, an option's label for a list); key: the key name; wait: milliseconds",
+        description="set: the value (true or false for a checkbox, an option's label for a list); key: the key name; wait and hold: milliseconds; drag: points in percent of the element, 20,80>70,10",
     )
 
 
@@ -101,8 +101,10 @@ DESCRIPTIONS = {
     "use_app": (
         "Use a workspace HTML app in a headless browser as the person will: "
         "open the file with the scripts, styles and data of its folder, run "
-        "steps in order (click, set a field's value, key press, reload the page, "
-        "wait for text or milliseconds), and get the visible text, field values, "
+        "steps in order (click, hold, drag, set a field's value, key press, reload "
+        "the page, wait for text or milliseconds), and get the controls that can be "
+        "used and the target that names each, the visible text, field values, the "
+        "controls whose look a step changed, "
         "localStorage and sessionStorage, page errors, console errors and dialogs "
         "after each step, the sound the page played since the step before (its "
         "peak: 0 is silence, over 1 is distorted; add a wait step to listen "

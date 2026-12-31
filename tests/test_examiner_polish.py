@@ -679,6 +679,44 @@ class OperatedPageTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("sound", plain)
         self.assertNotIn("download", plain)
 
+    def test_fields_that_share_a_name_are_told_apart(self) -> None:
+        def state(*values: str) -> dict[str, Any]:
+            return page([], {}) | {
+                "fields": [{"name": "range", "value": value} for value in values]
+            }
+
+        same = examiner_observe.step_changes(state("1", "2"), state("1", "2"))
+        self.assertEqual(same, [])
+        moved = examiner_observe.step_changes(state("1", "2"), state("1", "7"))
+        self.assertEqual(moved, ['   fields changed: range (2): "2" -> "7"'])
+
+    def test_what_can_be_pressed_is_told_to_the_judge(self) -> None:
+        opened = page([], {}) | {
+            "controls": [
+                {"target": "#pump", "named": [[0, "Pump"]]},
+                {
+                    "target": "div.bed",
+                    "count": 6,
+                    "places": [0, 5],
+                    "laid_out": "2 rows of 3",
+                },
+                {
+                    "target": "button",
+                    "count": 2,
+                    "places": [1, 2],
+                    "named": [[1, "Go"], [2, "Stop"]],
+                },
+            ]
+        }
+        lit = page([], {}) | {"looks_changed": ["div.bed #4: bed -> bed planted"]}
+        output = examiner_observe.describe_app("a.html", used(opened, lit))
+        self.assertIn("look changed: div.bed #4: bed -> bed planted", output)
+        self.assertNotIn("nothing changed on the page", output)
+        first = examiner_observe.describe_app("a.html", used(opened), True)
+        self.assertIn('#pump "Pump"', first)
+        self.assertIn("div.bed:visible >> nth=0 to nth=5 (6, 2 rows of 3)", first)
+        self.assertIn('button:visible >> nth=1 "Go", nth=2 "Stop"', first)
+
     def test_the_page_as_it_opens_is_described_as_before(self) -> None:
         opened = examiner_observe.describe_app(
             "swap.html", used(page(LOTS, {"lots": "30"})), opened_only=True
