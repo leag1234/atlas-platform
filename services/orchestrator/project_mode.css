@@ -413,5 +413,6 @@ html.dark .atlas-project-move-menu, html.dark .atlas-project-row-menu { backgrou
 .atlas-project-supervisor-detail {padding-left:12px;border-left:2px solid var(--project-line);}
 .atlas-project-supervisor-spent {display:block;padding-top:12px;}
 .atlas-project .atlas-project-supervisor-switch {display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:44px;margin:0;border-top:1px solid var(--project-line);overflow-wrap:anywhere;cursor:pointer;}
+.atlas-project .atlas-project-supervisor-switch[data-lead] {border-top:0;padding-inline-start:20px;color:var(--project-muted);}
 .atlas-project-supervisor-switch input {flex:none;width:20px;height:20px;margin:0;accent-color:var(--project-accent);}
 .atlas-project-supervised {display:block;color:var(--project-muted);font-size:12px;text-align:right;}

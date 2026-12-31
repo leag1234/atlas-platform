@@ -73,6 +73,9 @@ CONTAINER_SECONDS = CHECK_SECONDS + ASSERT_SECONDS + MINIMUM_SECONDS
 # use(): the agent's own steps on the page (use_app), at most USE_STEPS, all
 # within USE_SECONDS (browser start included).
 USE_SECONDS = 25.0
+# Someone who plays a rhythm, records and exports needs more than one action's time:
+# cut at 25 s, they reported that the page had frozen (2026-12-31).
+USE_LONG_SECONDS = 70.0
 USE_STEPS = 30
 # The longest line the worker may write (its final report, one line of JSON):
 # the state after each of USE_STEPS steps, each with the page's text, fields
@@ -81,7 +84,7 @@ USE_STEPS = 30
 REPORT_BYTES = 8 * 1024 * 1024
 USE_CONTAINER_SECONDS = USE_SECONDS + MINIMUM_SECONDS
 # A container older than this is an orphan, whichever kind of run started it.
-REAP_AFTER_SECONDS = max(CONTAINER_SECONDS, USE_CONTAINER_SECONDS)
+REAP_AFTER_SECONDS = max(CONTAINER_SECONDS, USE_LONG_SECONDS + MINIMUM_SECONDS)
 LOAD_MS = 6000
 SETTLE_MS = 800
 CLICKS = 3
@@ -485,7 +488,10 @@ async def check(
 
 
 def use_settings(
-    steps: list[dict[str, Any]], read: list[str], step_text: int | None = None
+    steps: list[dict[str, Any]],
+    read: list[str],
+    step_text: int | None = None,
+    longest: float = USE_SECONDS,
 ) -> dict[str, object]:
     """The worker's settings for use(): the agent's steps and what to report.
     step_text, when given, is how much of the page's visible text the worker
@@ -496,8 +502,8 @@ def use_settings(
             "steps": list(steps)[:USE_STEPS],
             "read": list(read),
             # Steps stop here; the browser start and the final report fit in
-            # the rest of USE_SECONDS.
-            "budget_ms": int((USE_SECONDS - MINIMUM_SECONDS) * 1000),
+            # the rest of the longest use.
+            "budget_ms": int((longest - MINIMUM_SECONDS) * 1000),
             **({"step_text": int(step_text)} if step_text else {}),
         },
         "load_ms": LOAD_MS,
@@ -511,6 +517,7 @@ async def use(
     seconds: float = USE_SECONDS,
     step_text: int | None = None,
     beside: Mapping[str, bytes] | None = None,
+    longest: float = USE_SECONDS,
 ) -> dict[str, Any]:
     """Use the page as the person will: open the file itself (not the side
     view's sandboxed copy, so storage is real and survives a reload), run the
@@ -521,10 +528,12 @@ async def use(
     that compares the steps (use_settings).
     beside: the other files of the app, by their path from the page's folder; the
     page loads them as it will for the person. Without them an app made of several
-    files opened with no script and no style (2026-12-31)."""
+    files opened with no script and no style (2026-12-31).
+    longest: how long the steps may take in all, for a session longer than one
+    action of a writer (USE_LONG_SECONDS)."""
     if mode() == "off":
         return {"error": "app_runtime_unavailable", "reason": "off"}
-    seconds = min(seconds, USE_SECONDS)
+    seconds = min(seconds, longest)
     if seconds < MINIMUM_SECONDS:
         return {"error": "app_runtime_unavailable", "reason": "deadline"}
     started = time.monotonic()
@@ -540,10 +549,10 @@ async def use(
             document + b"".join(files.values()),
             left,
             dict(
-                use_settings(steps, read, step_text),
+                use_settings(steps, read, step_text, seconds),
                 files=[[name, len(content)] for name, content in files.items()],
             ),
-            USE_CONTAINER_SECONDS,
+            int(USE_CONTAINER_SECONDS + longest - USE_SECONDS),
         )
     except OSError as error:
         log.warning("app_use_unavailable error=%s", type(error).__name__)

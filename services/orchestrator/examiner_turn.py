@@ -568,7 +568,12 @@ class ProductInstruments:
         return laid_out
 
     async def app(
-        self, name: str, content: bytes, steps: list[dict[str, Any]], seconds: float
+        self,
+        name: str,
+        content: bytes,
+        steps: list[dict[str, Any]],
+        seconds: float,
+        picture: bool = False,
     ) -> dict[str, Any]:
         from pydantic import ValidationError
 
@@ -594,9 +599,10 @@ class ProductInstruments:
         result = await app_render.use(
             content,
             validated,
-            list(use_tools.READ_ALL),
+            [*use_tools.READ_ALL, *(["picture"] if picture else [])],
             seconds,
             step_text=STEP_READ,
+            longest=app_render.USE_LONG_SECONDS,
             beside=await use_tools.beside(self.workspace, name, min(seconds, 60))
             if self.workspace is not None
             else None,

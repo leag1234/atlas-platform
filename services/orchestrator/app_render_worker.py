@@ -13,11 +13,13 @@ is aborted and recorded. Nothing reaches the network.
 
 from __future__ import annotations
 
+import base64
 import json
 import mimetypes
 import os
 import sys
 import time
+from contextlib import suppress
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
@@ -679,6 +681,7 @@ CONTROLS = r"""
 """
 CONTROL_LIMITS = {"most": 600, "groups": 40, "labels": 16}
 LOOKS_TOLD = 6
+NOT_RUN = "not_run: the time of this call was used up before it, not by the page"
 HIDDEN = "hidden now: it is on the page, open what holds it first"
 HEARD = "() => (window.__atlasHeard ? window.__atlasHeard() : null)"
 
@@ -952,7 +955,7 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
             if target:
                 entry["target"] = target[:200]
             if not loaded or time.monotonic() > budget:
-                entry.update(ok=False, error="not_run")
+                entry.update(ok=False, error=NOT_RUN)
                 reports.append(entry)
                 continue
             before = len(errors)
@@ -1006,6 +1009,12 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
                 entry["page_errors"] = [item["message"] for item in errors[before:]]
             reports.append(entry)
         final = observe(final=True)
+        picture = ""
+        if "picture" in read:
+            with suppress(Error):
+                picture = base64.b64encode(
+                    page.screenshot(type="jpeg", quality=70)
+                ).decode()
         downloads = [
             {"step": step, "name": short(file.suggested_filename), **weight(file)}
             for step, file in saved
@@ -1023,6 +1032,8 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
     }
     if "console" in read:
         result["console"] = console_lines
+    if picture:
+        result["picture"] = picture
     emit({"result": result})
     return 0
 

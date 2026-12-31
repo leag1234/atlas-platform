@@ -839,7 +839,8 @@ def describe_app(
         readable = isinstance(now, dict) and not now.get("error")
         if not readable:
             cause = now.get("error") if isinstance(now, dict) else "no state"
-            block.append(f"   state unreadable: {str(cause)[:160]}")
+            if step.get("ok") or now is not None:
+                block.append(f"   state unreadable: {str(cause)[:160]}")
         else:
             block.extend(step_changes(previous, now))
             if isinstance(now, dict):
