@@ -597,6 +597,9 @@ class ProductInstruments:
             list(use_tools.READ_ALL),
             seconds,
             step_text=STEP_READ,
+            beside=await use_tools.beside(self.workspace, name, min(seconds, 60))
+            if self.workspace is not None
+            else None,
         )
         if result.get("error") == "app_runtime_unavailable":
             return {
