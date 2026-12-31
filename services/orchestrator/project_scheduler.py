@@ -280,6 +280,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         and os.environ.get("ATLAS_SCHEDULED_TASKS") == "1"
         else None
     )
+    from services.orchestrator import project_supervisor
+
+    supervisor = (
+        asyncio.create_task(project_supervisor.loop())
+        if project_supervisor.enabled()
+        else None
+    )
     reaper = (
         asyncio.create_task(reap_periodically())
         if os.environ.get("ATLAS_PROJECT_MODE") == "1"
@@ -292,7 +299,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             reaper.cancel()
             with suppress(asyncio.CancelledError):
                 await reaper
-        if worker is not None:
-            worker.cancel()
-            with suppress(asyncio.CancelledError):
-                await worker
+        for task in (worker, supervisor):
+            if task is not None:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task

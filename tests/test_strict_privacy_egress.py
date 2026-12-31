@@ -96,6 +96,9 @@ INTERNAL = {
     "services/orchestrator/machine_connect.py",
     "services/orchestrator/project_forge.py",
     "services/orchestrator/project_scheduler.py",
+    # The retrieval service, and the model gateway at the project's own level
+    # (test_project_supervisor: a strict project is asked about in strict).
+    "services/orchestrator/project_supervisor.py",
     "services/orchestrator/project_transcript.py",
     "services/orchestrator/project_ui.py",
     # The CPU picture server is an Atlas-operated dedicated server (infra/pictures-cpu,
@@ -103,6 +106,8 @@ INTERNAL = {
     "services/orchestrator/pictures/cpu_server.py",
     "services/orchestrator/serving.py",
     "services/orchestrator/skill_catalog.py",
+    # Reads the person's stored projects and connectors; no model, no content sent.
+    "services/orchestrator/slash_commands.py",
     "services/orchestrator/stream_client.py",
     "services/orchestrator/terminal_client.py",
     "services/orchestrator/terminal_stack.py",

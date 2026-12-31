@@ -88,6 +88,7 @@ from services.orchestrator.api_keys import KeyQuotaError
 from services.orchestrator.api_key_ui import router as key_ui_router
 
 
+from services.orchestrator import slash_commands
 from services.orchestrator.project_scheduler import lifespan as scheduler_lifespan
 
 app = FastAPI(title="ATLAS chat", lifespan=scheduler_lifespan)
@@ -254,7 +255,8 @@ async def process_request(payload: ChatRequest, item: Interaction) -> None:
     metadata_token = metadata_only_context.set(not payload.stream)
     sink_token = sink_context.set(collect)
     try:
-        await process(payload, item)
+        if not await slash_commands.serve(payload, item):
+            await process(payload, item)
     finally:
         sink_context.reset(sink_token)
         metadata_only_context.reset(metadata_token)
@@ -533,6 +535,7 @@ async def chat(request: Request) -> Response:
 
                 if not payload._api_key_request:
                     await authenticate(request, payload)
+                    await slash_commands.identify(request, payload)
                 # An API-key caller has no interface identity, so no organisation
                 # catalog to read: it gets the built-in skills (catalog None).
                 if not payload.org_id and not payload._api_key_request:
@@ -619,6 +622,10 @@ async def chat(request: Request) -> Response:
                 from services.orchestrator.code_mode import settings
 
                 reserve = settings().cost
+            command = slash_commands.command_of(payload)
+            if command is not None and command.stored:
+                # Costs nothing, and is most wanted once a limit is reached.
+                reserve = Decimal(0)
             reservation = ledger.reserve_cost(user, reserve, lang, aliases=aliases)
             key_reservation = None
             if authenticated_key is not None:

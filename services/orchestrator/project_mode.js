@@ -23,6 +23,7 @@ const atlasId = () =>
   let memberships = [], projects = [], conversations = [], files = [], folders = [], selected = new Set(), turns = [], events = new Map(), session = null, action = 'chat', sending = false;
   let transcript, activity, composer, input, send, stop, uploads, sessionLabel, projectInfo, unsent;
   let projectTab = 'mine', projectSearch = '', projectSort = 'recent';
+  let supervised = false, supervision = null, supervisionTimer;
   let archivedConversations = [], showArchived = false, conversationSearch = '', searchResults = null, searchTimer, searchSequence = 0;
   let booting = false;
   // The organization of the chat sidebar (project list, "Move to project"). Unlike `scope`, the project view's
@@ -116,7 +117,7 @@ const atlasId = () =>
   }
   function saveRoute() {
     const url = new URL(location.href);
-    for (const key of ['org', 'project', 'conversation', 'session', 'tasks']) scope?.[key] ? url.searchParams.set(key, scope[key]) : url.searchParams.delete(key);
+    for (const key of ['org', 'project', 'conversation', 'session', 'tasks', 'supervisor']) scope?.[key] ? url.searchParams.set(key, scope[key]) : url.searchParams.delete(key);
     history.replaceState(null, '', url);
     if (identity && scope) sessionStorage.setItem(storageKey(), JSON.stringify(scope));
   }
@@ -170,6 +171,7 @@ const atlasId = () =>
       const scheduled = button('taskHeading', () => { taskOrigin = scope?.project || null; return choose({org:scope.org,tasks:true}); }, 'atlas-project-sidebar-row');
       if (scope?.tasks) scheduled.setAttribute('aria-current', 'page');
       left.append(scheduled);
+      if (supervised) { const watching = supervisorEntry('atlas-project-sidebar-row'); if (scope?.supervisor) watching.setAttribute('aria-current', 'page'); left.append(watching); }
     }
     if (owned && memberships.length > 1) left.append(picker('organization', memberships, scope?.org, org => choose({org})));
     if (owned && scope?.org) {
@@ -322,6 +324,75 @@ const atlasId = () =>
     const grid=node('div',null,'atlas-project-grid atlas-project-task-grid'); const render=()=>{grid.replaceChildren();if(tab==='templates'){for(const template of taskTemplates()){const card=node('article',null,'atlas-project-task-card');card.append(node('h2',template.name),node('p',template.instruction),node('p',taskScheduleWords(template),'atlas-project-detail'),button('taskNew',()=>globalTaskDialog(null,template)));grid.append(card);}return;} let values=items.filter(item=>(item.name+' '+item.instruction+' '+item.project_name).toLocaleLowerCase().includes(search.value.toLocaleLowerCase())&&(!project.value||item.project_id===project.value)&&(!status.value||(status.value==='active'?item.enabled:status.value==='paused'?!item.enabled:['failed','budget_cap'].includes(item.last_result?.status))));values.sort((a,b)=>sort.value==='name'?a.name.localeCompare(b.name):sort.value==='last'?Date.parse(b.last_result?.at||0)-Date.parse(a.last_result?.at||0):Date.parse(a.next_run)-Date.parse(b.next_run));for(const item of values){const card=node('article',null,'atlas-project-task-card');card.dataset.taskId=item.id;const seen=Number(localStorage.getItem(`atlas-task-seen:${item.id}`)||0), fresh=Date.parse(item.last_result?.at||0)>seen;const title=node('button',item.name);title.className='atlas-project-task-title';title.addEventListener('click',guarded(()=>globalTaskDialog(item)));const chip=node('span',item.project_name,'atlas-project-task-project');card.append(title,chip,node('p',item.instruction,'atlas-project-task-excerpt'));const footer=node('p',`${item.enabled?t('taskActive'):t('taskPaused')} · ${taskScheduleWords(item)}`,'atlas-project-detail');if(fresh){const dot=node('span','', 'atlas-project-task-dot');dot.title=t('taskNewOutput');footer.prepend(dot);}card.append(footer,...taskStatusLines(item));const actions=node('div',null,'atlas-project-task-actions');if(item.project_role!=='viewer'){actions.append(button('taskEdit',()=>globalTaskDialog(item)),button(item.enabled?'taskPause':'taskResume',async()=>{await request(taskPath(item),{method:'PUT',headers:{'If-Match':`"${item.revision}"`},body:{...taskInput(item),enabled:!item.enabled}});tasksPage();}),button('taskRun',async()=>{await api(taskPath(item)+'/run','POST',{});tasksPage();}),button('remove',async()=>{if(await confirmDialog(t('taskDelete'),item.title||item.name||null,'remove')){await request(taskPath(item),{method:'DELETE',headers:{'If-Match':`"${item.revision}"`}});tasksPage();}}));}if(item.last_result?.conversation_id)actions.append(button('taskConversation',()=>choose({org:scope.org,project:item.project_id,conversation:item.last_result.conversation_id})));card.append(actions);grid.append(card);}if(!values.length)grid.append(node('p',t('taskEmpty'),'atlas-project-empty'));for(const item of items) localStorage.setItem(`atlas-task-seen:${item.id}`,String(Date.now()));};
     for(const [key,label] of [['yours','taskYours'],['templates','taskTemplates']]){const control=button(label,()=>{tab=key;render();});control.setAttribute('role','tab');control.setAttribute('aria-selected',String(key===tab));tabs.append(control);} search.addEventListener('input',render);project.addEventListener('change',render);status.addEventListener('change',render);sort.addEventListener('change',render);toolbar.append(tabs,search,project,status,sort);center.append(toolbar);if(items.some(item=>!item.enabled&&item.pause_reason==='three_failures'))center.append(node('p',t('taskPausedBanner'),'atlas-project-task-banner'));center.append(grid);render();
   }
+  // The permanent supervisor (project_supervision.py): what it follows, what it did and said. It reads the
+  // stored state, so this page and its badge ask the server, never a model.
+  const supervisionPath = () => `/api/atlas/orgs/${hostOrg() || scope?.org || memberships[0]?.org_id}/supervisor`;
+  function supervisorEntry(cls) {
+    const entry = button('supervisor', () => openView({org:hostOrg() || scope?.org || memberships[0]?.org_id,supervisor:true}), cls), badge = node('span', null, 'atlas-project-supervisor-badge');
+    entry.dataset.supervisor = ''; entry.append(badge); supervisorBadge(badge); return entry;
+  }
+  function supervisorBadge(badge) {
+    const count = supervision?.unread || 0; badge.hidden = !count; badge.textContent = count > 9 ? '9+' : String(count);
+    badge.setAttribute('aria-label', `${count} ${t('supervisorUnread')}`);
+  }
+  function showSupervision(value) {
+    const before = JSON.stringify(supervision?.journal.map(entry => entry.id)); supervision = value;
+    document.querySelectorAll('.atlas-project-supervisor-badge').forEach(supervisorBadge);
+    if (scope?.conversation && transcript?.isConnected && before !== JSON.stringify(value.journal.map(entry => entry.id)) && turns.length) renderTurns();
+  }
+  async function readSupervision() {
+    clearTimeout(supervisionTimer);
+    try {
+      if (!document.hidden) {
+        const response = await fetch(supervisionPath(), {credentials:'same-origin', signal:AbortSignal.timeout(20000)});
+        if (response.ok) showSupervision(await response.json()); else if (response.status < 500) return;
+      }
+    } catch { /* The next reading says it. */ }
+    // Switched off, nothing can change until this page switches it on.
+    if (!supervision || supervision.on) supervisionTimer = setTimeout(readSupervision, 60000);
+  }
+  function supervisorSwitch(label, on, project) {
+    const row = node('label', null, 'atlas-project-supervisor-switch'), control = node('input'); control.type = 'checkbox'; control.setAttribute('role', 'switch'); control.checked = on;
+    row.append(node('span', label), control);
+    control.addEventListener('change', guarded(async () => {
+      control.disabled = true;
+      try { const language = window.atlasProjectLocale.language(); await supervisorView(await api(supervisionPath(), 'PUT', {enabled:control.checked,project_id:project,locale:['en','fr','de','es','it'].includes(language) ? language : 'en'})); readSupervision(); }
+      catch (error) { control.checked = !control.checked; throw error; } finally { control.disabled = false; }
+    }));
+    return row;
+  }
+  async function supervisorPage() {
+    root.dataset.view = 'supervisor'; right.replaceChildren();
+    const value = await api(supervisionPath()); await supervisorView(value);
+    if (value.unread) showSupervision(await api(supervisionPath() + '/read', 'POST', {}));
+  }
+  async function supervisorView(value) {
+    showSupervision(value); center.replaceChildren();
+    const heading = node('div', null, 'atlas-project-page-heading'); heading.append(node('h1', t('supervisor'))); center.append(heading, node('p', t('supervisorIntro'), 'atlas-project-supervisor-intro'));
+    const page = node('div', null, 'atlas-project-supervisor'), follow = node('section'), state = node('section'), journal = node('section');
+    follow.append(node('h2', t('supervisorFollows')), supervisorSwitch(t('supervisorAll'), value.everywhere, null), ...value.projects.map(project => supervisorSwitch(project.name, project.enabled, project.id)));
+    const open = entry => { const link = node('button', shortTitle(entry.title), 'atlas-project-supervisor-title'); link.type = 'button'; link.addEventListener('click', guarded(() => choose({org:scope.org,project:entry.project_id,conversation:entry.conversation_id}))); return link; };
+    state.append(node('h2', t('supervisorNow')));
+    const order = ['waiting','stalled','over_budget','failed','moving','finished'], going = [...value.activity].sort((a, b) => order.indexOf(a.situation) - order.indexOf(b.situation));
+    for (const row of going) {
+      const item = node('article', null, 'atlas-project-supervisor-row'); item.dataset.situation = row.situation;
+      item.append(open(row), node('span', t('supervisor_' + row.situation), 'atlas-project-supervisor-state'), node('small', [row.project_name, row.steps_total ? `${t('steps')} ${row.steps_done}/${row.steps_total}` : '', relativeTime(row.progress_at)].filter(Boolean).join(' · '))); state.append(item);
+    }
+    if (!going.length) state.append(node('p', t(value.on ? 'supervisorQuiet' : 'supervisorOff'), 'atlas-project-detail'));
+    journal.append(node('h2', t('supervisorJournal')));
+    const amount = new Intl.NumberFormat(window.atlasProjectLocale.language(), {style:'currency',currency:'EUR',maximumFractionDigits:4});
+    for (const entry of value.journal) {
+      const item = node('article', null, 'atlas-project-supervisor-row'); if (!entry.read) item.dataset.unread = '';
+      item.append(open(entry), node('p', t('supervisor_' + entry.kind + '_' + (entry.kind === 'answer' ? 'finished' : entry.state))));
+      // Error codes are said by the sentence above; the rest is the model's or the person's own words.
+      if (entry.detail && (entry.kind === 'answer' || ['question','unfinished','drift'].includes(entry.state))) item.append(node('p', entry.kind === 'answer' ? `“${entry.detail}”` : entry.detail, 'atlas-project-supervisor-detail'));
+      item.append(node('small', [entry.project_name, relativeTime(entry.at), entry.cost_eur ? amount.format(entry.cost_eur) : ''].filter(Boolean).join(' · '))); journal.append(item);
+    }
+    if (!value.journal.length) journal.append(node('p', t('supervisorNothing'), 'atlas-project-detail'));
+    journal.append(node('small', t('supervisorSpent') + ' ' + amount.format(value.spent_eur) + ' / ' + amount.format(value.day_eur), 'atlas-project-supervisor-spent'));
+    // Off, the switches are what there is to do; on, what it says comes first.
+    page.append(...(value.on ? [state, journal, follow] : [follow, state, journal])); center.append(page);
+  }
   const projectSummaries = new Map();
   async function loadProjectSummary(project, description, counts) {
     const current = generation, path = `/api/atlas/orgs/${scope.org}/projects/${project.id}`;
@@ -437,7 +508,7 @@ const atlasId = () =>
     // The project list stays until the new one arrives: emptying it removed the sidebar list during every load.
     scope = value; conversations = []; files = []; folders = []; archivedConversations = []; showArchived = false; conversationSearch = ''; searchResults = null; center.replaceChildren(loadingState()); right.replaceChildren(); say('');
     for (const key of ['org', 'project', 'conversation', 'session']) if (value[key] && !uuid(value[key])) throw new Error(t('selectionError'));
-    if (value.tasks && value.project) throw new Error(t('selectionError'));
+    if ((value.tasks || value.supervisor) && value.project) throw new Error(t('selectionError'));
     if (value.org && !memberships.some(m => m.org_id === value.org)) throw new Error(t('selectionError'));
     if (value.org) homeOrg = value.org;
     // Everything the page needs is requested at once: these reads do not depend on each other, and in
@@ -459,7 +530,7 @@ const atlasId = () =>
     document.body.classList.add('atlas-project-open');
     hostMain()?.setAttribute('inert', '');
     say('');
-    if (value.project) await mountConversation(current, early); else if (value.tasks) await tasksPage(); else projectsPage();
+    if (value.project) await mountConversation(current, early); else if (value.tasks) await tasksPage(); else if (value.supervisor) await supervisorPage(); else projectsPage();
   }
   // The independent reads of a project page, started together. Each promise also gets a no-op handler so a
   // read that fails while an earlier one is awaited is not reported as unhandled; awaiting it still throws.
@@ -647,6 +718,7 @@ const atlasId = () =>
       if (questions.length) {
         const userArticle = node('article', null, 'atlas-project-turn'); userArticle.dataset.turn = turn.id;
         questions.forEach(ref => userArticle.append(prose(ref.text, 'question')));
+        if (supervision?.journal.some(entry => entry.turn_id === turn.id && ['relaunch','answer'].includes(entry.kind))) userArticle.append(node('small', t('supervisorSent'), 'atlas-project-supervised'));
         transcript.append(userArticle);
       }
       const article = node('article', null, 'atlas-project-turn'); article.dataset.turn = turn.id;
@@ -1708,6 +1780,7 @@ const atlasId = () =>
       const row = node('div',null,'atlas-project-nav-row'); row.id = 'atlas-project-navigation';
       const entry = button('projects',() => openView({org:hostOrg() || memberships[0]?.org_id})); entry.id = 'atlas-project-entry';
       row.append(entry,iconButton('newProject','+',createProject),button('taskHeading',() => { taskOrigin = root?.isConnected && scope?.project ? scope.project : null; return openView({org:hostOrg() || memberships[0]?.org_id,tasks:true}); }));
+      if (supervised) row.append(supervisorEntry());
       const anchor = sidebar.id === 'pinned-menu-items-list' ? null : sidebar.querySelector('a[href="/notes"],a[href="/workspace"],a[href="/"]');
       if (anchor) (anchor.parentElement === sidebar ? anchor : anchor.parentElement).insertAdjacentElement('afterend',row); else sidebar.prepend(row);
     }
@@ -1885,7 +1958,7 @@ const atlasId = () =>
       // Both identities are read together: in sequence they delayed the project page by a round trip.
       const [me, host] = await identityReads();
       if (!me.ok) {if (projectRoute()) throw Object.assign(new Error(`${t('failure')} (${me.status})`), {status:me.status}); pendingState(false); return;}
-      memberships = (await me.json()).memberships;
+      const mine = await me.json(); memberships = mine.memberships; supervised = Boolean(mine.capabilities?.supervisor);
       if (!scope && memberships[0]?.org_id) scope = {org: memberships[0].org_id};
       if (!memberships.some(m => m.org_id === homeOrg)) homeOrg = memberships.some(m => m.org_id === scope?.org) ? scope.org : memberships[0]?.org_id || '';
       if (!host.ok) {if (!owned && !selections().has('project')) { pendingState(false); return; } throw new Error(t('signIn'));}
@@ -1894,8 +1967,8 @@ const atlasId = () =>
       for (let i = sessionStorage.length - 1; i >= 0; i--) { const key = sessionStorage.key(i); if (key.startsWith('atlas-project:') && key !== storageKey()) sessionStorage.removeItem(key); }
       // Unsent messages kept for another account do not stay in this browser.
       for (let i = localStorage.length - 1; i >= 0; i--) { const key = localStorage.key(i); if (key.startsWith('atlas-project-unsent:') && key !== unsentKey()) localStorage.removeItem(key); }
-      installNavigation();
-      if (owned || selections().has('project') || selections().has('tasks') || selections().has('atlas_projects')) await mount(); else loadSidebarProjects();
+      installNavigation(); if (supervised) readSupervision();
+      if (owned || selections().has('project') || selections().has('tasks') || selections().has('supervisor') || selections().has('atlas_projects')) await mount(); else loadSidebarProjects();
     } catch(error) {showFailure(error);} finally {booting = false;}
   }
   // The sidebar's project list on an ordinary chat page: read once per page load, outside the project view's
@@ -1934,7 +2007,7 @@ const atlasId = () =>
       }
     }
   }
-  const projectRoute = () => owned || selections().has('project') || selections().has('tasks') || selections().has('atlas_projects');
+  const projectRoute = () => owned || selections().has('project') || selections().has('tasks') || selections().has('supervisor') || selections().has('atlas_projects');
   // A project address shows its loading state as soon as this script runs, before the chat shell has
   // finished starting (the pane stayed empty for seconds); the project view replaces it once mounted.
   function pendingState(show) {
@@ -1971,7 +2044,7 @@ const atlasId = () =>
     root.append(mobile,left,center,right,notice); document.body.append(root); pendingState(false);
     const side = document.getElementById('atlas-side-view');
     if (side) {sideResize = new ResizeObserver(() => root.style.setProperty('--atlas-side-width',side.getBoundingClientRect().width+'px')); sideResize.observe(side);}
-    const q = selections(); const value = initial || {org:q.get('org') || memberships[0]?.org_id,project:q.get('project'),conversation:q.get('conversation'),session:q.get('session'),tasks:q.get('tasks') === 'true'};
+    const q = selections(); const value = initial || {org:q.get('org') || memberships[0]?.org_id,project:q.get('project'),conversation:q.get('conversation'),session:q.get('session'),tasks:q.get('tasks') === 'true',supervisor:q.get('supervisor') === 'true'};
     try {await choose(value); installNavigation();} catch(error) {if (error.name !== 'AbortError') showFailure(error);}
   }
   let route = location.pathname;
@@ -1987,7 +2060,7 @@ const atlasId = () =>
       if (/^\/(auth|admin)/.test(route)) { pendingState(false); if (identity) sessionStorage.removeItem(storageKey()); homeOrg = projectsOrg = ''; projects = []; document.getElementById('atlas-project-navigation')?.remove(); document.getElementById('atlas-project-sidebar-list')?.remove(); }
     }
   });
-  window.addEventListener('popstate', () => { cleanup(); root?.remove(); if (owned || selections().has('project') || selections().has('tasks') || selections().has('atlas_projects')) guarded(mount)(); });
+  window.addEventListener('popstate', () => { cleanup(); root?.remove(); if (owned || selections().has('project') || selections().has('tasks') || selections().has('supervisor') || selections().has('atlas_projects')) guarded(mount)(); });
   document.addEventListener('click', event => {const link = event.target.closest?.('#sidebar a, a#sidebar-new-chat-button, #pinned-menu-items-list a'); if (link && root?.isConnected) ordinary();});
   window.addEventListener('resize', installNavigation);
   window.addEventListener('pagehide', cleanup);

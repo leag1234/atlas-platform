@@ -7668,6 +7668,10 @@ components:
           default: false
         scheduled_tasks:
           const: true
+        supervisor:
+          description: Whether this instance offers the permanent supervisor (ATLAS_SUPERVISOR).
+          type: boolean
+          default: false
         skills_execute:
           const: false
         local_reads:

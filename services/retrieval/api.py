@@ -14,6 +14,7 @@ from services.retrieval.project_api import router
 from services.retrieval.connector_api import router as connector_router
 from services.retrieval.user_memory_api import router as memory_router
 from services.retrieval.project_schedule_api import router as schedule_router
+from services.retrieval.project_supervision_api import router as supervision_router
 
 app = FastAPI(title="ATLAS retrieval")
 app.include_router(router)
@@ -58,3 +59,4 @@ def source(chunk_id: str) -> dict[str, object]:
 
 
 app.include_router(schedule_router)
+app.include_router(supervision_router)

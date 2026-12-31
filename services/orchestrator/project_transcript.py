@@ -574,6 +574,17 @@ async def process_scoped_project(request: ChatRequest, item: Interaction) -> Non
     )
     if request.work_session_id:
         body["work_session_id"] = request.work_session_id
+    from services.orchestrator import slash_commands
+
+    command = slash_commands.command_of(request)
+    answered = command is not None and command.stored
+    if answered:
+        # Answered from the stored state: a turn without work, files or model.
+        body.update(project_action="chat", file_version_ids=[])
+        body.pop("work_session_id", None)
+    elif command is not None:
+        # The turn keeps what was typed; the model reads what it stands for.
+        request.messages = slash_commands.expanded(request)
     try:
         state = await broker.call(
             "begin",
@@ -634,6 +645,8 @@ async def process_scoped_project(request: ChatRequest, item: Interaction) -> Non
     events = DispatchEvents(broker, state)
     events.session_context = session_context
     tool_calls = 0
+    # No model reads the turn afterwards when none wrote it.
+    silent = request._scheduled_run or answered
 
     async def check() -> None:
         await broker.call(
@@ -646,10 +659,17 @@ async def process_scoped_project(request: ChatRequest, item: Interaction) -> Non
     try:
         from services.orchestrator.location_route import nearby_wanted
 
-        memory_reply = await saved_memory_reply(
-            broker, turn, request.user_text, scoped.lang
+        memory_reply = (
+            None
+            if answered
+            else await saved_memory_reply(broker, turn, request.user_text, scoped.lang)
         )
-        if memory_reply is not None and request.project_action != "work":
+        if command is not None and answered:
+            item.reponse = await slash_commands.stored_answer(
+                command, request._project_subject, slash_commands.language(request)
+            )
+            item.state = "done"
+        elif memory_reply is not None and request.project_action != "work":
             item.reponse, item.state = memory_reply, "done"
         elif (
             request.project_action != "work"
@@ -949,7 +969,7 @@ async def process_scoped_project(request: ChatRequest, item: Interaction) -> Non
                 exc.status,
                 failure_location(exc),
             )
-            if terminal == "completed" and not request._scheduled_run:
+            if terminal == "completed" and not silent:
                 from services.orchestrator.session_updates import schedule
 
                 schedule(
@@ -964,7 +984,7 @@ async def process_scoped_project(request: ChatRequest, item: Interaction) -> Non
                         and event.get("turn_id") == turn["id"]
                     ):
                         await sink({"project": event})
-            if completed["turn"]["state"] == "completed" and not request._scheduled_run:
+            if completed["turn"]["state"] == "completed" and not silent:
                 from services.orchestrator.session_updates import schedule
 
                 schedule(broker, completed)

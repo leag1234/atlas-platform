@@ -733,3 +733,12 @@ html:root.dark body .atlas-menu-version { border-top-color:rgb(255 255 255 / .08
 
 /* Said beside a file link once the file has a newer version. */
 .atlas-file-version { font-size: .875em; opacity: .8; }
+/* The list of commands above a composer (chat-ui.js, slash_commands.py). */
+.atlas-commands { position:fixed; z-index:60; box-sizing:border-box; display:flex; flex-direction:column; gap:2px; padding:6px; overflow-y:auto; border:1px solid var(--atlas-border); border-radius:16px; background:var(--atlas-bg); color:var(--atlas-text); font-family:var(--atlas-font); font-size:var(--atlas-ui-size); box-shadow:0 6px 24px rgba(0,0,0,.12); }
+.atlas-commands[hidden] { display:none; }
+html.dark .atlas-commands { background:var(--atlas-surface); box-shadow:0 6px 24px rgba(0,0,0,.6); }
+.atlas-commands button { display:flex; flex-direction:column; align-items:flex-start; gap:1px; flex:none; width:100%; min-height:44px; padding:7px 10px; border:0; border-radius:10px; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
+.atlas-commands button[aria-selected="true"] { background:var(--atlas-surface); }
+html.dark .atlas-commands button[aria-selected="true"] { background:var(--atlas-bg); }
+.atlas-command-name { font-weight:600; }
+.atlas-command-text { color:var(--atlas-muted); font-size:12.5px; line-height:1.35; }

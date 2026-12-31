@@ -401,6 +401,8 @@ class Selection:
         # The request is about something on the person's own side (the router's
         # "remote"), and whether the turn was told that nothing was done there.
         self.their_side = False
+        # A turn the supervisor started: each action there is asked.
+        self.supervised = False
         self.told_undone = False
         # The Work turn's monotonic deadline: an approval wait never outlives the turn.
         self.turn_deadline: float | None = None
@@ -744,6 +746,7 @@ class Selection:
                 tool=tool,
                 arguments=arguments,
                 conversation_id=self.client.conversation,
+                **(dict(supervised=True) if self.supervised else {}),
             ),
             timeout,
         )
@@ -959,4 +962,7 @@ async def prepare(request: ChatRequest) -> Selection | None:
     await settle(client, result["connectors"])
     selection = Selection(client, result["connectors"])
     selection.approvals = request._connector_approvals
+    selection.supervised = str(
+        getattr(request, "_transcript_key", None) or ""
+    ).startswith("supervisor:")
     return selection

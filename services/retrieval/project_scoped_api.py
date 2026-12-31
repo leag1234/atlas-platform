@@ -119,6 +119,21 @@ def execute(
         from services.retrieval.project_schedules import Schedules
 
         return 200, {"items": Schedules.visible(scope), "next_cursor": None}
+    if scope.project is None and tail == ["activity"] and method == "GET":
+        from services.retrieval.project_activity import activity
+        from services.retrieval import project_supervision
+        from services.retrieval.project_schedules import Schedules
+
+        going: dict[str, Any] = dict(
+            activity=activity(scope), tasks=Schedules.visible(scope)
+        )
+        if project_supervision.enabled():
+            going["supervisor"] = project_supervision.Supervision(scope).summary()
+        return 200, going
+    if scope.project is None and tail and tail[0] == "supervisor":
+        from services.retrieval import project_supervision
+
+        return project_supervision.execute(scope, method, tail[1:], body)
     if scope.project is not None and tail and tail[0] == "scheduled-tasks":
         from services.retrieval.project_schedules import Schedules
 
