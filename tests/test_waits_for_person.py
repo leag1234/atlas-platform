@@ -63,6 +63,21 @@ class WaitsForPersonTests(unittest.TestCase):
         self.assertEqual(asyncio.run(step("Done.")), ("repair", Decimal("0.01")))
         self.assertEqual(asked, ["Done."])
 
+    def test_the_round_after_the_call_is_the_reply(self) -> None:
+        shown: list[dict[str, object]] = [{"type": "function"}]
+        tools = SimpleNamespace(
+            waits_for=None, selection=SimpleNamespace(declarations=lambda: shown)
+        )
+        model = SimpleNamespace(answer_only=False)
+        declared = waits.declarations(tools, model)
+        self.assertEqual((declared(), model.answer_only), (shown, False))
+        call(tools, waits.NAME, waits_for="answer")
+        self.assertEqual((declared(), model.answer_only), (shown, True))
+        # Another call of the same round took it back.
+        call(tools, "write_file", path="a.md")
+        declared()
+        self.assertFalse(model.answer_only)
+
 
 class OfferedTests(unittest.TestCase):
     def test_every_group_offers_it_when_somebody_can_answer(self) -> None:

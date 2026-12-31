@@ -78,6 +78,19 @@ def called(tools: Any, name: str, arguments: str) -> dict[str, Any] | None:
     return dict(waits_for=tools.waits_for, next_step=NEXT_STEP)
 
 
+def declarations(tools: Any, model: Any) -> Callable[[], list[dict[str, object]]]:
+    """The turn's tools for the next round; none may be called once the turn
+    waits, so the round is the reply itself. Told in words only, atlas-mistral
+    repeated the call until another model took the turn over (6 of 7 waiting
+    turns, trial of 2026-12-31)."""
+
+    def declared() -> list[dict[str, object]]:
+        model.answer_only = waiting(tools)
+        return list(tools.selection.declarations())
+
+    return declared
+
+
 def waiting(tools: Any) -> bool:
     return getattr(tools, "waits_for", None) in {"answer", "agreement"}
 

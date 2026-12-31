@@ -1908,7 +1908,7 @@ async def process_work(
                 )
             # Nobody reads a scheduled run while it runs.
             tools.selection.waiting_enabled = not request._scheduled_run
-            model.work_tools = tools.selection.declarations
+            model.work_tools = waits_for_person.declarations(tools, model)
             model.sink = None
             model.usage_sink = tools.sink
             from services.orchestrator import document_stream
