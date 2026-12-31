@@ -471,7 +471,9 @@ OBSERVE = r"""
       const type = String(el.type || '').toLowerCase();
       if (type === 'hidden' || type === 'password') continue;
       const name = el.id || el.getAttribute('name') || el.getAttribute('aria-label')
-        || el.getAttribute('placeholder') || el.tagName.toLowerCase();
+        || el.getAttribute('placeholder')
+        || (el.labels && el.labels[0] && el.labels[0].innerText.split('\n')[0].trim())
+        || el.tagName.toLowerCase();
       let value;
       if (type === 'checkbox' || type === 'radio') value = !!el.checked;
       else if (el.tagName === 'OUTPUT' || el.isContentEditable) value = String(el.textContent || '').slice(0, 200);
@@ -603,6 +605,81 @@ EAR = """(() => {
     return heard;
   };
 })()"""
+# What can be pressed on the page, and how each one is named in a step. A grid made
+# of plain boxes has no label: whoever used the page saw that it was there, found
+# nothing to press and took a working app for a dead one (2026-12-31).
+PRESSED = """(() => {
+  const add = EventTarget.prototype.addEventListener, pressed = new WeakSet();
+  const kinds = new Set(['click','mousedown','pointerdown','touchstart','mouseup','pointerup']);
+  EventTarget.prototype.addEventListener = function (kind, ...rest) {
+    if (kinds.has(kind) && this instanceof Element) pressed.add(this);
+    return add.call(this, kind, ...rest);
+  };
+  window.__atlasPressed = pressed;
+})()"""
+CONTROLS = r"""
+(limits) => {
+  const NATIVE = 'button,a[href],input:not([type=hidden]),select,textarea,summary,canvas,[role=button],[role=tab],[role=checkbox],[role=switch],[role=slider],[tabindex]';
+  const pressed = window.__atlasPressed || new WeakSet();
+  const clean = (text) => String(text || '').replace(/\s+/g, ' ').trim();
+  const shown = (el) => { const box = el.getBoundingClientRect(); return box.width > 0 && box.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
+  const found = [];
+  for (const el of document.body ? document.body.querySelectorAll('*') : []) {
+    if (found.length >= limits.most) break;
+    const box = el.getBoundingClientRect();
+    if (box.width < 4 || box.height < 4) continue;
+    const style = getComputedStyle(el);
+    if (style.visibility === 'hidden' || style.display === 'none') continue;
+    const above = el.parentElement ? getComputedStyle(el.parentElement).cursor : '';
+    const pointer = style.cursor === 'pointer' && above !== 'pointer';
+    if (!(el.matches(NATIVE) || pressed.has(el) || el.onclick || el.onpointerdown || el.onmousedown || pointer)) continue;
+    if (el.contains(document.activeElement) && el === document.body) continue;
+    // A frame that holds other controls and only listens for them is not one.
+    if (!el.matches(NATIVE) && box.width * box.height > innerWidth * innerHeight * 0.5) continue;
+    found.push({ el, box, style });
+  }
+  const often = new Map();
+  for (const { el } of found) for (const name of el.classList) often.set(name, (often.get(name) || 0) + 1);
+  const groups = new Map(), looks = {};
+  for (const { el, box, style } of found) {
+    let css = el.tagName.toLowerCase();
+    if (el.id && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1) css = '#' + CSS.escape(el.id);
+    else {
+      const named = [...el.classList].sort((a, b) => often.get(b) - often.get(a))[0];
+      if (named) css += '.' + CSS.escape(named);
+    }
+    if (!groups.has(css)) groups.set(css, { target: css, count: 0, tops: [], named: [], all: [...document.querySelectorAll(css)].filter(shown), at: [] });
+    const group = groups.get(css);
+    const label = clean(el.getAttribute('aria-label') || el.innerText || el.title || el.placeholder || (el.labels && el.labels[0] && el.labels[0].innerText) || el.name).slice(0, 40);
+    group.tops.push(Math.round(box.top / 4));
+    const place = group.all.indexOf(el);
+    group.at.push(place);
+    if (label && group.named.length < limits.labels) group.named.push([place, label]);
+    group.kind = el.tagName.toLowerCase() + (el.type && el.tagName === 'INPUT' ? ':' + el.type : '');
+    looks[css + (group.count ? ' #' + group.count : '')] = [clean(el.className && el.className.baseVal === undefined ? el.className : ''), style.backgroundColor, style.opacity, el.getAttribute('aria-pressed') || '', el.checked ? 'checked' : ''].filter((part) => part && part !== '1').join(' ');
+    group.count += 1;
+  }
+  const list = [];
+  for (const group of groups.values()) {
+    const rows = {};
+    for (const top of group.tops) rows[top] = (rows[top] || 0) + 1;
+    const sizes = Object.values(rows);
+    const entry = { target: group.target, kind: group.kind };
+    if (group.count > 1) {
+      entry.count = group.count;
+      if (sizes.length > 1 && sizes.every((size) => size === sizes[0] && size > 1)) entry.laid_out = sizes.length + ' rows of ' + sizes[0];
+    }
+    // Others match the same words: each one is named by its own place.
+    if (group.all.length > 1) entry.places = group.at.length > limits.labels ? [group.at[0], group.at[group.at.length - 1]] : group.at;
+    if (group.named.length) entry.named = group.named;
+    list.push(entry);
+  }
+  return { list: list.slice(0, limits.groups), looks };
+}
+"""
+CONTROL_LIMITS = {"most": 600, "groups": 40, "labels": 16}
+LOOKS_TOLD = 6
+HIDDEN = "hidden now: it is on the page, open what holds it first"
 HEARD = "() => (window.__atlasHeard ? window.__atlasHeard() : null)"
 
 
@@ -657,6 +734,58 @@ def unpack(
         files[name] = (kind, received[at : at + size])
         at += size
     return document, files
+
+
+def seen(locator: Any) -> bool:
+    try:
+        return bool(locator.is_visible())
+    except Exception:  # noqa: BLE001 - the element left the page
+        return False
+
+
+def looks_changed(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    """The controls whose look a step changed (a cell lit, a button held in)."""
+    changed = [
+        f"{name}: {before[name]} -> {after[name]}"
+        for name in after
+        if name in before and before[name] != after[name]
+    ]
+    told = changed[:LOOKS_TOLD]
+    if len(changed) > len(told):
+        told.append(f"and {len(changed) - len(told)} more")
+    return told
+
+
+def gesture(page: Any, locator: Any, action: str, value: Any) -> None:
+    """A press held for some milliseconds, or a finger that slides over the
+    element through points given in percent of its width and height."""
+    locator.scroll_into_view_if_needed(timeout=2000)
+    box = locator.bounding_box()
+    if not box:
+        raise LookupError("target_not_visible")
+    points = [(50.0, 50.0)]
+    if action == "drag":
+        points = [
+            (float(across), float(down))
+            for across, down in (
+                point.split(",") for point in str(value or "20,50>80,50").split(">")
+            )
+        ]
+
+    def at(point: tuple[float, float]) -> tuple[float, float]:
+        across, down = (min(99.0, max(1.0, part)) / 100 for part in point)
+        return box["x"] + box["width"] * across, box["y"] + box["height"] * down
+
+    page.mouse.move(*at(points[0]))
+    page.mouse.down()
+    try:
+        if action == "hold":
+            page.wait_for_timeout(max(0, min(USE_WAIT_MS, int(float(value or 500)))))
+        for point in points[1:]:
+            page.mouse.move(*at(point), steps=8)
+            page.wait_for_timeout(120)
+    finally:
+        page.mouse.up()
 
 
 def weight(file: Any) -> dict[str, Any]:
@@ -719,6 +848,7 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
             permissions=["microphone", "camera"],
         )
         context.add_init_script(EAR)
+        context.add_init_script(PRESSED)
         page = context.new_page()
         page.set_default_timeout(2000)
 
@@ -779,9 +909,20 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
         )
         page.on("dialog", dialog)
 
+        controls: dict[str, Any] = {"list": None, "looks": {}}
+
         def observe(final: bool = False) -> dict[str, Any]:
             try:
                 state = dict(page.evaluate(OBSERVE, limits(final)))
+                if "text" in read and not final:
+                    now = page.evaluate(CONTROLS, CONTROL_LIMITS)
+                    changed = looks_changed(controls["looks"], now["looks"])
+                    if changed:
+                        state["looks_changed"] = changed
+                    # Told once, then when the page shows others.
+                    if now["list"] != controls["list"]:
+                        state["controls"] = now["list"]
+                    controls.update(now)
                 peak = None if final else page.evaluate(HEARD)
                 if isinstance(peak, (int, float)):
                     state["sound"] = {"peak": peak}
@@ -815,6 +956,7 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
                 reports.append(entry)
                 continue
             before = len(errors)
+            locator = None
             try:
                 if action == "reload":
                     page.reload(wait_until="load", timeout=load_ms)
@@ -828,7 +970,6 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
                             max(0, min(USE_WAIT_MS, int(float(value or 500))))
                         )
                 else:
-                    locator = None
                     if target:
                         locator, how = use_locator(page, target, action)
                         if locator is None:
@@ -842,6 +983,10 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
                         if locator is None:
                             raise LookupError("set_needs_a_target")
                         use_set(locator, value)
+                    elif action in {"hold", "drag"}:
+                        if locator is None:
+                            raise LookupError(action + "_needs_a_target")
+                        gesture(page, locator, action, value)
                     elif action == "key":
                         if locator is not None:
                             locator.focus(timeout=2000)
@@ -854,6 +999,8 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
                 entry.update(ok=False, error=str(error))
             except (Error, ValueError) as error:
                 entry.update(ok=False, error=short(error))
+                if locator is not None and not seen(locator):
+                    entry["error"] = HIDDEN
             entry["state"] = observe()
             if len(errors) > before:
                 entry["page_errors"] = [item["message"] for item in errors[before:]]

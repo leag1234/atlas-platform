@@ -114,6 +114,7 @@ ALIKE = 0.6
 PAIRED_LINES = 2500
 STEP_HEAD = 240
 STATE_ITEMS = 400
+CONTROLS_TOLD = 1600
 # The files the person provided: how many are shown, of each, and in all.
 MATERIAL_FILES = 5
 MATERIAL_TEXT = 4000
@@ -525,6 +526,49 @@ def pdf_text(name: str, content: bytes) -> tuple[str, bool]:
 # ---- web page ------------------------------------------------------------------
 
 
+def _control_line(control: dict[str, Any]) -> str:
+    """One control, or several alike, in the words a step can copy."""
+    target = str(control.get("target"))
+    places = control.get("places") or []
+    named = [item for item in control.get("named") or [] if len(item) == 2]
+    if not places:
+        label = json.dumps(named[0][1], ensure_ascii=False) if named else ""
+        return f"{target} {label}".strip()
+    head = f"{target}:visible >> nth="
+    count = int(control.get("count") or 1)
+    if len(named) == count:
+        return ", ".join(
+            f"{head if index == 0 else 'nth='}{place} "
+            + json.dumps(label, ensure_ascii=False)
+            for index, (place, label) in enumerate(named)
+        )
+    line = f"{head}{places[0]}"
+    if count > 1:
+        line += f" to nth={places[-1]} ({count}"
+        line += f", {control['laid_out']})" if control.get("laid_out") else ")"
+    if named:
+        line += f", such as nth={named[0][0]} " + json.dumps(
+            named[0][1], ensure_ascii=False
+        )
+    return line
+
+
+def control_lines(state: dict[str, Any], indent: str) -> list[str]:
+    """What can be pressed on the page and the target that names it."""
+    told = [
+        _control_line(control)
+        for control in state.get("controls") or []
+        if isinstance(control, dict)
+    ]
+    if not told:
+        return []
+    listed = "; ".join(told)
+    return [
+        f"{indent}controls (targets to copy into a step): {listed[:CONTROLS_TOLD]}"
+        + (" ... (cut)" if len(listed) > CONTROLS_TOLD else "")
+    ]
+
+
 def _state_lines(state: Any, indent: str, text_limit: int) -> list[str]:
     if not isinstance(state, dict):
         return []
@@ -554,6 +598,7 @@ def _state_lines(state: Any, indent: str, text_limit: int) -> list[str]:
             f"{indent}fields ({len(fields)}): {listed[: STATE_ITEMS * 2]}"
             + (" ... (cut)" if len(listed) > STATE_ITEMS * 2 else "")
         )
+    lines.extend(control_lines(state, indent))
     storage = state.get("storage")
     if isinstance(storage, dict) and any(storage.values()):
         stored = json.dumps(storage, ensure_ascii=False)
@@ -611,6 +656,22 @@ def _paired(
     return pairs, left, added
 
 
+def _field_values(state: dict[str, Any]) -> dict[str, Any]:
+    """The values by name. Fields that share a name are told apart by their
+    place: read as one, each step seemed to change them all."""
+    values: dict[str, Any] = {}
+    seen: dict[str, int] = {}
+    for field in state.get("fields") or []:
+        if not isinstance(field, dict):
+            continue
+        name = str(field.get("name"))
+        seen[name] = seen.get(name, 0) + 1
+        values[name if seen[name] == 1 else f"{name} ({seen[name]})"] = field.get(
+            "value"
+        )
+    return values
+
+
 def step_changes(before: Any, after: Any, indent: str = "   ") -> list[str]:
     """What a step changed on a page, from its state before and after: the
     lines of the visible text that were added, removed or changed, the field
@@ -645,20 +706,13 @@ def step_changes(before: Any, after: Any, indent: str = "   ") -> list[str]:
                 "line may show as added or removed only because it crossed "
                 "that limit)"
             )
-    was_fields = {
-        str(field.get("name")): field.get("value")
-        for field in before.get("fields") or []
-        if isinstance(field, dict)
-    }
+    was_fields = _field_values(before)
     fields: list[str] = []
-    for field in after.get("fields") or []:
-        if not isinstance(field, dict):
-            continue
-        key = str(field.get("name"))
-        if was_fields.get(key) == field.get("value"):
+    for key, value in _field_values(after).items():
+        if was_fields.get(key) == value:
             continue
         was = _clip(json.dumps(was_fields.get(key), ensure_ascii=False), 80)
-        now = _clip(json.dumps(field.get("value"), ensure_ascii=False), 80)
+        now = _clip(json.dumps(value, ensure_ascii=False), 80)
         fields.append(f"{key}: {was} -> {now}")
     if fields:
         lines.append(f"{indent}fields changed: " + "; ".join(fields[:CHANGED_LINES]))
@@ -787,10 +841,16 @@ def describe_app(
             cause = now.get("error") if isinstance(now, dict) else "no state"
             block.append(f"   state unreadable: {str(cause)[:160]}")
         else:
-            block.extend(
-                step_changes(previous, now)
-                or ["   nothing changed on the page or in its stored data"]
-            )
+            block.extend(step_changes(previous, now))
+            if isinstance(now, dict):
+                block.extend(control_lines(now, "   new "))
+                if now.get("looks_changed"):
+                    block.append(
+                        "   look changed: "
+                        + _clip("; ".join(map(str, now["looks_changed"])), STATE_ITEMS)
+                    )
+            if len(block) == 1:
+                block.append("   nothing changed on the page or in its stored data")
             sound = now.get("sound") if isinstance(now, dict) else None
             if isinstance(sound, dict):
                 block.append(

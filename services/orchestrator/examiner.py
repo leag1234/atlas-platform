@@ -225,12 +225,13 @@ a real browser, test runs). Read it in full before anything else. Then you work 
    input, compare the dependent totals before and after.
 {"app": {"file": "<delivered web page>", "steps": [{"action": "set", "target": "<label, placeholder, visible text
              or CSS selector of the element>", "value": "..."}, {"action": "click", "target": "..."},
-             {"action": "key", "target": "...", "value": "Enter"}, {"action": "reload"}]}}
+             {"action": "key", "target": "...", "value": "Enter"}, {"action": "reload"},
+             {"action": "hold", "target": "...", "value": 800}, {"action": "drag", "target": "...", "value": "20,80>70,10"}]}}
    OPERATES a delivered web page in a real browser without network, from a fresh load: runs the steps in order and
    returns, for each step, what it changed since the step before it (lines of the visible text added, removed or
    changed, field values, stored data), then the visible text, the field values and the stored data after the last
-   step, with page errors and dialogs. Stored data survives a reload step. Use the fields and texts listed in the
-   observation.
+   step, with page errors and dialogs. Stored data survives a reload step. Use the fields, texts and controls listed
+   in the observation; hold takes milliseconds, drag takes points in percent of the element.
 {"look": {"file": "<delivered file>", "page": 1, "question": "..."}}  a vision model looks at one delivered image, or
    at one rendered page of a delivered document, deck, workbook or PDF ("page" counts from 1), and answers a precise
    question. One aspect per question.
@@ -435,7 +436,7 @@ class Instruments(Protocol):
         self, name: str, content: bytes, steps: list[dict[str, Any]], seconds: float
     ) -> dict[str, Any]:
         """Open a web page in a browser without network and run the steps
-        ({"action": click|set|key|reload|wait, "target", "value"}); return, as
+        ({"action": click|set|key|reload|wait|hold|drag, "target", "value"}); return, as
         app_render.use does: "loaded", "steps" (each with "ok", "error" and
         the "state" after it: "title", "text", "fields", "storage"),
         "final", "page_errors", "blocked_requests", "dialogs", "downloads"; or

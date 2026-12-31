@@ -113,7 +113,9 @@ class SchemaTests(unittest.TestCase):
         app_schema = found["use_app"]["function"]["parameters"]
         self.assertEqual(set(app_schema["properties"]), {"path", "steps", "read"})
         step = app_schema["$defs"]["AppStep"]["properties"]["action"]["enum"]
-        self.assertEqual(set(step), {"click", "set", "key", "reload", "wait"})
+        self.assertEqual(
+            set(step), {"click", "set", "key", "reload", "wait", "hold", "drag"}
+        )
 
     def test_arguments_are_validated(self) -> None:
         good = use_tools.arguments(
@@ -141,7 +143,7 @@ class SchemaTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             use_tools.arguments(
                 "use_app",
-                json.dumps({"path": "a.html", "steps": [{"action": "drag"}]}),
+                json.dumps({"path": "a.html", "steps": [{"action": "juggle"}]}),
             )
 
     def test_the_switch_declares_or_hides_them(self) -> None:
@@ -628,6 +630,35 @@ document.getElementById('boxes').addEventListener('change', (e) => {
 document.getElementById('bad').onclick = () => { missingHelper(); };
 draw();
 </script></body></html>"""
+GARDEN = """<!DOCTYPE html><html><head><title>Garden</title><style>
+#garden { display: grid; grid-template-columns: repeat(3, 60px); gap: 4px; }
+.bed { height: 60px; background: #ddd; } .planted { background: #4a4; }
+#pond { width: 200px; height: 100px; background: #ace; }
+</style></head><body><button id="pump">Pump</button>
+<button>Tools</button><button>Seeds</button>
+<div id="garden"></div><div id="pond"></div><p id="told"></p><div id="shed"></div>
+<div hidden><button id="cellar">Cellar</button></div>
+<script>
+const told = document.getElementById('told'), pond = document.getElementById('pond');
+for (let i = 0; i < 6; i += 1) {
+  const bed = document.createElement('div'); bed.className = 'bed';
+  bed.addEventListener('click', () => bed.classList.toggle('planted'));
+  document.getElementById('garden').append(bed);
+}
+let from = null, since = 0;
+const across = (event) => Math.round(event.offsetX / 2);
+pond.addEventListener('pointerdown', (event) => { from = across(event); });
+pond.addEventListener('pointerup', (event) => {
+  told.textContent = 'slid from ' + from + ' to ' + across(event);
+});
+pump.onpointerdown = () => { since = Date.now(); };
+pump.onpointerup = () => {
+  told.textContent = Date.now() - since > 600 ? 'pumped long enough' : 'too short';
+};
+document.querySelectorAll('button')[1].onclick = () => {
+  document.getElementById('shed').innerHTML = '<button id="rake">Rake</button>';
+};
+</script></body></html>"""
 HORN = """<!DOCTYPE html><html><head><title>Horn</title></head><body>
 <button id="soft">Soft</button><button id="harsh">Harsh</button>
 <button id="stop">Stop</button><button id="rec">Record</button>
@@ -703,6 +734,41 @@ class AppSteps(unittest.IsolatedAsyncioTestCase):
         environment.start()
         self.addCleanup(environment.stop)
         app_render._semaphore = None
+
+    async def test_controls_without_a_label_are_named_and_used(self) -> None:
+        steps = [
+            {"action": action, "target": target, "value": value}
+            for action, target, value in (
+                ("click", "div.bed:visible >> nth=4", None),
+                ("drag", "#pond", "10,90>80,20"),
+                ("hold", "#pump", 700),
+                ("click", "Tools", None),
+                ("hold", "Nowhere", 10),
+                ("click", "#cellar", None),
+            )
+        ]
+        result = await app_render.use(GARDEN.encode(), steps, list(use_tools.READ_ALL))
+        self.assertEqual(result["page_errors"], [], result)
+        opened, planted, slid, held, tools, missed, hidden = result["steps"]
+        controls = {item["target"]: item for item in opened["state"]["controls"]}
+        beds = controls["div.bed"]
+        self.assertEqual((beds["count"], beds["laid_out"]), (6, "2 rows of 3"))
+        # Two buttons share a tag with a third that has its own name.
+        self.assertEqual(controls["button"]["places"], [1, 2])
+        self.assertEqual(controls["button"]["named"], [[1, "Tools"], [2, "Seeds"]])
+        self.assertIn("#pond", controls)
+        # The frame around the beds only listens for them.
+        self.assertNotIn("#garden", controls)
+        self.assertTrue(planted["ok"], planted)
+        self.assertEqual(len(planted["state"]["looks_changed"]), 1)
+        self.assertIn("bed planted", planted["state"]["looks_changed"][0])
+        # The same controls are not told again.
+        self.assertNotIn("controls", planted["state"])
+        self.assertIn("slid from 10 to 80", slid["state"]["text"])
+        self.assertIn("pumped long enough", held["state"]["text"])
+        self.assertIn("#rake", [c["target"] for c in tools["state"]["controls"]])
+        self.assertEqual(missed["error"], "target_not_found")
+        self.assertIn("hidden now", hidden["error"])
 
     async def test_what_the_page_plays_records_and_gives_is_reported(self) -> None:
         steps = [
