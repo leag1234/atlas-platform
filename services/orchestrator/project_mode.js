@@ -468,6 +468,7 @@ const atlasId = () =>
     const reads = {
       info: api(path), conversations: list(path + '/conversations'), files: list(path + '/files'), folders: list(path + '/folders'),
       turns: value.conversation ? list(path + '/conversations/' + value.conversation + '/turns') : null,
+      proposals: value.conversation ? list(path + '/approvals') : null,
       panels: Promise.all([api(path + '/instructions'), list(path + '/memory'), list(path + '/deliverables'), api(path + '/scheduled-tasks?limit=100')])
     };
     for (const read of Object.values(reads)) read?.catch(() => {});
@@ -524,7 +525,8 @@ const atlasId = () =>
     if (!scope.conversation) { history.hidden = true; conversationList(); controls(); restoreUnsent(); await sidePanels; return; }
     // A message of this conversation still being sent or answered is shown again, wherever the person was meanwhile.
     const active = [...sends].find(outgoing => outgoing.conversation === scope.conversation); if (active) attach(active);
-    await refreshTurns(early?.turns);
+    // What waits for the person is read with the turns, never after the events of the whole project.
+    await Promise.all([loadProposals(early?.proposals), refreshTurns(early?.turns)]); renderEvents(); toEnd();
     restoreUnsent();
     if (scope.session) {
       session = await api(base() + '/work-sessions/' + scope.session);
@@ -534,7 +536,7 @@ const atlasId = () =>
       for (const version of session.base_file_versions) if (files.some(f => f.version_id === version.version_id)) selected.add(version.version_id);
     }
     await setAction();
-    await replay(); await restoreSession(); await sidePanels; if (await loadProposals()) renderEvents();
+    await replay(); await restoreSession(); await sidePanels;
     if (current === generation) { input.focus(); schedule(current); loadVoiceConfig(); }
   }
   // The turn being produced: re-renders from the server list must not erase it (the transcript
@@ -591,9 +593,9 @@ const atlasId = () =>
   // The changes of project files the store keeps for this person (GET approvals): they wait for days, with no
   // turn behind them. Of each turn and file, the last one; null until they were read once.
   let proposals = null, proposalsAt = 0;
-  async function loadProposals() {
+  async function loadProposals(prefetched = null) {
     const current = generation; let listed;
-    try { listed = await list(base() + '/approvals'); } catch (error) { if (current !== generation) throw error; proposalsAt = Date.now(); return false; }
+    try { listed = await (prefetched || list(base() + '/approvals')); } catch (error) { if (current !== generation) throw error; proposalsAt = Date.now(); return false; }
     checkScope(current);
     const before = new Map((proposals || []).map(item => [item.id, item.state])), changed = !proposals || listed.some(item => before.get(item.id) !== item.state);
     const written = !!proposals && listed.some(item => item.state === 'allowed' && before.get(item.id) !== 'allowed');
@@ -906,14 +908,21 @@ const atlasId = () =>
       }
     } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
   }
-  function eventRecord(event) {
+  // A caller that reads many events draws them once, when it has them all.
+  function eventRecord(event, draw = true) {
     if (!scope || event.org_id !== scope.org || event.project_id !== scope.project || !Number.isSafeInteger(event.seq)) return;
     if (events.has(event.seq)) return;
     events.set(event.seq, event);
     if (event.output?.approval?.action_kind === 'overwrite') proposalsAt = 0;
-    renderEvents();
+    if (draw) renderEvents();
   }
+  // A conversation opens on its latest answer, and stays at its end while the person is there: what
+  // arrives (an answer, a change to approve) is seen. Whoever reads further up is not moved.
+  function atEnd() { return !!activity?.isConnected && activity.getBoundingClientRect().bottom <= Math.min(composer.getBoundingClientRect().top, innerHeight) + 120; }
+  // On a phone the composer lies over the conversation: its height is kept free.
+  function toEnd() { activity.style.scrollMarginBottom = composer.offsetHeight + 24 + 'px'; activity.scrollIntoView({block:'end'}); }
   function renderEvents() {
+    const follow = atEnd();
     const opened = new Set([...transcript.querySelectorAll('details[data-steps][open]')].map(n => n.dataset.steps));
     renderTurns();
     transcript.querySelectorAll('details[data-steps]').forEach(n => {n.open = opened.has(n.dataset.steps);});
@@ -937,6 +946,7 @@ const atlasId = () =>
     for (const item of waiting) if (!turns.some(turn => turn.request_id === item.request_id) && liveRequests.has(item.request_id)) activity.append(proposalCard(item));
     const above = waiting.filter(item => turns.some(turn => turn.request_id === item.request_id && turn !== last_turn));
     if (above.length) { const go = button('proposalAbove', () => root.querySelector(`[data-proposal="${above[0].id}"]`)?.scrollIntoView({block:'center'}), 'atlas-project-above'); go.textContent = t(above.length > 1 ? 'proposalsAbove' : 'proposalAbove').replace('{n}', above.length); activity.append(go); }
+    if (follow) toEnd();
   }
   // One change of a project file, as it stands: while it waits, what it changes, until when, and the two answers;
   // then one line, with what can still be asked. Once accepted, the card of the version it made says it.
@@ -1039,7 +1049,8 @@ const atlasId = () =>
     let count;
     do {
       const current = generation, after = replayAfter; count = 0;
-      await consume(await request(base() + '/events?after=' + after), event => { checkScope(current); count++; replayAfter = Math.max(replayAfter, event.seq); eventRecord(event); });
+      await consume(await request(base() + '/events?after=' + after), event => { checkScope(current); count++; replayAfter = Math.max(replayAfter, event.seq); eventRecord(event, false); });
+      if (count) renderEvents();
     } while (count === 100);
   }
   async function restoreSession() {
@@ -1178,7 +1189,7 @@ const atlasId = () =>
     sending = true; sessionLabel.textContent = t('running');
     // In a conversation the message moves to the transcript at once; the first message of a new
     // conversation stays in the composer until that conversation opens.
-    if (outgoing.conversation) { input.value = ''; pendingTurn = outgoing.turn; transcript.append(pending); }
+    if (outgoing.conversation) { input.value = ''; pendingTurn = outgoing.turn; transcript.append(pending); toEnd(); }
     controls();
     try { await deliver(outgoing); }
     catch (error) {

@@ -148,7 +148,10 @@ class ProjectOpenTests(unittest.TestCase):
             "for (const read of Object.values(reads)) read?.catch(() => {});", body
         )
         self.assertIn("await mountConversation(current, early)", js)
-        self.assertIn("await refreshTurns(early?.turns);", js)
+        self.assertIn(
+            "await Promise.all([loadProposals(early?.proposals), refreshTurns(early?.turns)]);",
+            js,
+        )
         self.assertIn("const sidePanels = panels(early?.panels);", js)
 
     def test_the_pane_shows_a_loading_state_at_once(self) -> None:
