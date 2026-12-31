@@ -407,6 +407,13 @@ async def run_turn(
         if exam_gate is not None and not exam_gate.is_set():
             exam_gate.set()
             await asyncio.sleep(0.05)
+        if call.name == "wait_for_person":
+            from services.orchestrator import waits_for_person
+
+            return dict(waits_for_person.called(tools, call.name, call.arguments) or {})
+        if call.name == "switch_tool_group":
+            tools.selection.group = json.loads(call.arguments)["group"]
+            return {"group": tools.selection.group}
         if call.name != "publish_document" or not pending:
             return {"error": "tool_unavailable"}
         return publish(tools)
@@ -1177,6 +1184,38 @@ class GovernedLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(outcome.rounds), 3)
         self.assertEqual((outcome.item.state, outcome.terminal), ("done", "completed"))
         self.assertIn("3 of 3 proven", outcome.item.reponse)
+
+    async def test_a_question_to_the_person_ends_the_turn_there(self) -> None:
+        # The exam expects a file: it is due once the person has answered.
+        ask = Call(
+            "w1",
+            "wait_for_person",
+            json.dumps({"waits_for": "answer", "message": "Which year is it for?"}),
+        )
+        outcome = await run_turn("govern", script=[Turn("", (ask,))], asked=self.TALLY)
+        self.assertEqual(len(outcome.rounds), 1)
+        self.assertEqual((outcome.item.state, outcome.terminal), ("done", "completed"))
+        self.assertTrue(outcome.item.awaits_reply)
+        self.assertEqual(outcome.item.reponse.strip(), "Which year is it for?")
+
+    async def test_a_program_given_in_the_reply_only_is_asked_for_too(self) -> None:
+        # The group that writes code saves its files when the turn ends: with
+        # none written, the expected file is missing there as anywhere.
+        switch = Call("s1", "switch_tool_group", json.dumps({"group": "code"}))
+        back = Call("s2", "switch_tool_group", json.dumps({"group": "documents"}))
+        outcome = await run_turn(
+            "govern",
+            script=[
+                Turn("", (switch,)),
+                done("print(21)"),
+                Turn("", (back,)),
+                publication(),
+                done(),
+            ],
+            asked=self.TALLY,
+        )
+        self.assertIn("definition of done expects one", outcome.said_to_writer())
+        self.assertEqual((outcome.item.state, outcome.terminal), ("done", "completed"))
 
     TALLY = (
         "A tally of the allotment committee's votes: Lindqvist 12, Abara 9, with the "
