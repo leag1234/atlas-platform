@@ -355,6 +355,28 @@ class PermissionTests(unittest.IsolatedAsyncioTestCase):
             selection.find('{"names":["Barn"]}')["loaded"], ["count_hens", "open_gate"]
         )
 
+    async def test_a_refused_action_is_not_asked_again(self) -> None:
+        from services.orchestrator.connectors import decided_there
+
+        barn = server("Barn", transport="agent", state="connected")
+        barn["tools"] = [tool("burn_hay")]
+        card = dict(state="approval_required", approval_id=str(uuid4()))
+        asked = client(card, dict(state="denied"), card, dict(trust="untrusted"))
+        selection = Selection(asked, [barn])
+        turn = SimpleNamespace(connectors=selection)
+        self.assertFalse(decided_there(turn))
+        first = await selection.execute(Call("1", "burn_hay", '{"bale": 1}'), 30)
+        self.assertEqual(first["state"], "denied")
+        self.assertIn("not done because they refused", str(first["message"]))
+        self.assertTrue(decided_there(turn))
+        again = await selection.execute(Call("2", "burn_hay", '{"bale":1}'), 30)
+        self.assertEqual(again["state"], "denied")
+        self.assertEqual(selection.approvals, [card])
+        # Another action of the same kind is another decision.
+        other = await selection.execute(Call("3", "burn_hay", '{"bale": 2}'), 30)
+        self.assertEqual(other, dict(trust="untrusted"))
+        self.assertEqual(selection.decisions, ["denied", "approved"])
+
     async def test_a_refused_or_unanswered_change_changes_nothing(self) -> None:
         from services.orchestrator.connector_tools import execute
 

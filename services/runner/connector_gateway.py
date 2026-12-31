@@ -99,7 +99,7 @@ def valid_policy(policy: Any) -> Dict[str, Any]:
     if (
         not isinstance(quiet, list)
         or not all(isinstance(name, str) for name in quiet)
-        or (quiet and (allow is None or set(quiet) - set(allow)))
+        or (allow is not None and set(quiet) - set(allow))
     ):
         raise ValueError("connector_policy_invalid")
     rules = policy.get("rules") or []

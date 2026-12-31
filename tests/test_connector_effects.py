@@ -67,11 +67,16 @@ class Settle(unittest.IsolatedAsyncioTestCase):
         self.assertIn("lookup", sent)
         self.assertNotIn("listed", sent)
 
-    async def test_judged_or_shared_or_computer_connectors_are_left_alone(self) -> None:
+    async def test_judged_or_shared_or_absent_connectors_are_left_alone(self) -> None:
         client = Client()
         with patch.object(connector_effects, "_complete", AsyncMock()) as model:
             await connector_effects.settle(
-                client, [group(judged=True), group(own=False), group(transport="agent")]
+                client,
+                [
+                    group(judged=True),
+                    group(own=False),
+                    group(transport="agent", state="computer_offline", tools=[]),
+                ],
             )
         model.assert_not_called()
         self.assertEqual(client.calls, [])
