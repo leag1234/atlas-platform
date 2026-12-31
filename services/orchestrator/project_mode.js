@@ -385,7 +385,7 @@ const atlasId = () =>
       const item = node('article', null, 'atlas-project-supervisor-row'); if (!entry.read) item.dataset.unread = '';
       item.append(open(entry), node('p', t('supervisor_' + entry.kind + '_' + (entry.kind === 'answer' ? 'finished' : entry.state))));
       // Error codes are said by the sentence above; the rest is the model's or the person's own words.
-      if (entry.detail && (entry.kind === 'answer' || ['question','unfinished','drift','ready','stuck','spent'].includes(entry.state) || entry.kind === 'correct')) item.append(node('p', entry.kind === 'answer' ? `“${entry.detail}”` : entry.detail, 'atlas-project-supervisor-detail'));
+      if (entry.detail && (entry.kind === 'answer' || ['question','unfinished','drift','ready','stuck','spent'].includes(entry.state) || ['correct','stage'].includes(entry.kind))) item.append(node('p', entry.kind === 'answer' ? `“${entry.detail}”` : entry.detail, 'atlas-project-supervisor-detail'));
       item.append(node('small', [entry.project_name, relativeTime(entry.at), entry.cost_eur ? amount.format(entry.cost_eur) : ''].filter(Boolean).join(' · '))); journal.append(item);
     }
     if (!value.journal.length) journal.append(node('p', t('supervisorNothing'), 'atlas-project-detail'));
@@ -718,7 +718,7 @@ const atlasId = () =>
       if (questions.length) {
         const userArticle = node('article', null, 'atlas-project-turn'); userArticle.dataset.turn = turn.id;
         questions.forEach(ref => userArticle.append(prose(ref.text, 'question')));
-        if (supervision?.journal.some(entry => entry.turn_id === turn.id && ['relaunch','answer','correct'].includes(entry.kind))) userArticle.append(node('small', t('supervisorSent'), 'atlas-project-supervised'));
+        if (supervision?.journal.some(entry => entry.turn_id === turn.id && ['relaunch','answer','correct','stage'].includes(entry.kind))) userArticle.append(node('small', t('supervisorSent'), 'atlas-project-supervised'));
         transcript.append(userArticle);
       }
       const article = node('article', null, 'atlas-project-turn'); article.dataset.turn = turn.id;

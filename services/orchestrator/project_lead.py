@@ -136,6 +136,8 @@ async def review(job: dict[str, Any]) -> dict[str, Any]:
             completed=bool(report and report.completed),
             reason=reason[:100],
             cost_eur=float(cost),
+            stage=job.get("stage", ""),
+            following=job.get("following", ""),
             points=[
                 dict(
                     what=point.what,
