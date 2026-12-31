@@ -143,11 +143,52 @@ REFUSED = (
 )
 
 
+# Tools of a Work turn that make or change something in Atlas's own workspace.
+OWN_SPACE = frozenset(
+    {"write_file", "edit_file", "publish_document", "run_command", "terminal_command"}
+)
+# Those that act on a computer the person connected: the action was made there.
+MACHINES = frozenset({"remote_run", "remote_write_file"})
+THERE = (
+    "Nothing was changed in the user's connectors ({names}) in this turn: what you "
+    "wrote is in your own workspace, which the user does not have. If what they asked "
+    "to change, create, send or delete is in one of these connectors, do it there now "
+    "with that connector's own tool (Atlas shows them the approval card), read it "
+    "back there, then answer. Until that is done, never say that their own item "
+    "changed. If the request is not about anything there, give your answer again."
+)
+
+
 def decided_there(tools: Any) -> bool:
-    """Whether the person decided on an action of a connector in this turn: what
-    they asked for was done, or refused, in that service, so that a missing file
-    is no reason to work on."""
-    return bool(getattr(getattr(tools, "connectors", None), "decisions", None))
+    """Whether what the person asked for was done, or refused by them, in one of
+    their connectors in this turn, so that a missing file is no reason to work on."""
+    selection = getattr(tools, "connectors", None)
+    return bool(
+        getattr(selection, "acted", None) or getattr(selection, "refused", None)
+    )
+
+
+def left_undone_there(tools: Any, executed: list[str]) -> str | None:
+    """Once, for a turn on the person's own side that only wrote in Atlas's
+    workspace: a copy is not the thing they asked to change (staging 2026-12-31:
+    a line added to a copy, their file said changed)."""
+    selection = getattr(tools, "connectors", None)
+    if (
+        not isinstance(selection, Selection)
+        or not selection.their_side
+        or selection.told_undone
+        or decided_there(tools)
+    ):
+        return None
+    names = [
+        str(group["name"])
+        for group in selection.connectors
+        if selection.names_of(group)
+    ]
+    if not names or MACHINES & set(executed) or not OWN_SPACE & set(executed):
+        return None
+    selection.told_undone = True
+    return THERE.format(names=json.dumps(names, ensure_ascii=False))
 
 
 def answered(selection: Any, name: str) -> bool:
@@ -353,10 +394,14 @@ class Selection:
         self.placed: frozenset[str] = frozenset()
         self.model: Any = None
         self.approvals: list[dict[str, Any]] = []
-        # What the person decided on the cards of this turn: "approved" or
-        # "denied", and the calls they refused, which are never asked again.
-        self.decisions: list[str] = []
-        self.refused_calls: set[str] = set()
+        # What this turn did there: the tools that acted, and the calls the person
+        # refused on the card, which are never asked again.
+        self.acted: list[str] = []
+        self.refused: set[str] = set()
+        # The request is about something on the person's own side (the router's
+        # "remote"), and whether the turn was told that nothing was done there.
+        self.their_side = False
+        self.told_undone = False
         # The Work turn's monotonic deadline: an approval wait never outlives the turn.
         self.turn_deadline: float | None = None
         self.load(groups)
@@ -690,7 +735,7 @@ class Selection:
             # The level was raised after the connectors were listed.
             return dict(error="connector_privacy_refused")
         action = json.dumps([connector, tool, arguments], sort_keys=True)
-        if action in self.refused_calls:
+        if action in self.refused:
             return dict(state="denied", message=REFUSED)
         result = await self.decided(
             "call",
@@ -703,7 +748,9 @@ class Selection:
             timeout,
         )
         if result.get("state") == "denied":
-            self.refused_calls.add(action)
+            self.refused.add(action)
+        if result.get("acted") is True:
+            self.acted.append(call.name)
         return result
 
     async def change(self, data: dict[str, Any], timeout: float) -> Message:
@@ -788,10 +835,8 @@ class Selection:
                         return dict(state="approval_timeout")
                     raise
                 if status.get("state") == "denied":
-                    self.decisions.append("denied")
                     return dict(status, message=REFUSED)
                 if status.get("state") != "pending":
-                    self.decisions.append("approved")
                     return status
         except ProjectError as exc:
             return dict(error=exc.body["error"], message=exc.body["message"])
