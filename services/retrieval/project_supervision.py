@@ -9,7 +9,9 @@ raises no ceiling: its turns run as the person's own, under the same limits.
 A model is asked one bounded question (services/orchestrator/project_supervisor.py)
 only when a turn has just ended, once per turn, to say how it ended. What it
 writes is shown to the person and is never sent to an agent: an agent receives
-a fixed sentence, with the person's own request or a passage of it.
+a fixed sentence, with the person's own request or a passage of it. The one
+exception is a project the person asked to be led to its end (project_lead.py):
+its author is sent what a reader proved wrong in the files it delivered.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from uuid import UUID, uuid4
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 
+from services.retrieval import project_lead
 from services.retrieval.project_activity import activity, clock, moment
 from services.retrieval.project_files import ProjectFiles
 from services.retrieval.project_identity import Identity, ProjectError
@@ -79,6 +82,8 @@ class Switch(BaseModel):
     enabled: bool
     # None: every project of the person, except those switched by themselves.
     project_id: UUID | None = None
+    # Led to its end (project_lead.py): said for one project, never for all.
+    lead: bool = False
     locale: Locale = "en"
 
 
@@ -109,7 +114,9 @@ class Step:
     key: str
 
 
-def decide(row: dict[str, Any], kept: dict[str, Any], now: datetime) -> Step | None:
+def decide(
+    row: dict[str, Any], kept: dict[str, Any], now: datetime, led: bool = False
+) -> Step | None:
     """The one next step for a conversation, from stored facts alone."""
     kind, turn = row["situation"], row["turn_id"]
     if kind == "waiting":
@@ -126,8 +133,12 @@ def decide(row: dict[str, Any], kept: dict[str, Any], now: datetime) -> Step | N
             return Step("tell", "not_started", last)
     if kind in {"moving", "stopped"} or key in kept["told"] or (held and now < held):
         return None
-    if kind in {"stalled", "over_budget"}:
+    if kind == "stalled" or kind == "over_budget" and not led:
         return Step("tell", kind, key)
+    if kind == "over_budget":
+        # The turn's own ceiling, not the project's: the work goes on in another.
+        again = kept["relaunches"] < RELAUNCHES
+        return Step("relaunch" if again else "tell", kind, key)
     if kind == "failed":
         again = (
             not row["scheduled"]
@@ -136,14 +147,18 @@ def decide(row: dict[str, Any], kept: dict[str, Any], now: datetime) -> Step | N
         )
         return Step("relaunch" if again else "tell", kind, key)
     ended = moment(row["updated_at"])
-    if row["scheduled"] or ended is None or now - ended < SETTLE:
+    # Nobody is about to answer a turn the supervisor itself started.
+    settle = timedelta(0) if led and turn in kept["turns"] else SETTLE
+    if row["scheduled"] or ended is None or now - ended < settle:
         return None
     return Step("judge", kind, key)
 
 
 def fresh(turn: str) -> dict[str, Any]:
     """The record of a conversation since the person's own last message."""
-    return dict(root=turn, turns=[], relaunches=0, answers=0, told=[])
+    return dict(
+        root=turn, turns=[], relaunches=0, answers=0, told=[], lead=project_lead.fresh()
+    )
 
 
 def quoted(passage: str, *texts: str) -> str:
@@ -169,6 +184,7 @@ class Supervision:
         self.record: dict[str, Any] = dict(
             everywhere=False,
             projects={},
+            leads={},
             since={},
             locale="en",
             day="",
@@ -181,6 +197,13 @@ class Supervision:
     def follows(self, project: str) -> bool:
         own = self.record["projects"].get(project)
         return bool(self.record["everywhere"] if own is None else own)
+
+    def leads(self, project: str) -> bool:
+        return (
+            project_lead.enabled()
+            and bool(self.record["leads"].get(project))
+            and self.follows(project)
+        )
 
     @property
     def on(self) -> bool:
@@ -216,7 +239,7 @@ class Supervision:
         self.record["locale"] = data.locale
         if data.project_id is None:
             # The general switch is the last word on every project.
-            self.record.update(everywhere=data.enabled, projects={}, since={})
+            self.record.update(everywhere=data.enabled, projects={}, leads={}, since={})
             self.record["since"][""] = now
         else:
             project = str(data.project_id)
@@ -226,6 +249,7 @@ class Supervision:
             ).fetchone():
                 raise ProjectError(404, "not_found")
             self.record["projects"][project] = data.enabled
+            self.record["leads"][project] = data.enabled and data.lead
             self.record["since"][project] = now
         self.save()
 
@@ -284,6 +308,8 @@ class Supervision:
                     id=str(row["id"]),
                     name=row["name"],
                     enabled=self.follows(str(row["id"])),
+                    # None: this installation does not lead projects.
+                    lead=self.leads(str(row["id"])) if project_lead.enabled() else None,
                 )
                 for row in projects
             ],
@@ -317,26 +343,34 @@ class Supervision:
             row["conversation_id"]
         )
         if kept is None or row["turn_id"] not in {kept["root"], *kept["turns"]}:
-            # The person wrote: what was counted before is over.
-            kept = fresh(row["turn_id"])
-        return kept
+            # The person wrote: what was counted before is over. The turns that
+            # were not theirs stay known.
+            kept = dict(fresh(row["turn_id"]), own=(kept or {}).get("own", []))
+        return {"own": [], "lead": project_lead.fresh(), **kept}
 
     def launch(
         self, row: dict[str, Any], kept: dict[str, Any], kind: str, words: str = ""
     ) -> dict[str, Any] | None:
         """Claim one turn, counted before it starts; None once a bound is met."""
-        counter = "answers" if kind == "answer" else "relaunches"
-        bound = ANSWERS if kind == "answer" else RELAUNCHES
-        if kept[counter] >= bound or self.record["turns"] >= TURNS_PER_DAY:
+        led = self.leads(row["project_id"])
+        if led and Decimal(str(kept["lead"]["eur"])) >= project_lead.ceiling():
             return None
+        if not led and self.record["turns"] >= TURNS_PER_DAY:
+            return None
+        if kind != "correct":
+            counter = "answers" if kind == "answer" else "relaunches"
+            if kept[counter] >= (ANSWERS if kind == "answer" else RELAUNCHES):
+                return None
+            kept[counter] += 1
         turn = str(uuid4())
-        kept[counter] += 1
         kept["turns"] = [*kept["turns"], turn][-(RELAUNCHES + ANSWERS) :]
+        kept["own"] = [*kept["own"], turn][-project_lead.OWN_TURNS :]
         kept["hold_until"] = (clock() + HOLD).isoformat()
         self.record["turns"] += 1
         self.note(row, kind, row["situation"], words or row["error"] or "", turn)
         return dict(
             job="turn",
+            kind=kind,
             project_id=row["project_id"],
             conversation_id=row["conversation_id"],
             after=row["turn_id"],
@@ -367,9 +401,12 @@ class Supervision:
                 ended, start = moment(row["updated_at"]), moment(since)
                 if ended and start and ended < start:
                     continue
-            step = decide(row, kept, now)
+            led = self.leads(row["project_id"])
+            step = decide(row, kept, now, led)
             if step is None:
                 continue
+            if led and step.act != "judge" and row["situation"] != "waiting":
+                self.counted(row, kept)
             if step.act == "judge":
                 if len(jobs) >= JOBS:
                     continue
@@ -403,6 +440,14 @@ class Supervision:
             self.save()
         return jobs
 
+    def counted(self, row: dict[str, Any], kept: dict[str, Any]) -> None:
+        """An ended turn of a led project: its cost, and whether it moved."""
+        lead = kept["lead"]
+        lead["eur"] = float(Decimal(str(lead["eur"])) + Decimal(str(row["cost_eur"])))
+        if row["steps_done"]:
+            # Work was done: what stopped it now is not what stopped it before.
+            kept["relaunches"] = 0
+
     def current(self, conversation: str, turn: str) -> dict[str, Any] | None:
         """The conversation's row while this turn is still its latest."""
         return next(
@@ -426,6 +471,9 @@ class Supervision:
         kept = self.record["followed"].get(str(data.conversation_id))
         launched = None
         if row is not None and kept is not None and row["state"] != "running":
+            led = self.leads(row["project_id"])
+            if led:
+                self.counted(row, kept)
             if data.verdict == "question":
                 words = quoted(data.basis, *texts)
                 launched = self.launch(row, kept, "answer", words) if words else None
@@ -442,6 +490,45 @@ class Supervision:
                 )
             else:
                 self.record["journal"][-1]["cost_eur"] = data.cost_eur
+            if led and data.verdict == "done":
+                launched = self.look(row, kept)
+        self.save()
+        return launched
+
+    def look(self, row: dict[str, Any], kept: dict[str, Any]) -> dict[str, Any]:
+        """A review of what the conversation delivered: the points still open are
+        tried again, or the files are looked at as new."""
+        return dict(
+            job="review",
+            project_id=row["project_id"],
+            conversation_id=row["conversation_id"],
+            turn_id=row["turn_id"],
+            own=kept["own"],
+            known=kept["lead"]["open"],
+            locale=self.record["locale"],
+            budget_eur=float(project_lead.REVIEW_EUR),
+        )
+
+    def reviewed(self, data: project_lead.Reviewed) -> dict[str, Any] | None:
+        """What a review leads to: a correction, another look, or the person."""
+        row = self.current(str(data.conversation_id), str(data.turn_id))
+        kept = self.record["followed"].get(str(data.conversation_id))
+        launched = None
+        if (
+            row is not None
+            and kept is not None
+            and row["state"] != "running"
+            and self.leads(row["project_id"])
+        ):
+            step, points = project_lead.next_step(kept["lead"], data)
+            words = project_lead.listed(points, self.record["locale"])
+            if step == "look":
+                launched = self.look(row, kept)
+            elif step == "correct":
+                launched = self.launch(row, kept, "correct", words)
+                step = "spent" if launched is None else step
+            if launched is None:
+                self.note(row, "tell", step, words or data.reason, cost=data.cost_eur)
         self.save()
         return launched
 
@@ -507,7 +594,9 @@ def prepared(scope: Scope, job: dict[str, Any]) -> dict[str, Any] | None:
         model=kept["model"],
         file_version_ids=[],
         session_id=None,
-        text=SETTLED[job["locale"]].format(words=words)
+        text=(project_lead.CORRECT if job.get("kind") == "correct" else SETTLED)[
+            job["locale"]
+        ].format(words=words)
         if words
         else AGAIN[job["locale"]].format(words=question_of(files, job["root"])),
     )
@@ -550,11 +639,13 @@ def ready(
     transaction: they share the organization's lock and never nest."""
     try:
         with repository.scope(identity, identity.org, job["project_id"]) as scope:
-            value = (
-                dict(job, **material(scope, job))
-                if job["job"] == "judge"
-                else prepared(scope, job)
-            )
+            if job["job"] == "judge":
+                value: dict[str, Any] | None = dict(job, **material(scope, job))
+            elif job["job"] == "review":
+                read = project_lead.material(scope, job)
+                value = read and dict(job, **read)
+            else:
+                value = prepared(scope, job)
     except ProjectError as exc:
         if job["job"] == "turn":
             with repository.scope(identity, identity.org) as scope:
@@ -611,6 +702,15 @@ def judged(
             )
     with repository.scope(identity, identity.org) as scope:
         launched = Supervision(scope).judged(data, *texts)
+    return (ready(repository, identity, launched) or {}) if launched else {}
+
+
+def reviewed(
+    repository: ScopedProjects, identity: Identity, data: project_lead.Reviewed
+) -> dict[str, Any]:
+    """Apply one review; the correction or the look it leads to, or nothing."""
+    with repository.scope(identity, identity.org) as scope:
+        launched = Supervision(scope).reviewed(data)
     return (ready(repository, identity, launched) or {}) if launched else {}
 
 

@@ -351,12 +351,12 @@ const atlasId = () =>
     // Switched off, nothing can change until this page switches it on.
     if (!supervision || supervision.on) supervisionTimer = setTimeout(readSupervision, 60000);
   }
-  function supervisorSwitch(label, on, project) {
-    const row = node('label', null, 'atlas-project-supervisor-switch'), control = node('input'); control.type = 'checkbox'; control.setAttribute('role', 'switch'); control.checked = on;
+  function supervisorSwitch(label, on, project, lead) {
+    const row = node('label', null, 'atlas-project-supervisor-switch'), control = node('input'); control.type = 'checkbox'; control.setAttribute('role', 'switch'); control.checked = on; if (lead) row.dataset.lead = '';
     row.append(node('span', label), control);
     control.addEventListener('change', guarded(async () => {
       control.disabled = true;
-      try { const language = window.atlasProjectLocale.language(); await supervisorView(await api(supervisionPath(), 'PUT', {enabled:control.checked,project_id:project,locale:['en','fr','de','es','it'].includes(language) ? language : 'en'})); readSupervision(); }
+      try { const language = window.atlasProjectLocale.language(); await supervisorView(await api(supervisionPath(), 'PUT', {enabled:lead || control.checked,...(lead ? {lead:control.checked} : {}),project_id:project,locale:['en','fr','de','es','it'].includes(language) ? language : 'en'})); readSupervision(); }
       catch (error) { control.checked = !control.checked; throw error; } finally { control.disabled = false; }
     }));
     return row;
@@ -370,7 +370,7 @@ const atlasId = () =>
     showSupervision(value); center.replaceChildren();
     const heading = node('div', null, 'atlas-project-page-heading'); heading.append(node('h1', t('supervisor'))); center.append(heading, node('p', t('supervisorIntro'), 'atlas-project-supervisor-intro'));
     const page = node('div', null, 'atlas-project-supervisor'), follow = node('section'), state = node('section'), journal = node('section');
-    follow.append(node('h2', t('supervisorFollows')), supervisorSwitch(t('supervisorAll'), value.everywhere, null), ...value.projects.map(project => supervisorSwitch(project.name, project.enabled, project.id)));
+    follow.append(node('h2', t('supervisorFollows')), supervisorSwitch(t('supervisorAll'), value.everywhere, null), ...value.projects.flatMap(project => [supervisorSwitch(project.name, project.enabled, project.id), ...(project.enabled && project.lead != null ? [supervisorSwitch(t('supervisorLead'), project.lead, project.id, true)] : [])]));
     const open = entry => { const link = node('button', shortTitle(entry.title), 'atlas-project-supervisor-title'); link.type = 'button'; link.addEventListener('click', guarded(() => choose({org:scope.org,project:entry.project_id,conversation:entry.conversation_id}))); return link; };
     state.append(node('h2', t('supervisorNow')));
     const order = ['waiting','stalled','over_budget','failed','moving','finished'], going = value.activity.map(row => row.awaits_reply ? {...row, situation:'waiting'} : row).sort((a, b) => order.indexOf(a.situation) - order.indexOf(b.situation));
@@ -385,7 +385,7 @@ const atlasId = () =>
       const item = node('article', null, 'atlas-project-supervisor-row'); if (!entry.read) item.dataset.unread = '';
       item.append(open(entry), node('p', t('supervisor_' + entry.kind + '_' + (entry.kind === 'answer' ? 'finished' : entry.state))));
       // Error codes are said by the sentence above; the rest is the model's or the person's own words.
-      if (entry.detail && (entry.kind === 'answer' || ['question','unfinished','drift'].includes(entry.state))) item.append(node('p', entry.kind === 'answer' ? `“${entry.detail}”` : entry.detail, 'atlas-project-supervisor-detail'));
+      if (entry.detail && (entry.kind === 'answer' || ['question','unfinished','drift','ready','stuck','spent'].includes(entry.state) || entry.kind === 'correct')) item.append(node('p', entry.kind === 'answer' ? `“${entry.detail}”` : entry.detail, 'atlas-project-supervisor-detail'));
       item.append(node('small', [entry.project_name, relativeTime(entry.at), entry.cost_eur ? amount.format(entry.cost_eur) : ''].filter(Boolean).join(' · '))); journal.append(item);
     }
     if (!value.journal.length) journal.append(node('p', t('supervisorNothing'), 'atlas-project-detail'));
@@ -718,7 +718,7 @@ const atlasId = () =>
       if (questions.length) {
         const userArticle = node('article', null, 'atlas-project-turn'); userArticle.dataset.turn = turn.id;
         questions.forEach(ref => userArticle.append(prose(ref.text, 'question')));
-        if (supervision?.journal.some(entry => entry.turn_id === turn.id && ['relaunch','answer'].includes(entry.kind))) userArticle.append(node('small', t('supervisorSent'), 'atlas-project-supervised'));
+        if (supervision?.journal.some(entry => entry.turn_id === turn.id && ['relaunch','answer','correct'].includes(entry.kind))) userArticle.append(node('small', t('supervisorSent'), 'atlas-project-supervised'));
         transcript.append(userArticle);
       }
       const article = node('article', null, 'atlas-project-turn'); article.dataset.turn = turn.id;

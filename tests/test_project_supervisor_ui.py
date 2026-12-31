@@ -183,7 +183,38 @@ class SupervisorPageTests(CardTests):
         self.assertEqual(marks.all_text_contents(), ["Envoyé par le superviseur"])
         self.assertIn("Request 2", marks.first.locator("xpath=..").inner_text())
 
+    def test_a_followed_project_can_be_seen_through(self) -> None:
+        self.shown()
+        # An installation that does not lead projects says nothing of it.
+        self.assertEqual(self.page.locator("[data-lead]").count(), 0)
+        self.led()
+        self.shown()
+        switch = self.page.locator("[data-lead]")
+        self.assertIn("Mener à terme", switch.inner_text())
+        self.sent.clear()
+        switch.get_by_role("switch").click()
+        self.page.wait_for_timeout(300)
+        ((_, asked),) = (sent for sent in self.sent if sent[0] == "switch")
+        self.assertEqual((asked["enabled"], asked["lead"]), (True, True))
+        text = self.page.locator(".atlas-project-supervisor").inner_text()
+        for words in (
+            "Renvoyé à corriger",
+            "1. The total forgets a line",
+            "Prêt : essayé",
+        ):
+            self.assertIn(words, text)
+
+    def led(self) -> None:
+        """The first project is followed and may be led; the journal says so."""
+        self.value["on"] = True
+        self.value["projects"][0].update(enabled=True, lead=False)
+        self.value["journal"] += [
+            self.entry(7, "correct", "finished", "1. The total forgets a line"),
+            self.entry(8, "tell", "ready", ""),
+        ]
+
     def test_it_fits_a_phone_and_both_themes(self) -> None:
+        self.led()
         for width, height in ((1280, 1100), (390, 844)):
             self.page.set_viewport_size(dict(width=width, height=height))
             for theme in ("light", "dark"):

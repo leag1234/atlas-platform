@@ -17,9 +17,12 @@ from services.retrieval.project_identity import (
     verify,
 )
 from services.retrieval.project_scoped_api import store
+from services.retrieval.project_lead import Reviewed
 from services.retrieval.project_supervision import Judged, Launched, Supervision
 
 router = APIRouter()
+# A review sends eight points of a few sentences each.
+MAX_BYTES = 65536
 
 
 def run(operation: str, identity: Identity | None, raw: bytes) -> dict[str, Any]:
@@ -31,6 +34,10 @@ def run(operation: str, identity: Identity | None, raw: bytes) -> dict[str, Any]
     if operation == "judged":
         return project_supervision.judged(
             repository, identity, Judged.model_validate_json(raw)
+        )
+    if operation == "reviewed":
+        return project_supervision.reviewed(
+            repository, identity, Reviewed.model_validate_json(raw)
         )
     if operation == "failed":
         with repository.scope(identity, identity.org) as scope:
@@ -62,7 +69,7 @@ async def supervisor(request: Request, operation: str) -> Response:
         async with asyncio.timeout(5):
             async for chunk in request.stream():
                 raw.extend(chunk)
-                if len(raw) > 16384:
+                if len(raw) > MAX_BYTES:
                     raise ProjectError(413, "size_limit")
         identity = (
             None

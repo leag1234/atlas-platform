@@ -1,0 +1,336 @@
+"""A project led to its end (project_lead.py, both services): what a review leads
+to, what the author is sent, what is granted. Invented people, files and points."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import timedelta
+import os
+import tempfile
+import unittest
+from decimal import Decimal
+from pathlib import Path
+import sys
+from typing import Any
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+from packages import privacy
+from packages.profiles import PROFILES
+from services.orchestrator import critic, examiner
+from services.orchestrator import project_lead as runner
+from services.orchestrator import project_supervisor as supervisor
+from services.retrieval import project_lead as lead
+from services.retrieval import project_supervision as supervision
+from services.retrieval.project_activity import clock
+from services.retrieval.project_files import ProjectFiles
+from services.retrieval.project_scoped_api import store
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import own_tests
+from test_project_supervision import LATER, SupervisionTests
+from test_waiting_changes import LATER as CHANGED
+from test_waiting_changes import WaitingChangesTests
+
+
+def point(what: str = "The total forgets a line", **changes: Any) -> dict[str, Any]:
+    return dict(
+        dict(what=what, expected="5650", cause="The sum stops too early"), **changes
+    )
+
+
+def review(*points: dict[str, Any], **changes: Any) -> dict[str, Any]:
+    return dict(
+        dict(
+            conversation_id=str(uuid4()),
+            turn_id=str(uuid4()),
+            completed=True,
+            points=list(points),
+            cost_eur=0.2,
+        ),
+        **changes,
+    )
+
+
+class NextStepTests(unittest.TestCase):
+    def step(self, kept: dict[str, Any], *points: Any, **changes: Any) -> str:
+        data = lead.Reviewed.model_validate(review(*points, **changes))
+        return lead.next_step(kept, data)[0]
+
+    def test_corrected_looked_at_again_then_ready(self) -> None:
+        kept = lead.fresh()
+        self.assertEqual(self.step(kept, point("a"), point("b")), "correct")
+        self.assertEqual(self.step(kept, point("b")), "correct")
+        self.assertEqual(self.step(kept), "look")
+        self.assertEqual(self.step(kept, point("c", weight="minor")), "ready")
+        self.assertAlmostEqual(kept["eur"], 0.8)
+
+    def test_how_it_looks_does_not_hold_a_project_back(self) -> None:
+        remark = point("Bare", finding="remark", about="look")
+        self.assertEqual(self.step(lead.fresh(), remark), "ready")
+        kept = lead.fresh()
+        data = lead.Reviewed.model_validate(review(point(), remark))
+        step, points = lead.next_step(kept, data)
+        # It goes with the first correction, and is not tried again.
+        self.assertEqual((step, len(points), len(kept["open"])), ("correct", 2, 1))
+
+    def test_two_corrections_that_solve_nothing_stop_it(self) -> None:
+        kept = lead.fresh()
+        steps = [self.step(kept, point("a"), point("b")) for _ in range(3)]
+        self.assertEqual(steps, ["correct", "correct", "stuck"])
+        self.assertEqual(self.step(lead.fresh(), completed=False), "unread")
+
+    def test_the_amount_is_the_only_limit(self) -> None:
+        kept = lead.fresh()
+        for number in range(40):
+            found = [point("a")] if number % 2 == 0 else []
+            wanted = "look" if number % 2 else "correct"
+            self.assertEqual(self.step(kept, *found, cost_eur=0.1), wanted)
+        with patch.dict(os.environ, {"ATLAS_LEAD_EUR": "4"}):
+            self.assertEqual(self.step(kept, point("a")), "spent")
+
+    def test_the_author_reads_the_points_in_every_language(self) -> None:
+        for language in lead.CORRECT:
+            words = lead.listed([point()], language)
+            sent = lead.CORRECT[language].format(words=words)
+            for part in ("1. The total forgets a line", "5650", "stops too early"):
+                self.assertIn(part, sent)
+        self.assertEqual(set(lead.CORRECT), set(supervision.AGAIN))
+        self.assertEqual(set(lead.LABELS), set(supervision.AGAIN))
+
+
+class LedProjectTests(SupervisionTests):
+    """On the real database; what a review reads has its own test below."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        env = patch.dict(os.environ, {"ATLAS_SUPERVISOR_LEADS": "1"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.read = dict(request="What changed?", files=[dict(name="a.csv")])
+        read = patch.object(lead, "material", side_effect=lambda *_: self.read)
+        read.start()
+        self.addCleanup(read.stop)
+
+    def led(self, on: bool = True) -> None:
+        response = self.request(
+            "PUT",
+            self.page,
+            "viewer",
+            dict(enabled=True, project_id=self.project, lead=on, locale="en"),
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["projects"][0]["lead"], on)
+
+    def reviewed(self, *points: dict[str, Any], **changes: Any) -> Any:
+        body = review(
+            *points,
+            **dict(
+                dict(conversation_id=self.conversation, turn_id=self.turn_id), **changes
+            ),
+        )
+        response = self.private("reviewed", body)
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def test_from_a_finished_turn_to_a_ready_project(self) -> None:
+        self.led()
+        self.ended()
+        self.tick(LATER)
+        job = self.judged("done")
+        self.assertEqual((job["job"], job["known"], job["own"]), ("review", [], []))
+        self.assertEqual(job["request"], "What changed?")
+        turn = self.reviewed(point(weight="blocks"))
+        self.assertEqual((turn["job"], turn["kind"]), ("turn", "correct"))
+        self.assertIn("1. The total forgets a line", turn["text"])
+        self.assertIn("keep everything that works", turn["text"])
+        # The correction runs, and is judged at once: nobody is about to answer.
+        self.turn_id = turn["turn_id"]
+        self.ended()
+        after = supervision.HOLD + timedelta(seconds=1)
+        self.assertEqual([item["job"] for item in self.tick(after)], ["judge"])
+        job = self.judged("done")
+        self.assertEqual(job["own"], [self.turn_id])
+        self.assertEqual([item["what"] for item in job["known"]], [point()["what"]])
+        # It holds: looked at as new, then the person is told.
+        job = self.reviewed()
+        self.assertEqual((job["job"], job["known"]), ("review", []))
+        self.assertEqual(self.reviewed(point("Small", weight="minor")), {})
+        entry = self.view()["journal"][0]
+        self.assertEqual(
+            (entry["kind"], entry["state"], entry["read"]), ("tell", "ready", False)
+        )
+        self.assertIn("Small", entry["detail"])
+
+    def test_only_where_it_was_asked(self) -> None:
+        self.switch()
+        self.ended()
+        self.tick(LATER)
+        self.assertEqual(self.judged("done"), {})
+        self.led()
+        with patch.dict(os.environ, {"ATLAS_SUPERVISOR_LEADS": "0"}):
+            self.assertFalse(self.view()["projects"][0]["lead"])
+        self.led(False)
+        # The general switch is the last word.
+        self.led()
+        self.assertFalse(self.switch()["projects"][0]["lead"])
+
+    def test_the_ceiling_of_a_turn_is_not_the_project_s(self) -> None:
+        self.led()
+        row = dict(
+            situation="over_budget",
+            turn_id="t",
+            waiting=[],
+            scheduled=False,
+            error=None,
+        )
+        now = clock()
+        step = supervision.decide(row, supervision.fresh("t"), now, True)
+        self.assertEqual(step and step.act, "relaunch")
+        step = supervision.decide(row, supervision.fresh("t"), now)
+        self.assertEqual(step and step.act, "tell")
+
+    def test_the_person_s_message_ends_what_was_led(self) -> None:
+        self.led()
+        self.ended()
+        self.tick(LATER)
+        self.judged("done")
+        before = self.turn_id
+        self.turn_id = str(uuid4())
+        self.begin(key="next")
+        self.assertEqual(self.reviewed(point(), turn_id=before), {})
+        self.assertEqual(self.journal(), [("checked", "done")])
+
+    def test_nothing_delivered_is_nothing_to_review(self) -> None:
+        self.read = None  # type: ignore[assignment]
+        self.led()
+        self.ended()
+        self.tick(LATER)
+        self.assertEqual(self.judged("done"), {})
+
+
+class MaterialTests(WaitingChangesTests):
+    def test_the_change_of_a_project_file_is_granted_then_read(self) -> None:
+        (item,) = self.proposed(tides_csv=CHANGED)
+        asked = dict(kind="question", text="Correct the tides.")
+        own, mine = str(uuid4()), self.turn_id
+        with psycopg.connect(self.admin_dsn) as db:
+            db.execute(
+                "UPDATE atlas_projects.resources SET data=data||%s,private=%s WHERE kind='turn' AND id=%s",
+                (
+                    Jsonb(dict(content_refs=[asked])),
+                    Jsonb(dict(request=dict(model=PROFILES[0]))),
+                    mine,
+                ),
+            )
+        job = dict(conversation_id=self.first["conversation"], turn_id=mine, own=[own])
+        with patch.object(
+            ProjectFiles,
+            "listing",
+            lambda *_: [
+                dict(id=mine, created_at="1", content_refs=[asked]),
+                dict(
+                    id=own,
+                    created_at="2",
+                    content_refs=[dict(kind="question", text="Not the person's.")],
+                ),
+            ],
+        ):
+            with store(self.app_dsn).scope(
+                self.identity("editor"), self.org, self.project
+            ) as scope:
+                read = lead.material(scope, job)
+        assert read is not None
+        self.assertEqual(read["request"], "Correct the tides.")
+        self.assertEqual((read["model"], read["privacy"]), (PROFILES[0], "standard"))
+        self.assertEqual([file["name"] for file in read["files"]], ["tides.csv"])
+        self.assertEqual(read["files"][0]["size_bytes"], len(CHANGED))
+        # Written as the next version, the earlier one kept.
+        self.assertEqual(len(self.stored("tides.csv")), 2)
+        self.assertEqual(self.one(item).json()["state"], "allowed")
+
+
+class RunnerTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        env = patch.dict(
+            os.environ, dict(ATLAS_DATA_DIR=directory.name, ATLAS_USER_DAILY_EUR="3")
+        )
+        env.start()
+        self.addCleanup(env.stop)
+        self.job = dict(
+            job="review",
+            subject="iris@example.test",
+            org_id="o",
+            project_id="p",
+            conversation_id="c",
+            turn_id="t",
+            request="Chart the tides.",
+            files=[],
+            known=[],
+            own=[],
+            model=PROFILES[0],
+            privacy="standard",
+            locale="en",
+            budget_eur=1.0,
+        )
+        self.report = critic.Report(
+            [
+                critic.Defect("Wrong total", "s", "e", finding="stands", shown="= 5"),
+                critic.Defect("Not so", "s", "e", finding="works"),
+            ],
+            completed=True,
+        )
+
+    async def test_only_what_stands_is_recorded_until_a_turn_is_due(self) -> None:
+        jobs = [dict(self.job), dict(job="turn")]
+        call = AsyncMock(side_effect=jobs)
+        with (
+            patch.object(supervisor.SupervisorBroker, "call", call),
+            patch.object(runner, "files_of", AsyncMock(return_value=[])),
+            patch.object(critic, "review", AsyncMock(return_value=self.report)) as read,
+            patch.object(supervisor, "run_turn", AsyncMock()) as ran,
+        ):
+            await supervisor.handle(self.job, asyncio.Semaphore(1))
+        self.assertEqual(read.await_count, 2)
+        ran.assert_awaited_once_with(jobs[1])
+        operation, data = call.await_args_list[0].args
+        self.assertEqual((operation, data["completed"]), ("reviewed", True))
+        ((kept),) = data["points"]
+        self.assertEqual((kept["what"], kept["seen"]), ("Wrong total", "= 5"))
+        lead.Point.model_validate(kept)
+
+    async def test_a_private_project_sends_nothing_out(self) -> None:
+        with (
+            patch.object(runner, "files_of", AsyncMock()) as files,
+            patch.object(critic, "review", AsyncMock()) as read,
+        ):
+            report, reason, cost = await runner.look(dict(self.job, privacy="strict"))
+        self.assertEqual((report, reason, cost), (None, "privacy_level", Decimal(0)))
+        files.assert_not_awaited()
+        read.assert_not_awaited()
+        self.assertEqual(privacy.current(), privacy.STANDARD)
+
+    async def test_what_fails_is_said_and_the_known_points_are_sent(self) -> None:
+        known = [lead.Point.model_validate(point()).model_dump()]
+        with (
+            patch.object(runner, "files_of", AsyncMock(return_value=[])),
+            patch.object(
+                critic, "review", AsyncMock(side_effect=examiner.Unavailable("gone"))
+            ) as read,
+        ):
+            report, reason, _ = await runner.look(dict(self.job, known=known))
+        self.assertIsNone(report)
+        self.assertEqual(reason, "gone")
+        assert read.await_args is not None
+        self.assertEqual(read.await_args.args[5][0].what, point()["what"])
+
+
+load_tests = own_tests.only_own(__name__)
+
+if __name__ == "__main__":
+    unittest.main()

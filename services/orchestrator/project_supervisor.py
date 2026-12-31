@@ -75,7 +75,7 @@ class SupervisorBroker(ExecutionBroker):
 
     private_prefix = "/internal/atlas/supervisor/"
     # Ending an answered question prepares a Work session.
-    execution_timeouts = {"judged": 60}
+    execution_timeouts = {"judged": 60, "reviewed": 60}
 
 
 def enabled() -> bool:
@@ -303,6 +303,11 @@ async def run_turn(job: dict[str, Any]) -> None:
 async def handle(job: dict[str, Any], slots: asyncio.Semaphore) -> None:
     try:
         turn = await judge(job) if job["job"] == "judge" else job
+        # A review can lead to another one, on the same files (project_lead.py).
+        while turn.get("job") == "review":
+            from services.orchestrator import project_lead
+
+            turn = await project_lead.review(turn)
         if turn:
             async with slots:
                 await run_turn(turn)
