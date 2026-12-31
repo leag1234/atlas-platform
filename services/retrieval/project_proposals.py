@@ -201,12 +201,16 @@ class Proposals:
                 others.append(row)
             elif (
                 row["execution"]["effects"] == effects
+                and row["execution"]["request_id"] == data["request_id"]
                 and row["data"]["approver_member_id"] == member
                 and self.blocked(row) is None
             ):
-                # The same bytes over the same version: they wait already.
+                # The same bytes over the same version: this turn asked already.
                 return self.described(row)
             else:
+                # Asked by an earlier turn, the same bytes included: the change
+                # belongs to the turn that asked last. Its card is where the
+                # person reads, and its events are its own session's.
                 self.close(row, REPLACED)
         if len(others) >= MAX_WAITING:
             raise ProjectError(

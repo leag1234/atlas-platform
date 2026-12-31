@@ -26,10 +26,15 @@ class ProposalCardTests(CardTests):
         self.proposals: list[dict[str, Any]] = []
         self.decisions: list[tuple[str, dict[str, Any]]] = []
         self.refused = ""
+        self.events_held = False
+        self.held: list[Any] = []
         self.saved(1)
 
     def respond(self, route: Any) -> None:
         path = urlsplit(route.request.url).path
+        if path == BASE + "/events" and self.events_held:
+            self.held.append(route)  # A long project: its history is still read.
+            return
         if path == BASE + "/approvals":
             route.fulfill(json={"items": self.proposals, "next_cursor": None})
         elif path.startswith(BASE + "/approvals/") and path.endswith("/decision"):
@@ -202,6 +207,42 @@ class ProposalCardTests(CardTests):
         self.assertIn("proposée à nouveau plus loin", self.page.inner_text("body"))
         self.assertGreaterEqual(cards.count(), 2)
         self.draw("two-files")
+
+    def seen(self) -> bool:
+        """The buttons of the waiting card are in the part of the page shown."""
+        found: bool = self.page.evaluate(
+            """() => { const button = document.querySelector('[data-proposal][data-state="waiting"] button');
+                if (!button) return false;
+                const at = button.getBoundingClientRect(), top = document.elementFromPoint(at.x + at.width / 2, at.y + at.height / 2);
+                return at.top >= 0 && at.bottom <= innerHeight && button.contains(top); }"""
+        )
+        return found
+
+    def test_the_card_is_on_screen_before_the_history_is_read(self) -> None:
+        for width in (1280, 390):
+            with self.subTest(width=width):
+                self.page.set_viewport_size({"width": width, "height": 700})
+                self.proposals.clear()
+                self.waits(3)
+                self.said("Fait. " * 300, "Encore. " * 300, SAID)
+                self.events_held = True
+                self.opened()
+                self.assertTrue(self.seen())
+                while self.held:
+                    self.held.pop().abort()
+
+    def test_whoever_reads_further_up_is_not_moved(self) -> None:
+        self.page.set_viewport_size({"width": 1280, "height": 700})
+        self.said("Fait. " * 300, "Encore. " * 300, SAID)
+        self.opened()
+        top = "document.querySelector('.atlas-project-history').scrollTop"
+        self.assertGreater(self.page.evaluate(top), 200)
+        self.page.evaluate(top + " = 40")
+        self.waits(3)
+        self.page.wait_for_function(
+            "() => document.querySelector('[data-proposal]')", timeout=20000
+        )
+        self.assertEqual(self.page.evaluate(top), 40)
 
 
 load_tests = own_tests.only_own(__name__)

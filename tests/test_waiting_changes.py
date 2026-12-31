@@ -361,15 +361,53 @@ class WaitingChangesTests(FileVersionsTests):
 
     def test_a_newer_proposal_takes_the_place_of_the_older(self) -> None:
         (first,) = self.proposed(tides_csv=LATER)
-        # The same bytes proposed again are the ones that wait.
-        self.assertEqual(self.proposed(tides_csv=LATER), [])
-        self.assertEqual([i["id"] for i in self.listed()], [first["id"]])
-        (second,) = self.proposed(tides_csv=LAST)
+        # The same bytes asked again: the turn that asked last has the card.
+        (again,) = self.proposed(tides_csv=LATER)
         self.assertEqual(self.one(first).json()["state"], "replaced")
+        self.assertEqual(self.one(again).json()["state"], "waiting")
+        self.assertEqual(len(self.kept()), 1)
+        (second,) = self.proposed(tides_csv=LAST)
+        self.assertEqual(self.one(again).json()["state"], "replaced")
         self.assertEqual(len(self.kept()), 1)
         self.error(self.answer(first), 410, "approval_expired_or_replayed")
         self.assertEqual(self.answer(second).status_code, 200)
         self.assertEqual(self.stored("tides.csv"), [TIDES.encode(), LAST.encode()])
+
+    def test_the_next_session_asks_again_for_a_change_that_waits(self) -> None:
+        """A return to an earlier version, asked twice before the click: the
+        second turn runs in a session of its own, and gives the card again."""
+        (first,) = self.proposed(tides_csv=LATER)
+        self.assertEqual(self.answer(first).status_code, 200)
+        (back,) = self.proposed(tides_csv=TIDES)
+        opened = self.request(
+            "POST",
+            self.project_path() + "/work-sessions",
+            "editor",
+            dict(
+                conversation_id=self.first["conversation"],
+                folder_ids=[self.folder_of(back)],
+                base_versions=[],
+            ),
+        )
+        self.assertEqual(opened.status_code, 201, opened.text)
+        (again,) = self.proposed(
+            dict(self.first, session=opened.json()["id"]), tides_csv=TIDES
+        )
+        self.assertNotEqual(again["request_id"], back["request_id"])
+        self.assertEqual(self.one(back).json()["state"], "replaced")
+        self.assertIn("The change waits for your approval on its card", self.said)
+        self.assertEqual(self.answer(again).status_code, 200)
+        self.assertEqual(
+            self.stored("tides.csv"),
+            [TIDES.encode(), LATER.encode(), TIDES.encode()],
+        )
+        self.assertEqual(self.kept(), [])
+
+    def folder_of(self, item: dict[str, Any]) -> str:
+        with store(self.app_dsn).scope(
+            self.identity("editor"), self.org, self.project
+        ) as scope:
+            return str(ProjectFiles(scope).get("file", item["file_id"])["folder_id"])
 
     def test_the_file_put_back_as_it_is_withdraws_the_change(self) -> None:
         (item,) = self.proposed(tides_csv=LATER)
