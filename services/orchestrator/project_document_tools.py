@@ -1026,6 +1026,7 @@ async def publish_image(
         )
     execution = tools.execution
     folder = await deliverables_folder_of(execution)
+    path = await named_in_project(execution, path, folder)
     receipts = tools.deliverables if isinstance(tools.deliverables, list) else []
     versions = [
         (await resolve(execution, source, receipts))["version"]
@@ -1142,6 +1143,37 @@ async def deliverables_folder_of(execution: Any) -> dict[str, Any]:
     if folder is None:
         raise ProjectError(404, "not_found")
     return dict(folder)
+
+
+OWN_FOLDER = (
+    "{path} is a file of one of the person's own folders. Keep your version in the "
+    "workspace under that path (write_file): it is saved in its place when the turn "
+    "ends, once the person agrees. Do not publish it. A new file is published under "
+    "a name without this folder: {name}."
+)
+
+
+async def named_in_project(
+    execution: Any, path: PurePosixPath, folder: dict[str, Any]
+) -> PurePosixPath:
+    """The name of a published file, when the path is the workspace's.
+
+    The workspace holds a project's files under the identifier of their folder.
+    Published under that path, a corrected file became a second one in a folder
+    named by the identifier, and the person kept the old one (2026-12-31)."""
+    if len(path.parts) < 2:
+        return path
+    head, name = path.parts[0], PurePosixPath(*path.parts[1:])
+    if head == str(folder["id"]):
+        return name
+    try:
+        UUID(head)
+    except ValueError:
+        return path
+    status, folders = await execution.broker.public("GET", "folders")
+    if status == 200 and head in {str(item["id"]) for item in folders["items"]}:
+        raise ValueError(OWN_FOLDER.format(path=path, name=name))
+    return path
 
 
 def text_output(value: Any) -> bool:
@@ -1385,6 +1417,7 @@ async def publish(
 
     execution = tools.execution
     folder = await deliverables_folder_of(execution)
+    path = await named_in_project(execution, path, folder)
 
     source_sheets: list[list[dict[str, Any]]] = []
     source_texts: list[str] = []
