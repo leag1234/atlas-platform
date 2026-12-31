@@ -47,6 +47,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from collections import OrderedDict
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -509,6 +510,7 @@ async def use(
     read: list[str],
     seconds: float = USE_SECONDS,
     step_text: int | None = None,
+    beside: Mapping[str, bytes] | None = None,
 ) -> dict[str, Any]:
     """Use the page as the person will: open the file itself (not the side
     view's sandboxed copy, so storage is real and survives a reload), run the
@@ -516,7 +518,10 @@ async def use(
     each, with page errors, blocked requests and dialogs. Same container and
     isolation as check(); never remembered, each call is a fresh browser.
     step_text: how much visible text to report after each step, for a caller
-    that compares the steps (use_settings)."""
+    that compares the steps (use_settings).
+    beside: the other files of the app, by their path from the page's folder; the
+    page loads them as it will for the person. Without them an app made of several
+    files opened with no script and no style (2026-12-31)."""
     if mode() == "off":
         return {"error": "app_runtime_unavailable", "reason": "off"}
     seconds = min(seconds, USE_SECONDS)
@@ -530,10 +535,14 @@ async def use(
         return {"error": "app_runtime_unavailable", "reason": "busy"}
     try:
         left = seconds - (time.monotonic() - started)
+        files = dict(beside or {})
         stages, result = await _run(
-            document,
+            document + b"".join(files.values()),
             left,
-            use_settings(steps, read, step_text),
+            dict(
+                use_settings(steps, read, step_text),
+                files=[[name, len(content)] for name, content in files.items()],
+            ),
             USE_CONTAINER_SECONDS,
         )
     except OSError as error:

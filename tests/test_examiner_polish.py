@@ -674,9 +674,7 @@ class OperatedPageTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(app_render, "use", use):
             await examiner_turn.ProductInstruments().app("swap.html", b"<p>", [], 20)
         assert use.await_args is not None
-        self.assertEqual(
-            use.await_args.kwargs, {"step_text": examiner_observe.STEP_READ}
-        )
+        self.assertEqual(use.await_args.kwargs["step_text"], examiner_observe.STEP_READ)
         steps = [{"action": "click", "target": "Offer", "value": None}]
         plain = app_render.use_settings(steps, ["text"])["use"]
         asked = app_render.use_settings(steps, ["text"], examiner_observe.STEP_READ)[

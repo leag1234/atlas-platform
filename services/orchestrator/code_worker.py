@@ -21,6 +21,9 @@ MAX_BYTES = 200 * 1024 * 1024
 MAX_FILES = 20000
 FILE_CAP = 256 * 1024
 OUTPUT_CAP = 32768
+# What read_beside returns at most: a page and all it loads.
+BESIDE_FILES = 200
+BESIDE_BYTES = 8 * 1024 * 1024
 
 
 def target(root: Path, name: str, *, archive_path: bool = False) -> Path:
@@ -226,6 +229,41 @@ def command(root: Path, text: str, timeout: float, memory_mb: int) -> dict[str, 
     }
 
 
+def read_beside(root: Path, name: str) -> dict[str, Any]:
+    """The files in the folder of this one and below, by their path from that
+    folder: what a page opened there can load. Installed packages and version
+    control are left out; past the limits, the nearest and smallest come first."""
+    folder = target(root, name).parent
+    found: list[tuple[int, int, str, Path]] = []
+    for parent, directories, files in os.walk(folder):
+        directories[:] = sorted(
+            d
+            for d in directories
+            if not d.startswith(".")
+            and d not in {"node_modules", "__pycache__"}
+            and not (Path(parent) / d).is_symlink()
+        )
+        for file in files:
+            path = Path(parent) / file
+            if path.is_symlink() or not path.is_file():
+                continue
+            inside = path.relative_to(folder)
+            found.append(
+                (len(inside.parts), path.stat().st_size, inside.as_posix(), path)
+            )
+            if len(found) >= MAX_FILES:
+                directories.clear()
+                break
+    kept: dict[str, str] = {}
+    size = 0
+    for _, length, inside_name, path in sorted(found, key=lambda item: item[:3]):
+        if len(kept) >= BESIDE_FILES or size + length > BESIDE_BYTES:
+            break
+        kept[inside_name] = base64.b64encode(path.read_bytes()).decode()
+        size += length
+    return {"files": kept, "left_out": len(found) - len(kept)}
+
+
 def perform(root: Path, action: str, args: dict[str, Any]) -> dict[str, Any]:
     if action in {"read_document", "convert_document", "compare_documents"}:
         return document_tool(root, action, args)
@@ -274,6 +312,8 @@ def perform(root: Path, action: str, args: dict[str, Any]) -> dict[str, Any]:
         if path.stat().st_size > 16 * 1024 * 1024:
             raise ValueError("file_size_limit")
         return {"content": base64.b64encode(path.read_bytes()).decode()}
+    if action == "read_beside":
+        return read_beside(root, args["path"])
     if action == "read_copies":
         # The files that exist among these paths, and when each was written.
         copies: dict[str, Any] = {}
