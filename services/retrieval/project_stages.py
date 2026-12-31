@@ -32,7 +32,7 @@ STAGE_CHARACTERS = 600
 RULE = """This project is seen through to its end, over as many turns as it takes. Its reference is the file "{name}" of the project, which the person can read and change at any time.
 It says, in the person's language: the goal; what is expected, at the level of the best comparable product, in terms of what the person can do; the decisions taken; what the person has not said and is still open, written as open and never as a fact; and the stages, one line each, as a task list:
 - [ ] what the person can do once it is done: how someone who did not make it will see that it holds
-The first stage delivers the whole product, usable from one end to the other, however simple. Each later stage improves what disappoints most when it is used. A stage is never a technical part of the work.
+The first stage delivers the whole product, usable from one end to the other, however simple. Each later stage improves what disappoints most when it is used. A stage is never a technical part of the work. One stage is enough for something small only: plan those that reach what is expected.
 Do one stage at a time, the first that is not ticked, and nothing of the later ones. Never tick a stage: it is ticked once someone who did not make it has tried it. When the person changes what they expect, change the file first, under the same name, and keep the lines of the stages already ticked as they are."""
 MISSING = (
     "\nThe file does not exist yet: publish it first, then do its first stage in "
