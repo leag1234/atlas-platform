@@ -592,6 +592,7 @@ class WorkTools(CodeTools):
         self.approvals_unattended = False
         # What the turn ends by waiting for, or None (waits_for_person.py).
         self.waits_for: str | None = None
+        self.waits_message: str | None = None
         # The relay of a writer that repeats itself (takeover.Takeover).
         self.takeover: Any = None
         # The hidden chat project (chat_file_names.py): a taken name becomes a

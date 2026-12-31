@@ -876,6 +876,8 @@ class Governed(Examination):
         self.places: dict[str, str] = {}
         self.in_place: list[Delivered] = []
         self.fresh: set[str] = set()
+        # The workspace could not be read: what it holds is not known.
+        self.changes_unread = False
         # The files of the workspace the project would refuse, as read then.
         self.refused: list[refusing.Refused] = []
         # The seconds each phase took, and when the last repair was asked.
@@ -1085,6 +1087,7 @@ class Governed(Examination):
         named = {file.name for file in files}
         self.places, self.in_place, self.fresh = {}, [], set()
         self.refused = []
+        self.changes_unread = False
         started = time.monotonic()
         changes: list[tuple[str, str, bytes]] = []
         new: list[tuple[str, str, bytes]] = []
@@ -1100,6 +1103,7 @@ class Governed(Examination):
                     execution.session["base_file_versions"],
                 )
         except Exception as error:  # noqa: BLE001 - examined without them
+            self.changes_unread = True
             log.warning("examiner_changes_unread error=%s", type(error).__name__)
         self.spent("workspace", time.monotonic() - started)
         for state, found in (("proposed", changes), ("", new)):
@@ -1464,9 +1468,13 @@ class Governed(Examination):
             *(getattr(tools, "deliverables", None) or []),
             *(getattr(tools, "not_published", None) or []),
         ]
-        # A code turn's files are saved when it ends: nothing is missing yet.
+        # A code turn's files are saved when it ends. files_now has just read
+        # those it would save: with none, the file is missing there too (trial of
+        # 2026-12-31: a program given in the reply only, and the turn failed
+        # without the writer being asked for the file).
+        group = str(getattr(selection, "group", "") or "")
         if not code_deliverable_pending(
-            self.question, str(getattr(selection, "group", "") or ""), published, True
+            self.question, group if self.changes_unread else "", published, True
         ):
             return None
         if not round_affordable(tools):
