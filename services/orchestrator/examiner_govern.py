@@ -1979,6 +1979,13 @@ class Governed(Examination):
         key = key_of(files)
         if not self.available:
             return Examined(self._unproven(self.unavailable, files), files, key, 0)
+        from services.orchestrator.connectors import decided_there
+
+        if not files and decided_there(tools):
+            # Done or refused in the person's own service: no file to judge.
+            result = self._unproven("decided_in_a_connector", files)
+            result.state = "not_applicable"
+            return Examined(result, files, key, 0)
         known = self._examined(key)
         if known is not None:
             return known

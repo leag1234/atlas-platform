@@ -532,6 +532,27 @@ def _computer_section(names: Sequence[str]) -> str:
     )
 
 
+# The person's connectors, for the calls of this turn (route sets it).
+CONNECTORS: ContextVar[tuple[dict[str, Any], ...]] = ContextVar(
+    "connectors", default=()
+)
+
+
+def _connector_section(connectors: Sequence[Mapping[str, Any]]) -> str:
+    """What the last message may mean when services of the person are at hand."""
+    if not connectors:
+        return ""
+    return (
+        "\nconnectors names the user's own services and folders connected to this "
+        "assistant now, each with some of its tools. A request to change, create, "
+        "move, send or delete something that is or goes in one of them is "
+        '"remote", even when the message does not name the connector or names a '
+        "file: it is done there. A request only to read, find or summarise what is "
+        "there keeps its other kind, and so does something new to write, draw, "
+        "build or download when nothing says that it goes there.\n"
+    )
+
+
 def messages(
     text: str,
     history: Sequence[Mapping[str, object]],
@@ -576,10 +597,13 @@ def messages(
     data["last_message"] = _clip(text, _MESSAGE_CHARACTERS)
     if computers := CONNECTED.get():
         data["connected_computers"] = list(computers)
+    if connectors := CONNECTORS.get():
+        data["connectors"] = list(connectors)
     system = (
         SYSTEM
         + _skills_section(skills if skills is not None else skill_view())
         + _computer_section(computers)
+        + _connector_section(connectors)
     )
     return [
         {"role": "system", "content": system},
@@ -1185,9 +1209,14 @@ async def route(request: ChatRequest) -> Decision | None:
         for message in request.conversation_messages[:-1]
     ]
     from services.orchestrator import router_local
+    from services.orchestrator.connectors import reachable
     from services.orchestrator.machine_connect import connected_computers
 
-    CONNECTED.set(await connected_computers(_subject(request)))
+    computers, connectors = await asyncio.gather(
+        connected_computers(_subject(request)), reachable(request)
+    )
+    CONNECTED.set(computers)
+    CONNECTORS.set(connectors)
     # Trained while the calls run (about half a second, once per process).
     router_local.warm()
     routed, milliseconds, cost, reason, attempts = await _classify(

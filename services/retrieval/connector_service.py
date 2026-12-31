@@ -339,12 +339,11 @@ class Service:
         # Tools the member let run without asking (the card, or connector_change),
         # else the server's read-only hint, else (while the member set no list)
         # Atlas's own reading of the tool, decide whether this call waits.
-        quiet = tool["name"] in policy.get("without_approval", []) or (
+        reads = tool["annotations"].get("readOnlyHint") is True or (
             policy["allow"] is None and tool["name"] in (connector.read_tools or [])
         )
-        needs_approval = personal or (
-            tool["annotations"].get("readOnlyHint") is not True and not quiet
-        )
+        quiet = reads or tool["name"] in policy.get("without_approval", [])
+        needs_approval = personal or not quiet
         if needs_approval and approved is None:
             identifier = str(uuid4())
             # Only the member's own connector can remember "always", and a call
@@ -395,7 +394,11 @@ class Service:
                 data=dict(content=result.get("content", [])),
             )
         self.record("tool_completed", action, "succeeded")
-        return dict(trust="untrusted", data=result)
+        answer: dict[str, Any] = dict(trust="untrusted", data=result)
+        if not reads:
+            # A receipt: this call acted there, it did not only read.
+            answer["acted"] = True
+        return answer
 
     async def agent_connector(self, data: dict[str, Any]) -> dict[str, Any]:
         """A connector of the member's own computer, and the line that pairs it."""

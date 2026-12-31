@@ -361,7 +361,8 @@ class PermissionTests(unittest.IsolatedAsyncioTestCase):
         barn = server("Barn", transport="agent", state="connected")
         barn["tools"] = [tool("burn_hay")]
         card = dict(state="approval_required", approval_id=str(uuid4()))
-        asked = client(card, dict(state="denied"), card, dict(trust="untrusted"))
+        done = dict(trust="untrusted", acted=True)
+        asked = client(card, dict(state="denied"), card, done)
         selection = Selection(asked, [barn])
         turn = SimpleNamespace(connectors=selection)
         self.assertFalse(decided_there(turn))
@@ -374,8 +375,34 @@ class PermissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(selection.approvals, [card])
         # Another action of the same kind is another decision.
         other = await selection.execute(Call("3", "burn_hay", '{"bale": 2}'), 30)
-        self.assertEqual(other, dict(trust="untrusted"))
-        self.assertEqual(selection.decisions, ["denied", "approved"])
+        self.assertEqual(other, done)
+        self.assertEqual(selection.acted, ["burn_hay"])
+
+    async def test_a_copy_is_not_what_they_asked_to_change(self) -> None:
+        from services.orchestrator.connectors import left_undone_there
+
+        def turn(their_side: bool = True, *replies: Any) -> Any:
+            barn = server("Barn", transport="agent", state="connected")
+            barn["tools"] = [tool("stack_hay"), tool("count_hay")]
+            selection = Selection(client(*replies), [barn])
+            selection.their_side = their_side
+            return SimpleNamespace(connectors=selection)
+
+        copied = ["count_hay", "write_file"]
+        read = turn(True, dict(trust="untrusted"))
+        await read.connectors.execute(Call("1", "count_hay", "{}"), 5)
+        told = left_undone_there(read, copied)
+        self.assertIn("Barn", str(told))
+        # Said once: the model decides, and is not held in a loop.
+        self.assertIsNone(left_undone_there(read, copied))
+        acted = turn(True, dict(trust="untrusted", acted=True))
+        await acted.connectors.execute(Call("1", "stack_hay", "{}"), 5)
+        self.assertIsNone(left_undone_there(acted, copied))
+        # Nothing written, work on a connected computer, or a file of Atlas's own.
+        self.assertIsNone(left_undone_there(turn(), ["count_hay"]))
+        self.assertIsNone(left_undone_there(turn(), ["remote_run", "write_file"]))
+        self.assertIsNone(left_undone_there(turn(False), copied))
+        self.assertIsNone(left_undone_there(SimpleNamespace(connectors=None), copied))
 
     async def test_a_refused_or_unanswered_change_changes_nothing(self) -> None:
         from services.orchestrator.connector_tools import execute
