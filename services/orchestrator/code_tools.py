@@ -590,6 +590,8 @@ class WorkTools(CodeTools):
         self.web: Any = None
         self.web_lang = "en"
         self.approvals_unattended = False
+        # What the turn ends by waiting for, or None (waits_for_person.py).
+        self.waits_for: str | None = None
         # The relay of a writer that repeats itself (takeover.Takeover).
         self.takeover: Any = None
         # The hidden chat project (chat_file_names.py): a taken name becomes a
@@ -792,6 +794,18 @@ class WorkTools(CodeTools):
             # The chat behind Work shows this step now (work_progress.py); some
             # tools report only when done. Not persisted, no content.
             await self.sink({"work_step": {"tool": call.name}})
+        from services.orchestrator import waits_for_person
+
+        waits = waits_for_person.called(self, call.name, call.arguments)
+        if waits is not None:
+            await self.emit(
+                "tool",
+                tool=call.name,
+                label=call.name,
+                status="failed" if waits.get("error") else "completed",
+                output=waits,
+            )
+            return waits
         if call.name in {"web_search", "web_fetch"}:
             if self.web is None:
                 result: dict[str, object] = {

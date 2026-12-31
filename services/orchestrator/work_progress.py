@@ -632,6 +632,7 @@ SILENT = frozenset(
         "project_memory",
         "request_approval",
         "propose_scheduled_task",
+        "wait_for_person",
     }
 )
 

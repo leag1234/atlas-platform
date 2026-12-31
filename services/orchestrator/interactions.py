@@ -52,6 +52,9 @@ class Interaction:
     # Set only for a project Work turn that ended failed for an explainable reason:
     # {"category": ..., "answer": public answer text before the failure}.
     work_failure: dict[str, str] = field(default_factory=dict)
+    # The turn ended on a question or a plan and waits for the person
+    # (waits_for_person.py).
+    awaits_reply: bool = False
     # True when cout_eur covers every provider call, failed ones included
     # (Work charges an unknown call its full allowance): no reservation to keep.
     cost_complete: bool = False

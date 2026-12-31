@@ -109,6 +109,7 @@ class SkillTools:
             "update_plan",
             "request_approval",
             "switch_tool_group",
+            "wait_for_person",
             "forge_action",
         }
 

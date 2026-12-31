@@ -15,5 +15,6 @@
     "output_tokens": 0,
     "tokens_estimated": false
   },
-  "error": null
+  "error": null,
+  "awaits_reply": false
 }

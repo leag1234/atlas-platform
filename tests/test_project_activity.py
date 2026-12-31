@@ -54,6 +54,15 @@ class ActivityTests(ProjectConversationTests):
         (row,) = self.activity()
         self.assertEqual((row["situation"], row["cost_eur"]), ("finished", 0.02))
 
+    def test_a_turn_that_ends_on_a_question_waits_for_the_person(self) -> None:
+        self.begin(key="turn")
+        body = dict(self.finish_body(), awaits_reply=True)
+        reply = self.broker("finish", body, key="turn")
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertIs(reply.json()["awaits_reply"], True)
+        (row,) = self.activity()
+        self.assertEqual((row["situation"], row["awaits_reply"]), ("finished", True))
+
     def test_a_failure_keeps_its_reason(self) -> None:
         self.begin(key="turn")
         body = dict(

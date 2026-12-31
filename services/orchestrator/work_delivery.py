@@ -57,6 +57,8 @@ from decimal import Decimal
 from pathlib import PurePosixPath
 from typing import Any
 
+from services.orchestrator import waits_for_person
+
 log = logging.getLogger(__name__)
 
 # The tool that delivers a requested file (work_closing.PUBLISHING).
@@ -241,6 +243,10 @@ class DeliverableGuard:
     def failure(self) -> str:
         return str(self.failures().get(PUBLISHING) or "")
 
+    def offer(self) -> str:
+        """The other way to end: a question, or a plan asked for first."""
+        return waits_for_person.OFFER if waits_for_person.offered(self.tools) else ""
+
     def next_step(self, executed: Sequence[str] = ()) -> str | None:
         """The instruction to send back with a final answer, or None.
 
@@ -252,7 +258,7 @@ class DeliverableGuard:
             if self.reminded:
                 return None
             self.reminded = True
-            return file_instruction(self.suffix, self.failure())
+            return file_instruction(self.suffix, self.failure()) + self.offer()
         if self.abandoned is not None:
             return None
         calls = [name for name in executed if name != PLANNING]
@@ -265,7 +271,7 @@ class DeliverableGuard:
             # No round to spare: the single send-back of before, then the end.
             self.reminded = True
             self.sends = 1
-            return file_instruction(self.suffix, self.failure())
+            return file_instruction(self.suffix, self.failure()) + self.offer()
         if reason is not None:
             self.abandon(reason)
             return None
@@ -283,7 +289,7 @@ class DeliverableGuard:
                 }
             )
         )
-        return continuation(self.suffix, codes, self.next_call())
+        return continuation(self.suffix, codes, self.next_call()) + self.offer()
 
     def observe_refusal(self, publications: int) -> None:
         """Count a refusal seen again for the same content after an attempt."""

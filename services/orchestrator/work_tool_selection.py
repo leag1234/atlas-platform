@@ -23,6 +23,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from services.orchestrator import waits_for_person
 from services.orchestrator.code_tools import declarations
 
 Group = Literal[
@@ -319,6 +320,8 @@ class WorkToolSelection:
         self.memory_enabled = False
         self.skills_enabled = False
         self.schedules_enabled = False
+        # Whether the turn may end by waiting for the person (waits_for_person.py).
+        self.waiting_enabled = False
         self.scheduled_publication = False
         # The names of the last declarations: a call issued in that step may run
         # even when the state changed before it executes.
@@ -373,6 +376,7 @@ class WorkToolSelection:
         from packages.tool_results import declaration
 
         self.catalog["reopen_result"] = declaration()
+        self.catalog[waits_for_person.NAME] = waits_for_person.declaration()
         from packages.project_memory_tool import declaration as memory_declaration
 
         self.catalog["project_memory"] = memory_declaration()
@@ -506,6 +510,8 @@ class WorkToolSelection:
                 *(name for name in group if name != "forge_action"),
             )
         extra: tuple[str, ...] = ()
+        if self.waiting_enabled:
+            extra += (waits_for_person.NAME,)
         if self.reopen_enabled:
             extra += ("reopen_result",)
         if self.memory_enabled:

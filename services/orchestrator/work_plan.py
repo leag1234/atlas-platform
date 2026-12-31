@@ -120,6 +120,7 @@ BOOKKEEPING = frozenset(
         "project_memory",
         "request_approval",
         "propose_scheduled_task",
+        "wait_for_person",
     }
 )
 # Step types a tool call is evidence of (moves the plan forward by itself when
