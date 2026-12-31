@@ -346,6 +346,18 @@ class LedProjectTests(SupervisionTests):
         self.assertEqual(self.reviewed(point())["kind"], "correct")
         self.assertEqual(self.journal(), [("correct", "finished")])
 
+    def test_a_question_does_not_hold_back_what_can_go_on(self) -> None:
+        """The person is told; what was delivered is tried meanwhile."""
+        self.led()
+        self.ended()
+        self.tick(LATER)
+        asked = self.judged("question", note="Which harbour comes first?", basis="")
+        self.assertEqual(asked["job"], "review")
+        self.assertEqual(self.journal(), [("tell", "question")])
+        entry = self.view()["journal"][0]
+        self.assertEqual(entry["detail"], "Which harbour comes first?")
+        self.assertEqual(self.reviewed(point())["kind"], "correct")
+
     def test_unfinished_with_nothing_delivered_starts_again(self) -> None:
         self.read = None  # type: ignore[assignment]
         self.led()
