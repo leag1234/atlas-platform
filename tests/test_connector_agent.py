@@ -1022,6 +1022,19 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(decide(second, allow=True)["trust"], "untrusted")
         self.assertEqual(self.computer.calls()[-1]["name"], "shred_note")
         self.assertIs(asked("send_letter", **letters)["acted"], True)
+        # A turn the supervisor started again may repeat what the stopped one did:
+        # each action is asked, "always" or not, and only reading is free.
+        sent = self.computer.calls()
+        send = dict(name="send_letter", arguments=letters)
+        again = self.ok("call", dict(self.action(connector, send), supervised=True))
+        self.assertEqual(
+            (again["state"], again["always"]), ("approval_required", False)
+        )
+        self.assertEqual(self.computer.calls(), sent)
+        look = dict(name="find_notes", arguments=dict(words="x"))
+        read = self.ok("call", dict(self.action(connector, look), supervised=True))
+        self.assertEqual(read["trust"], "untrusted")
+        self.assertEqual(decide(again, allow=True)["acted"], True)
         self.assertEqual(asked("shred_note", id="8")["state"], "approval_required")
         # A refusal remembers nothing.
         self.ok(

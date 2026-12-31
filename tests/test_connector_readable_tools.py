@@ -378,6 +378,19 @@ class PermissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(other, done)
         self.assertEqual(selection.acted, ["burn_hay"])
 
+    async def test_a_turn_of_the_supervisor_says_so_to_the_service(self) -> None:
+        for supervised in (False, True):
+            barn = server("Barn", transport="agent", state="connected")
+            barn["tools"] = [tool("stack_hay")]
+            service = AsyncMock(return_value=dict(trust="untrusted", acted=True))
+            asked = client()
+            asked.call = service  # type: ignore[method-assign]
+            selection = Selection(asked, [barn])
+            selection.supervised = supervised
+            await selection.execute(Call("1", "stack_hay", "{}"), 5)
+            sent = service.await_args_list[0].args[1]
+            self.assertEqual(sent.get("supervised", False), supervised)
+
     async def test_a_copy_is_not_what_they_asked_to_change(self) -> None:
         from services.orchestrator.connectors import left_undone_there
 

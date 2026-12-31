@@ -163,7 +163,7 @@ class AnswerTests(unittest.TestCase):
         self.assertNotIn("Dépensé", french)
 
     def test_nothing_going_on_and_many_things(self) -> None:
-        quiet = dict(activity=[], tasks=[])
+        quiet: dict[str, Any] = dict(activity=[], tasks=[])
         text = slash_commands.status_text([(ORG, quiet)], None, "de", NOW)
         self.assertIn("Nichts läuft", text)
         many = dict(activity=[row() for _ in range(11)], tasks=[])
@@ -182,7 +182,7 @@ class AnswerTests(unittest.TestCase):
         self.assertIn("`/schedule`", text)
 
     def test_connections(self) -> None:
-        connectors = [
+        connectors: list[dict[str, Any]] = [
             dict(name="Ledger", kind="organization", auth="oauth"),
             dict(
                 name="Mail | desk",
@@ -196,7 +196,7 @@ class AnswerTests(unittest.TestCase):
                 policy=dict(allow=["read", "find"], rules=[]),
             ),
         ]
-        machines = [
+        machines: list[dict[str, Any]] = [
             dict(name="Attic", transport="relay", connected=True),
             dict(name="Cellar", status="verified"),
         ]
@@ -237,7 +237,7 @@ class ServeTests(unittest.IsolatedAsyncioTestCase):
         request, item = asked("/plan Move the buoys", ui_locale="en"), Interaction()
         with patch.object(chat_api, "process", AsyncMock()) as pipeline:
             await chat_api.process_request(request, item)
-        (ran, _), _ = pipeline.await_args
+        (ran, _), _ = pipeline.await_args_list[0]
         self.assertIs(ran, request)
         self.assertIn("Propose a plan first", ran.messages[-1].text)
 

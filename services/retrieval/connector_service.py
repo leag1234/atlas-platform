@@ -101,6 +101,9 @@ class Action(Closed):
     conversation_id: str | None = None
     # A strict privacy turn: only connectors of the member's own computers.
     local_only: bool = False
+    # A turn the supervisor started again: what the stopped one did there may be
+    # done already, so every action is asked, those always allowed included.
+    supervised: bool = False
 
 
 def check_references(value: Any, depth: int = 0) -> None:
@@ -343,13 +346,14 @@ class Service:
             policy["allow"] is None and tool["name"] in (connector.read_tools or [])
         )
         quiet = reads or tool["name"] in policy.get("without_approval", [])
-        needs_approval = personal or not quiet
+        needs_approval = personal or not quiet or (action.supervised and not reads)
         if needs_approval and approved is None:
             identifier = str(uuid4())
             # Only the member's own connector can remember "always", and a call
             # whose result the whole project sees is asked each time.
             always = (
                 not personal
+                and not action.supervised
                 and self.store.get(self.org, "connector", self.member, connector.id)
                 is not None
             )
