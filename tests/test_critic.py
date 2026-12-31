@@ -199,6 +199,17 @@ class CriticTests(unittest.TestCase):
         self.assertEqual([item.finding for item in report.defects], ["works"])
         self.assertEqual(first.finding, "stands")
 
+    def test_what_holds_nothing_back_is_not_tried(self) -> None:
+        found = [defect("Roses lean", weight="minor"), defect("Tulips vanish")]
+        shown = {"finding": "stands", "shown": "+ Tulips planted", "cause": "A leak"}
+        # A trial of the first would find nobody to answer.
+        model = Model(
+            [use("Beds"), {"disappoints": found}], {"Tulips": [use("Tulips"), shown]}
+        )
+        report = review(model, Browser())
+        self.assertEqual([item.what for item in report.standing()], ["Tulips vanish"])
+        self.assertTrue(report.completed)
+
     def test_what_is_read_in_the_source_is_tried_like_the_rest(self) -> None:
         report = {"disappoints": [defect("Roses fade")], "level": "Fair."}
         readers = {

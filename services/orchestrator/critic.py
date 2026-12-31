@@ -515,6 +515,10 @@ async def review(
         if defect.about == "look":
             defect.finding = "remark"
             return
+        if defect.weight == "minor":
+            # It holds nothing back, shown or not, and a trial is what costs
+            # (0.10 EUR each, nine tenths of a review): it stays unproven.
+            return
         async with slots:
             await prove(
                 defect, source, observation.text(), session(PROOF_SECONDS, False)
