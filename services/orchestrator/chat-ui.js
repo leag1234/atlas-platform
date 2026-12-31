@@ -692,11 +692,11 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
 (() => {
   "use strict";
   const WORDS = {
-    en: { title: "Connector approval", approve: "Approve", deny: "Deny", approved: "Approved", denied: "Denied", failed: "The decision could not be sent." },
-    fr: { title: "Approbation du connecteur", approve: "Approuver", deny: "Refuser", approved: "Approuvé", denied: "Refusé", failed: "La décision n’a pas pu être envoyée." },
-    de: { title: "Freigabe des Connectors", approve: "Freigeben", deny: "Ablehnen", approved: "Freigegeben", denied: "Abgelehnt", failed: "Die Entscheidung konnte nicht gesendet werden." },
-    es: { title: "Aprobación del conector", approve: "Aprobar", deny: "Rechazar", approved: "Aprobado", denied: "Rechazado", failed: "No se pudo enviar la decisión." },
-    it: { title: "Approvazione del connettore", approve: "Approva", deny: "Rifiuta", approved: "Approvato", denied: "Rifiutato", failed: "Non è stato possibile inviare la decisione." }
+    en: { title: "Connector approval", approve: "Approve", deny: "Deny", approved: "Approved", denied: "Denied", failed: "The decision could not be sent.", always: "Always allow this type of action", remembered: "Approved. Actions of this type will no longer ask.", warnings: { external: "This action may change something in this service.", shared: "The result will be visible to every member of this project.", change: "Nothing changes until you approve. A tool that runs without asking shows no approval card any more." } },
+    fr: { title: "Approbation du connecteur", approve: "Approuver", deny: "Refuser", approved: "Approuvé", denied: "Refusé", failed: "La décision n’a pas pu être envoyée.", always: "Toujours autoriser ce type d’action", remembered: "Approuvé. Les actions de ce type ne demanderont plus votre accord.", warnings: { external: "Cette action peut modifier quelque chose dans ce service.", shared: "Le résultat sera visible par tous les membres de ce projet.", change: "Rien ne change tant que vous n’avez pas approuvé. Un outil autorisé sans demander n’affiche plus cette carte." } },
+    de: { title: "Freigabe des Connectors", approve: "Freigeben", deny: "Ablehnen", approved: "Freigegeben", denied: "Abgelehnt", failed: "Die Entscheidung konnte nicht gesendet werden.", always: "Diese Art von Aktion immer erlauben", remembered: "Freigegeben. Aktionen dieser Art fragen nicht mehr nach.", warnings: { external: "Diese Aktion kann in diesem Dienst etwas ändern.", shared: "Das Ergebnis ist für alle Mitglieder dieses Projekts sichtbar.", change: "Nichts ändert sich, bevor Sie zustimmen. Ein ohne Nachfrage erlaubtes Werkzeug zeigt diese Karte nicht mehr." } },
+    es: { title: "Aprobación del conector", approve: "Aprobar", deny: "Rechazar", approved: "Aprobado", denied: "Rechazado", failed: "No se pudo enviar la decisión.", always: "Permitir siempre este tipo de acción", remembered: "Aprobado. Las acciones de este tipo ya no pedirán permiso.", warnings: { external: "Esta acción puede cambiar algo en este servicio.", shared: "El resultado será visible para todos los miembros de este proyecto.", change: "Nada cambia hasta que lo apruebe. Una herramienta permitida sin preguntar ya no muestra esta tarjeta." } },
+    it: { title: "Approvazione del connettore", approve: "Approva", deny: "Rifiuta", approved: "Approvato", denied: "Rifiutato", failed: "Non è stato possibile inviare la decisione.", always: "Consenti sempre questo tipo di azione", remembered: "Approvato. Le azioni di questo tipo non chiederanno più conferma.", warnings: { external: "Questa azione può modificare qualcosa in questo servizio.", shared: "Il risultato sarà visibile a tutti i membri di questo progetto.", change: "Nulla cambia finché non approvi. Uno strumento consentito senza chiedere non mostra più questa scheda." } }
   };
   const language = () => {
     let stored = "";
@@ -712,16 +712,16 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
   };
   const message = payload => document.querySelector("#message-" + CSS.escape(payload.message_id));
   const host = payload => message(payload)?.querySelector('[id="response-content-container"]');
-  const decide = (card, approval, allow, words) => {
+  const decide = (card, approval, allow, words, always = false) => {
     card.dataset.decided = "true";
     fetch(card.dataset.approveUrl, {
       method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ approval_id: approval.approval_id, conversation_id: approval.conversation_id, allow })
+      body: JSON.stringify({ approval_id: approval.approval_id, conversation_id: approval.conversation_id, allow, ...(always ? { always } : {}) })
     }).then(reply => {
       // A refused decision (expired, wrong scope) is not "sent": fetch resolves on any status.
       if (!reply.ok) throw new Error(String(reply.status));
       card.dataset.state = allow ? "approved" : "denied";
-      card.append(node("p", "atlas-connector-result", allow ? words.approved : words.denied));
+      card.append(node("p", "atlas-connector-result", always ? words.remembered : allow ? words.approved : words.denied));
     })
       .catch(() => { card.dataset.state = "failed"; card.append(node("p", "atlas-connector-result", words.failed)); });
   };
@@ -734,11 +734,16 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     if (atlas?.phase !== "connector_approval" || approval?.state !== "approval_required") return;
     const target = host(payload);
     if (!target || !approval.approval_id) return;
-    let card = target.querySelector(".atlas-connector-approval");
+    // Each action keeps its card until it is decided: two that wait at the same
+    // time are both there, and a decided one makes room for the next.
+    const cards = [...target.querySelectorAll(".atlas-connector-approval")];
+    let card = cards.find(one => one.dataset.approvalId === approval.approval_id) || cards.find(one => one.dataset.decided);
     if (!card) {
       card = node("div", "atlas-connector-approval");
-      target.prepend(card);
+      if (cards.length) cards[cards.length - 1].after(card);
+      else target.prepend(card);
     }
+    card.dataset.approvalId = approval.approval_id;
     card.replaceChildren();
     // A new approval in the same answer gets live buttons again.
     delete card.dataset.decided;
@@ -758,13 +763,18 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
       }
       card.append(list);
     }
-    card.append(node("p", "atlas-connector-warning", String(approval.visibility_warning || "")));
+    card.append(node("p", "atlas-connector-warning", words.warnings[approval.warning] || String(approval.visibility_warning || "")));
     const buttons = node("div", "atlas-connector-buttons");
     const approve = node("button", "atlas-connector-approve", words.approve);
     const deny = node("button", "atlas-connector-deny", words.deny);
     approve.addEventListener("click", () => decide(card, approval, true, words));
     deny.addEventListener("click", () => decide(card, approval, false, words));
     buttons.append(approve, deny);
+    if (approval.always === true) {
+      const always = node("button", "atlas-connector-always", words.always);
+      always.addEventListener("click", () => decide(card, approval, true, words, true));
+      buttons.append(always);
+    }
     card.append(buttons);
   };
   const Socket = window.WebSocket;

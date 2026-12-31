@@ -378,12 +378,10 @@ class CeilingTests(unittest.TestCase):
 
     def test_without_approval_stays_within_allow(self) -> None:
         gateway.valid_policy({"allow": ["a", "b"], "without_approval": ["a"]})
-        for policy in (
-            {"allow": ["a"], "without_approval": ["b"]},
-            {"allow": None, "without_approval": ["a"]},
-        ):
-            with self.assertRaises(ValueError):
-                gateway.valid_policy(policy)
+        # Without a list every tool can be called, so any may run unasked.
+        gateway.valid_policy({"allow": None, "without_approval": ["a"]})
+        with self.assertRaises(ValueError):
+            gateway.valid_policy({"allow": ["a"], "without_approval": ["b"]})
 
 
 class DialogueTests(unittest.IsolatedAsyncioTestCase):
@@ -871,8 +869,11 @@ class BrokerTests(unittest.TestCase):
         group = discovered[0]
         self.assertEqual((group["transport"], group["state"]), ("agent", "connected"))
         self.assertEqual(group["instructions"], "Notes are filed by season.")
-        # Until the member says more, only the reading tool is offered.
-        self.assertEqual([tool["name"] for tool in group["tools"]], ["find_notes"])
+        # Every tool can be called; one that changes something shows its card.
+        self.assertEqual(
+            [tool["name"] for tool in group["tools"]],
+            ["find_notes", "send_letter", "shred_note"],
+        )
         self.assertEqual(
             [tool["name"] for tool in group["offered"]],
             ["find_notes", "send_letter", "shred_note"],
@@ -882,8 +883,13 @@ class BrokerTests(unittest.TestCase):
             self.action(connector, dict(name="find_notes", arguments=dict(words="x"))),
         )
         self.assertEqual(read["trust"], "untrusted")
-        early = self.call("call", self.action(connector, letter("ada@example.org")))
-        self.assertEqual(early.json()["error"], "connector_tool_not_allowed")
+        before = len(self.computer.calls())
+        early = self.ok("call", self.action(connector, letter("ada@example.org")))
+        self.assertEqual(
+            (early["state"], early["always"], early["warning"]),
+            ("approval_required", True, "external"),
+        )
+        self.assertEqual(len(self.computer.calls()), before)
         unknown = self.call(
             "member-change", dict(connector_id=connector, allow=["burn_everything"])
         )
@@ -906,17 +912,17 @@ class BrokerTests(unittest.TestCase):
         wanted = dict(
             connector_id=connector, allow=["find_notes", "send_letter"], rules=rules
         )
-        # Proposed only: nothing is allowed before the click, nor after a refusal.
+        # Proposed only: nothing changes before the click, nor after a refusal.
         held = self.ok("member-change", wanted)
         self.assertEqual(held["state"], "approval_required")
-        early = self.call("call", self.action(connector, letter("ada@example.org")))
-        self.assertEqual(early.json()["error"], "connector_tool_not_allowed")
+        policy = self.ok("list", {})["connectors"][0]["policy"]
+        self.assertEqual((policy["allow"], policy["rules"]), (None, []))
         denied = dict(
             approval_id=held["approval_id"], conversation_id=None, allow=False
         )
         self.assertEqual(self.ok("approve", denied)["state"], "denied")
-        early = self.call("call", self.action(connector, letter("ada@example.org")))
-        self.assertEqual(early.json()["error"], "connector_tool_not_allowed")
+        policy = self.ok("list", {})["connectors"][0]["policy"]
+        self.assertEqual((policy["allow"], policy["rules"]), (None, []))
         # Two proposals: once one is approved, the other no longer holds.
         stale = self.ok("member-change", wanted)
         card, changed = self.allow(wanted)
@@ -991,6 +997,57 @@ class BrokerTests(unittest.TestCase):
                 for _, auth in self.runner
             )
         )
+
+    def test_one_card_runs_the_action_and_always_is_remembered(self) -> None:
+        connector, _ = self.pair()
+
+        def asked(name: str, **arguments: Any) -> dict[str, Any]:
+            return self.ok(
+                "call", self.action(connector, dict(name=name, arguments=arguments))
+            )
+
+        def decide(card: dict[str, Any], **choice: Any) -> dict[str, Any]:
+            decision = dict(approval_id=card["approval_id"], conversation_id=None)
+            self.ok("approve", dict(decision, **choice))
+            return self.ok("approval-status", decision)
+
+        letters = letter("ada@example.org")["arguments"]
+        first, second = asked("send_letter", **letters), asked("shred_note", id="7")
+        # The first click runs the action itself: no permission to open before.
+        self.assertEqual(decide(first, allow=True, always=True)["trust"], "untrusted")
+        self.assertEqual(self.computer.calls()[-1]["name"], "send_letter")
+        # Another card that waited still holds, and "always" was for one tool.
+        self.assertEqual(decide(second, allow=True)["trust"], "untrusted")
+        self.assertEqual(self.computer.calls()[-1]["name"], "shred_note")
+        self.assertEqual(asked("send_letter", **letters)["trust"], "untrusted")
+        self.assertEqual(asked("shred_note", id="8")["state"], "approval_required")
+        # A refusal remembers nothing.
+        self.ok(
+            "approve",
+            dict(
+                approval_id=asked("shred_note", id="9")["approval_id"],
+                conversation_id=None,
+                allow=False,
+                always=True,
+            ),
+        )
+        self.assertEqual(asked("shred_note", id="9")["state"], "approval_required")
+        # Said in the conversation, it asks again each time.
+        self.allow(dict(connector_id=connector, without_approval=[]))
+        self.assertEqual(asked("send_letter", **letters)["state"], "approval_required")
+        # What the computer's owner forbids there stays forbidden.
+        (self.computer.home / "policy.json").write_text(
+            json.dumps({"Notebook": {"deny": ["shred_note"]}})
+        )
+        refused = self.call(
+            "approve",
+            dict(
+                approval_id=asked("shred_note", id="9")["approval_id"],
+                conversation_id=None,
+                allow=True,
+            ),
+        )
+        self.assertEqual(refused.json()["error"], "connector_tool_not_allowed")
 
     def test_offline_changed_tools_strict_and_forget(self) -> None:
         connector, agent = self.pair()
