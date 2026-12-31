@@ -1652,6 +1652,46 @@ class ConnectedComputerTests(unittest.IsolatedAsyncioTestCase):
                 "connected_computers names" in system["content"], bool(names)
             )
 
+    async def test_the_router_is_told_which_connectors_the_person_has(self) -> None:
+        from services.orchestrator import connectors
+
+        stored = dict(
+            connectors=[
+                dict(
+                    name="Orchard",
+                    state="connected",
+                    offered=[
+                        dict(name="count_trees", read_only=True),
+                        dict(name="plant_tree", read_only=False),
+                    ],
+                ),
+                dict(name="Attic", state="offline", offered=[]),
+            ]
+        )
+        told = [dict(name="Orchard", tools=["plant_tree"])]
+        for scope, listed, expected in (
+            ({}, stored, None),
+            (dict(subject="ada@example.org", org="o"), stored, told),
+            (dict(subject="bob@example.org", org="o"), OSError("down"), None),
+        ):
+            gateway = AsyncMock(return_value=reply('{"kind": "answer"}'))
+            asked = AsyncMock(side_effect=[listed])
+            turn = request("plant a pear tree")
+            turn._connector_scope = scope
+            with (
+                self.subTest(expected=expected),
+                router_on(),
+                patch("services.orchestrator.request_router._gateway", gateway),
+                patch.object(connectors.Client, "call", asked),
+            ):
+                await request_router.route(turn)
+            system, user = gateway.await_args_list[0].args[0]["messages"]
+            data = json.loads(user["content"])
+            self.assertEqual(data.get("connectors"), expected)
+            self.assertEqual(
+                "connectors names the user" in system["content"], bool(expected)
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
