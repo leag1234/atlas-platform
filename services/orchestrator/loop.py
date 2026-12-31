@@ -1090,14 +1090,14 @@ async def run(
                         and deadline - clock() > handoff_review.MIN_REMAINING_SECONDS
                     ):
                         handoff_checked = True
-                        task, review_cost = await handoff_review.handed_back(
+                        asked, review_cost = await handoff_review.reviewed(
                             query.question,
                             complete_text,
                             sorted(offered),
-                            done=handoff_review.calls(messages),
+                            handoff_review.calls(messages),
                         )
                         result.cost += review_cost
-                        if task is not None:
+                        if asked is not None:
                             reviewed_answer = complete_text
                             messages.append(
                                 {"role": "assistant", "content": complete_text}
@@ -1105,7 +1105,7 @@ async def run(
                             messages.append(
                                 {
                                     "role": "user",
-                                    "content": handoff_review.instruction(task),
+                                    "content": asked,
                                 }
                             )
                             answer_parts.clear()

@@ -91,6 +91,78 @@ class HandoffReview(unittest.TestCase):
         self.assertIn("window open, waits for the user", prompt)
         self.assertIn("would do it twice", prompt)
 
+    def claims(self, value: Any, answer: str) -> str | None:
+        done = [
+            {
+                "tool": "post_create",
+                "asked": '{"title": "Fair"}',
+                "answer": '{"state": "draft", "visible": false}',
+            }
+        ]
+        return asyncio.run(
+            handoff_review.overstated(
+                "Publish the fair.", answer, done, complete=reply(value)
+            )
+        )[0]
+
+    def test_an_answer_that_says_more_than_the_tools_goes_back(self) -> None:
+        verdict = {
+            "claim": "The fair is published",
+            "shown": '"state": "draft"',
+            "claim_state": "done",
+            "shown_state": "waiting",
+        }
+        answer = "The fair is  published and visible."
+        truth = self.claims(verdict, answer)
+        assert truth is not None
+        self.assertIn('"state": "draft"', truth)
+        text = handoff_review.correction(truth)
+        self.assertIn("what still waits", text)
+        self.assertIn("nothing is to be done again", text)
+        # Nothing to correct when both agree, and nothing without a real quote.
+        for change in (
+            {"claim_state": "waiting"},
+            {"shown_state": "done"},
+            {"claim": "The fair is cancelled"},
+            {"shown": "server unreachable"},
+            {"shown": ""},
+        ):
+            self.assertIsNone(self.claims({**verdict, **change}, answer), change)
+        self.assertIsNone(self.claims("not an object", answer))
+
+    def test_without_a_tool_call_nothing_is_compared(self) -> None:
+        SEEN.clear()
+        truth, cost = asyncio.run(
+            handoff_review.overstated("Hello", "Done.", [], complete=reply({}))
+        )
+        self.assertEqual((truth, cost), (None, Decimal(0)))
+        self.assertEqual(SEEN, {})
+
+    def test_work_left_to_do_comes_before_the_wording(self) -> None:
+        done = [{"tool": "t", "asked": "{}", "answer": "queued"}]
+        both = {
+            "handed_back": True,
+            "task": "Print the poster.",
+            "claim": "It is printed",
+            "shown": "queued",
+            "claim_state": "done",
+            "shown_state": "waiting",
+        }
+        for value, expected in (
+            (both, "Print the poster."),
+            ({**both, "handed_back": False}, "nothing is to be done again"),
+            ({**both, "handed_back": False, "shown_state": "done"}, None),
+        ):
+            asked, _ = asyncio.run(
+                handoff_review.reviewed(
+                    "Print it.", "It is printed.", ["t"], done, complete=reply(value)
+                )
+            )
+            if expected is None:
+                self.assertIsNone(asked)
+            else:
+                self.assertIn(expected, str(asked))
+
     def test_the_instruction_keeps_only_what_the_person_alone_can_give(self) -> None:
         text = handoff_review.instruction("Ping the scanner.")
         self.assertIn("Ping the scanner.", text)
