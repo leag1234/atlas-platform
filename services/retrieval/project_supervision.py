@@ -16,6 +16,7 @@ its author is sent what a reader proved wrong in the files it delivered.
 
 from __future__ import annotations
 
+import logging
 import os
 from copy import deepcopy
 from dataclasses import dataclass
@@ -24,10 +25,11 @@ from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
+import psycopg
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 
-from services.retrieval import project_lead
+from services.retrieval import project_lead, project_stages
 from services.retrieval.project_activity import activity, clock, moment
 from services.retrieval.project_files import ProjectFiles
 from services.retrieval.project_identity import Identity, ProjectError
@@ -71,6 +73,8 @@ SETTLED: dict[str, str] = {
     "es": "Mis instrucciones ya lo dicen: «{words}». Síguelas y continúa.",
     "it": "Le mie istruzioni lo dicono già: «{words}». Seguile e continua.",
 }
+
+log = logging.getLogger(__name__)
 
 
 def enabled() -> bool:
@@ -177,6 +181,8 @@ class Supervision:
             raise ProjectError(404, "not_found")
         self.scope, self.db = scope, scope.db
         self.place = (scope.identity.org, scope.identity.member)
+        # The project whose file is to say which stages hold, once a review is read.
+        self.held: tuple[str, list[str]] | None = None
         row = self.db.execute(
             "SELECT record FROM atlas_projects.supervisors WHERE org_id=%s AND member_id=%s",
             self.place,
@@ -185,6 +191,8 @@ class Supervision:
             everywhere=False,
             projects={},
             leads={},
+            # Of each project seen through, the stages someone else tried.
+            held={},
             since={},
             locale="en",
             day="",
@@ -357,7 +365,7 @@ class Supervision:
             return None
         if not led and self.record["turns"] >= TURNS_PER_DAY:
             return None
-        if kind != "correct":
+        if kind in {"answer", "relaunch"}:
             counter = "answers" if kind == "answer" else "relaunches"
             if kept[counter] >= (ANSWERS if kind == "answer" else RELAUNCHES):
                 return None
@@ -374,6 +382,7 @@ class Supervision:
             project_id=row["project_id"],
             conversation_id=row["conversation_id"],
             after=row["turn_id"],
+            led=led,
             root=kept["root"],
             turn_id=turn,
             words=words,
@@ -477,9 +486,16 @@ class Supervision:
             if data.verdict == "question":
                 words = quoted(data.basis, *texts)
                 launched = self.launch(row, kept, "answer", words) if words else None
+            elif led:
+                # Used by someone else whatever its author says of it: an honest
+                # "not verified" had it started again and never tried.
+                launched = self.look(row, kept)
             elif data.verdict == "unfinished":
                 launched = self.launch(row, kept, "relaunch")
-            if launched is None:
+            short = data.verdict in {"unfinished", "drift"}
+            if short and launched is not None and launched["job"] == "review":
+                pass  # Said by what the review leads to.
+            elif launched is None or launched["job"] == "review":
                 quiet = data.verdict in {"done", "unknown"}
                 self.note(
                     row,
@@ -490,8 +506,20 @@ class Supervision:
                 )
             else:
                 self.record["journal"][-1]["cost_eur"] = data.cost_eur
-            if led and data.verdict == "done":
-                launched = self.look(row, kept)
+        self.save()
+        return launched
+
+    def nothing_delivered(self, data: Judged) -> dict[str, Any] | None:
+        """There was nothing to use: work that stopped short starts again."""
+        row = self.current(str(data.conversation_id), str(data.turn_id))
+        kept = self.record["followed"].get(str(data.conversation_id))
+        if row is None or kept is None or data.verdict not in {"unfinished", "drift"}:
+            return None
+        launched = None
+        if data.verdict == "unfinished":
+            launched = self.launch(row, kept, "relaunch")
+        if launched is None:
+            self.note(row, "tell", data.verdict, data.note)
         self.save()
         return launched
 
@@ -505,6 +533,7 @@ class Supervision:
             turn_id=row["turn_id"],
             own=kept["own"],
             known=kept["lead"]["open"],
+            held=self.record["held"].get(row["project_id"], []),
             locale=self.record["locale"],
             budget_eur=float(project_lead.REVIEW_EUR),
         )
@@ -522,6 +551,14 @@ class Supervision:
         ):
             step, points = project_lead.next_step(kept["lead"], data)
             words = project_lead.listed(points, self.record["locale"])
+            if step == "ready" and data.stage:
+                held = self.record["held"].setdefault(row["project_id"], [])
+                held.append(data.stage)
+                self.held = (row["project_id"], list(held))
+                if data.following:
+                    launched = self.launch(row, kept, "stage", data.following)
+                    if launched is None:
+                        step, words = "spent", data.following
             if step == "look":
                 launched = self.look(row, kept)
             elif step == "correct":
@@ -576,6 +613,10 @@ def material(scope: Scope, job: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+# What the words of a claimed turn are sent as; an answer's are the person's own.
+SENT = {"correct": project_lead.CORRECT, "stage": project_stages.NEXT}
+
+
 def prepared(scope: Scope, job: dict[str, Any]) -> dict[str, Any] | None:
     """A claimed turn made ready to run, or None when the person came first."""
     files = ProjectFiles(scope)
@@ -585,6 +626,9 @@ def prepared(scope: Scope, job: dict[str, Any]) -> dict[str, Any] | None:
     ).fetchone()
     if latest is None or str(latest["id"]) != job["after"]:
         return None
+    if job["led"]:
+        # It goes on from what the turn before wrote, not from the file it had.
+        project_lead.grant(scope, job["conversation_id"])
     row = files.row("turn", job["root"])
     asked, kept = row["data"], row["private"]["request"]
     words = job["words"]
@@ -594,9 +638,7 @@ def prepared(scope: Scope, job: dict[str, Any]) -> dict[str, Any] | None:
         model=kept["model"],
         file_version_ids=[],
         session_id=None,
-        text=(project_lead.CORRECT if job.get("kind") == "correct" else SETTLED)[
-            job["locale"]
-        ].format(words=words)
+        text=SENT.get(job.get("kind", ""), SETTLED)[job["locale"]].format(words=words)
         if words
         else AGAIN[job["locale"]].format(words=question_of(files, job["root"])),
     )
@@ -702,7 +744,12 @@ def judged(
             )
     with repository.scope(identity, identity.org) as scope:
         launched = Supervision(scope).judged(data, *texts)
-    return (ready(repository, identity, launched) or {}) if launched else {}
+    value_ready = ready(repository, identity, launched) if launched else None
+    if launched and launched["job"] == "review" and value_ready is None:
+        with repository.scope(identity, identity.org) as scope:
+            launched = Supervision(scope).nothing_delivered(data)
+        value_ready = ready(repository, identity, launched) if launched else None
+    return value_ready or {}
 
 
 def reviewed(
@@ -710,7 +757,15 @@ def reviewed(
 ) -> dict[str, Any]:
     """Apply one review; the correction or the look it leads to, or nothing."""
     with repository.scope(identity, identity.org) as scope:
-        launched = Supervision(scope).reviewed(data)
+        value = Supervision(scope)
+        launched = value.reviewed(data)
+    if value.held is not None:
+        try:
+            with repository.scope(identity, identity.org, value.held[0]) as scope:
+                project_stages.tick(ProjectFiles(scope), value.held[1])
+        except (ProjectError, psycopg.Error) as error:
+            # No room, or a person who may not write: the stage stays known here.
+            log.warning("project_stage_unticked error=%s", type(error).__name__)
     return (ready(repository, identity, launched) or {}) if launched else {}
 
 

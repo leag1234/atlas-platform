@@ -28,6 +28,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from services.retrieval import project_stages
 from services.retrieval.project_files import ProjectFiles
 from services.retrieval.project_store import Scope
 
@@ -74,6 +75,9 @@ class Reviewed(BaseModel):
     points: list[Point] = Field(default_factory=list, max_length=8)
     reason: str = Field(default="", max_length=100)
     cost_eur: float = Field(default=0, ge=0, allow_inf_nan=False)
+    # The stage these files deliver and the one after it, as the review read them.
+    stage: str = Field(default="", max_length=project_stages.STAGE_CHARACTERS)
+    following: str = Field(default="", max_length=project_stages.STAGE_CHARACTERS)
 
 
 CORRECT: dict[str, str] = {
@@ -90,6 +94,12 @@ LABELS: dict[str, tuple[str, str]] = {
     "es": ("Esperado", "Causa"),
     "it": ("Atteso", "Causa"),
 }
+
+REFERENCE = "\n\nWhat was agreed with the person, in a file of the project:\n\n{text}"
+STAGE = (
+    "\n\nThe files deliver this stage and those ticked before it: {stage}\n"
+    "The stages after it are not due yet: what they add is not missing."
+)
 
 
 def listed(points: list[dict[str, Any]], locale: str) -> str:
@@ -133,14 +143,10 @@ def next_step(lead: dict[str, Any], data: Reviewed) -> tuple[str, list[dict[str,
     return "correct", matter if again else points
 
 
-def material(scope: Scope, job: dict[str, Any]) -> dict[str, Any] | None:
-    """What a review reads: the person's words and the current version of each file
-    the conversation delivered, its waiting changes applied first. None when it
-    delivered nothing."""
+def grant(scope: Scope, conversation: str) -> None:
+    """Apply the new versions of the project's own files that wait for the person."""
     from services.retrieval.project_proposals import Proposals
-    from services.retrieval.project_versions import delivered
 
-    conversation, own = job["conversation_id"], job["own"]
     proposals = Proposals(scope)
     for row in proposals.waiting():
         if (
@@ -150,6 +156,24 @@ def material(scope: Scope, job: dict[str, Any]) -> dict[str, Any] | None:
             proposals.decide(
                 row, dict(action_digest=row["data"]["action_digest"], allow=True)
             )
+
+
+def material(scope: Scope, job: dict[str, Any]) -> dict[str, Any] | None:
+    """What a review reads: the person's words and the current version of each file
+    the conversation delivered, its waiting changes applied first. None when it
+    delivered nothing."""
+    from services.retrieval.project_versions import delivered
+
+    conversation, own = job["conversation_id"], job["own"]
+    grant(scope, conversation)
+    reference = project_stages.find(ProjectFiles(scope))
+    expected, about = "", dict(stage="", following="")
+    if reference is not None:
+        text = reference[1][: project_stages.TEXT_CHARACTERS]
+        about["stage"], about["following"] = project_stages.due(text, job["held"])
+        expected = REFERENCE.format(text=text) + (
+            STAGE.format(stage=about["stage"]) if about["stage"] else ""
+        )
     files = [
         dict(
             name=file["name"],
@@ -158,7 +182,10 @@ def material(scope: Scope, job: dict[str, Any]) -> dict[str, Any] | None:
             size_bytes=file["versions"][-1]["size_bytes"],
         )
         for file in delivered(scope, conversation)
-        if file["versions"] and file["versions"][-1]["kept"]
+        if file["versions"]
+        and file["versions"][-1]["kept"]
+        # What says what is expected is not what was made.
+        and (reference is None or file["file_id"] != reference[0]["id"])
     ]
     if not files:
         return None
@@ -173,7 +200,8 @@ def material(scope: Scope, job: dict[str, Any]) -> dict[str, Any] | None:
         if ref["kind"] == "question"
     ]
     return dict(
-        request="\n\n".join(words)[-REQUEST_CHARACTERS:],
+        **about,
+        request="\n\n".join(words)[-REQUEST_CHARACTERS:] + expected,
         files=files,
         # Whoever wrote the files does not judge them.
         model=ProjectFiles(scope).row("turn", job["turn_id"])["private"]["request"][
