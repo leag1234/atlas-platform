@@ -233,6 +233,8 @@ async def add(tools: Any, args: Add) -> Json:
 
 
 async def listing(tools: Any) -> Json:
+    from services.orchestrator.connectors import OFFLINE, RECONNECT
+
     try:
         result = await call(tools, "discover", {})
     except Exception:
@@ -253,6 +255,8 @@ async def listing(tools: Any) -> Json:
                 policy=item.get("policy"),
                 offered=item.get("offered", []),
             )
+            if item.get("state") == OFFLINE:
+                entry["reconnect"] = RECONNECT
         elif item.get("policy"):
             entry["policy"] = item["policy"]
         connectors.append(entry)

@@ -17,7 +17,7 @@ import sys
 import tempfile
 from typing import Any
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from services.runner import connector_gateway as gateway
@@ -577,6 +577,35 @@ class DialogueTests(unittest.IsolatedAsyncioTestCase):
             },
         )
         self.assertIn("connector_change", said)
+        # One that nothing serves comes with the gesture that brings it back.
+        self.assertIn("sh ~/.atlas/connector.sh", said)
+        for group in selection.connectors:
+            group["state"] = "connected"
+        self.assertNotIn(
+            "sh ~/.atlas/connector.sh",
+            selection.overview()["function"]["description"],
+        )
+
+    async def test_a_disconnected_connector_is_listed_with_its_gesture(self) -> None:
+        from services.orchestrator import connector_tools
+
+        def held(name: str, state: str) -> dict[str, Any]:
+            return dict(
+                id=str(uuid4()),
+                name=name,
+                kind="personal",
+                transport="agent",
+                state=state,
+                tools=[],
+            )
+
+        found = dict(
+            connectors=[held("Diary", "computer_offline"), held("Notes", "connected")]
+        )
+        with patch.object(connector_tools, "call", AsyncMock(return_value=found)):
+            listed = (await connector_tools.listing(None))["connectors"]
+        self.assertIn("--persistent", listed[0]["reconnect"])
+        self.assertNotIn("reconnect", listed[1])
 
     async def test_the_chat_routes_a_computer_connectors_tool_to_the_selection(
         self,
