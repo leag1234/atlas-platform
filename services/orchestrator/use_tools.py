@@ -100,10 +100,14 @@ DESCRIPTIONS = {
     ),
     "use_app": (
         "Use a workspace HTML app in a headless browser as the person will: "
-        "open the file with the scripts, styles and data of its folder, run steps in order (click, set a field's value, key "
-        "press, reload the page, wait for text or milliseconds), and get the "
-        "visible text, field values, localStorage and sessionStorage, page "
-        "errors, console errors and dialogs after each step. A target is a "
+        "open the file with the scripts, styles and data of its folder, run "
+        "steps in order (click, set a field's value, key press, reload the page, "
+        "wait for text or milliseconds), and get the visible text, field values, "
+        "localStorage and sessionStorage, page errors, console errors and dialogs "
+        "after each step, the sound the page played since the step before (its "
+        "peak: 0 is silence, over 1 is distorted; add a wait step to listen "
+        "longer) and the files it gave to download. A microphone and a camera "
+        "are simulated, so a recording can be tried. A target is a "
         "CSS selector or the label, placeholder or visible text of the "
         "element. Storage survives reload. No network. Returns the sha256 of "
         "the file used."

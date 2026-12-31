@@ -661,6 +661,24 @@ class OperatedPageTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("more characters read on the page are not shown", output)
         self.assertIn("fields (30)", output)
 
+    def test_what_a_step_played_and_gave_is_told_to_the_judge(self) -> None:
+        silent = page([], {}) | {"sound": {"peak": 0}}
+        harsh = page([], {}) | {"sound": {"peak": 1.7, "distorted": True}}
+        report = used(page([], {}), silent, harsh) | {
+            "downloads": [{"step": 2, "name": "mix.wav", "size_bytes": 4096}]
+        }
+        output = examiner_observe.describe_app("horn.html", report)
+        self.assertIn("since the step before: peak 0 (0 is silence", output)
+        self.assertIn("peak 1.7", output)
+        # A step that only played something changed nothing on the page.
+        self.assertIn("nothing changed on the page", output)
+        self.assertIn("mix.wav (4096 bytes, step 2)", output)
+        plain = examiner_observe.describe_app(
+            "a.html", used(page([], {}), page([], {}))
+        )
+        self.assertNotIn("sound", plain)
+        self.assertNotIn("download", plain)
+
     def test_the_page_as_it_opens_is_described_as_before(self) -> None:
         opened = examiner_observe.describe_app(
             "swap.html", used(page(LOTS, {"lots": "30"})), opened_only=True

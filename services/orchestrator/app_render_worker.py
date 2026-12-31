@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
 import sys
 import time
 from typing import Any
@@ -559,6 +560,52 @@ SET_ANY = r"""
 DESCRIBE = "(el) => [el.tagName.toLowerCase(), String(el.type || '').toLowerCase(), !!el.isContentEditable]"
 
 
+# What the page plays, read on its way out: the speakers are muted here, and a page
+# that played nothing, or played it distorted, looked the same as one that worked.
+# Two readings overlap, so that no sample is missed.
+EAR = """(() => {
+  if (!window.AudioNode || !window.AudioDestinationNode) return;
+  const join = AudioNode.prototype.connect, part = AudioNode.prototype.disconnect;
+  const ears = new Map();
+  let peak = 0;
+  const listen = () => {
+    for (const ear of ears.values()) {
+      const wave = new Float32Array(ear.fftSize);
+      ear.getFloatTimeDomainData(wave);
+      for (const one of wave) { const size = Math.abs(one); if (size > peak) peak = size; }
+    }
+  };
+  const ear = (to) => {
+    if (!(to instanceof AudioDestinationNode)) return to;
+    if (window.OfflineAudioContext && to.context instanceof OfflineAudioContext) return to;
+    if (!ears.has(to.context)) {
+      const made = to.context.createAnalyser();
+      made.fftSize = 8192;
+      join.call(made, to);
+      ears.set(to.context, made);
+      if (ears.size === 1) setInterval(listen, 60);
+    }
+    return ears.get(to.context);
+  };
+  AudioNode.prototype.connect = function (to, ...rest) {
+    const real = ear(to);
+    const back = join.call(this, real, ...rest);
+    return real === to ? back : to;
+  };
+  AudioNode.prototype.disconnect = function (to, ...rest) {
+    return to === undefined ? part.call(this) : part.call(this, typeof to === "object" ? ear(to) : to, ...rest);
+  };
+  window.__atlasHeard = () => {
+    if (!ears.size) return null;
+    listen();
+    const heard = Math.round(peak * 100) / 100;
+    peak = 0;
+    return heard;
+  };
+})()"""
+HEARD = "() => (window.__atlasHeard ? window.__atlasHeard() : null)"
+
+
 def step_text_limit(use: dict[str, Any]) -> int:
     """How much visible text is reported after each step: the caller's own
     bound when it asks for one (use.step_text: a caller that compares the
@@ -612,6 +659,14 @@ def unpack(
     return document, files
 
 
+def weight(file: Any) -> dict[str, Any]:
+    """The size of a file the page gave to the person, or why it has none."""
+    try:
+        return {"size_bytes": os.path.getsize(file.path())}
+    except Exception as error:  # noqa: BLE001 - a download that failed is told
+        return {"error": short(error)[:120]}
+
+
 def use_main(settings: dict[str, Any], document: bytes) -> int:
     """Open the page, run the agent's steps, report the state after each."""
     from playwright.sync_api import ConsoleMessage, Error, Route, sync_playwright
@@ -628,6 +683,7 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
     console_lines: list[dict[str, Any]] = []
     blocked: list[str] = []
     dialogs: list[dict[str, Any]] = []
+    saved: list[tuple[int, Any]] = []
     at = {"step": 0}
     started = time.monotonic()
 
@@ -650,11 +706,19 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
                 "--disable-gpu",
                 "--disable-dev-shm-usage",
                 "--mute-audio",
+                # The person's microphone and camera, simulated: a tone, a test
+                # picture. Without them a recording could never be tried.
+                "--use-fake-ui-for-media-stream",
+                "--use-fake-device-for-media-stream",
                 "--js-flags=--max-old-space-size=192",
             ],
         )
         emit({"stage": "launched"})
-        context = browser.new_context(viewport={"width": 1024, "height": 768})
+        context = browser.new_context(
+            viewport={"width": 1024, "height": 768},
+            permissions=["microphone", "camera"],
+        )
+        context.add_init_script(EAR)
         page = context.new_page()
         page.set_default_timeout(2000)
 
@@ -707,11 +771,23 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
             else None,
         )
         page.on("console", console)
+        page.on(
+            "download",
+            lambda file: saved.append((at["step"], file))
+            if len(saved) < MAX_ITEMS
+            else None,
+        )
         page.on("dialog", dialog)
 
         def observe(final: bool = False) -> dict[str, Any]:
             try:
-                return dict(page.evaluate(OBSERVE, limits(final)))
+                state = dict(page.evaluate(OBSERVE, limits(final)))
+                peak = None if final else page.evaluate(HEARD)
+                if isinstance(peak, (int, float)):
+                    state["sound"] = {"peak": peak}
+                    if peak > 1:
+                        state["sound"]["distorted"] = True
+                return state
             except Error as error:
                 return {"error": short(error)}
 
@@ -783,6 +859,10 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
                 entry["page_errors"] = [item["message"] for item in errors[before:]]
             reports.append(entry)
         final = observe(final=True)
+        downloads = [
+            {"step": step, "name": short(file.suggested_filename), **weight(file)}
+            for step, file in saved
+        ]
         browser.close()
     result: dict[str, Any] = {
         "loaded": loaded,
@@ -791,6 +871,7 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
         "page_errors": errors,
         "blocked_requests": blocked,
         "dialogs": dialogs,
+        "downloads": downloads,
         "ms": int((time.monotonic() - started) * 1000),
     }
     if "console" in read:

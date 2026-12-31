@@ -723,6 +723,14 @@ def describe_app(
         f"{(outcome.get('blocked_requests') or [])[:5]}; dialogs: "
         f"{[d.get('message') for d in outcome.get('dialogs') or []][:5]}"
     )
+    given = [
+        f"{file.get('name')} ({file.get('size_bytes', file.get('error'))} bytes, "
+        f"step {file.get('step')})"
+        for file in outcome.get("downloads") or []
+        if isinstance(file, dict)
+    ]
+    if given:
+        tail += f"; files given to download: {given[:5]}"
     if len(tail) > STATE_ITEMS * 2:
         tail = tail[: STATE_ITEMS * 2] + " ... (cut)"
     if opened_only or len(steps) <= 1:
@@ -783,6 +791,12 @@ def describe_app(
                 step_changes(previous, now)
                 or ["   nothing changed on the page or in its stored data"]
             )
+            sound = now.get("sound") if isinstance(now, dict) else None
+            if isinstance(sound, dict):
+                block.append(
+                    "   sound played since the step before: peak "
+                    f"{sound.get('peak')} (0 is silence, over 1 is distorted)"
+                )
         if step.get("page_errors"):
             block.append(f"   page errors: {step['page_errors']}"[:STATE_ITEMS])
         size = length(block)
