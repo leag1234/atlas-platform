@@ -201,7 +201,9 @@ picture_roles:
   # the same day, it then applies to every exam, against 25 of 43 at "low" (answers
   # cut at the token limit) and 16 of 43 at the provider's default (calls over 120 s).
   examiner: atlas-examiner
-  examiner_second: atlas-qwen
+  # Measured on 2026-12-31 (ten drafts with planted faults, three times): atlas-glm
+  # corrects 70 of 90, atlas-qwen 52, in 2 s each.
+  examiner_second: atlas-glm
 
 # Who writes the Work turns nobody chose a model for: the project page, its scheduled runs,
 # the code API (services/orchestrator/code_mode.code_profile). Measured 2026-12-30 on staging,

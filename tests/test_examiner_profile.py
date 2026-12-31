@@ -108,13 +108,13 @@ class ReaderTests(unittest.TestCase):
     def test_the_examiner_role_resolves_to_the_reserved_profile(self) -> None:
         with instance(ENABLED):
             self.assertEqual(examiner_turn.declared("examiner"), JUDGE)
-            self.assertEqual(examiner_turn.declared("examiner_second"), "atlas-qwen")
+            self.assertEqual(examiner_turn.declared("examiner_second"), "atlas-glm")
             judge_model = examiner_turn.profile_model(JUDGE)
             assert judge_model is not None
             self.assertTrue(judge_model.startswith("deepseek-v4.1-flash"))
             self.assertEqual(
                 examiner_turn.independent_profiles("atlas-mistral"),
-                (JUDGE, "atlas-qwen"),
+                (JUDGE, "atlas-glm"),
             )
             self.assertEqual(
                 examiner_turn.independent_profiles("atlas-glm"), (JUDGE, "atlas-qwen")
@@ -179,7 +179,11 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
             await caller.complete("audit", messages, max_tokens=6000, seconds=60)
             for payload in sent:
                 AgentRequest.model_validate(payload)
-        self.assertEqual([p["profile"] for p in sent], [JUDGE, "atlas-qwen"])
+        self.assertEqual([p["profile"] for p in sent], [JUDGE, "atlas-glm"])
+        # The audit answers without the reasoning of its own model.
+        self.assertEqual(
+            [bool(p.get("reasoning_disabled")) for p in sent], [False, True]
+        )
         # ... and it never answers in the judge's place: one attempt, own model.
         self.assertTrue(all(payload["single_attempt"] for payload in sent))
 
