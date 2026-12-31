@@ -15,6 +15,8 @@ from services.orchestrator.work_tool_selection import WorkToolSelection
 
 
 def call(tools: Any, name: str, **arguments: str) -> dict[str, Any] | None:
+    if name == waits.NAME:
+        arguments = {"message": "Which day?", **arguments}
     return waits.called(tools, name, json.dumps(arguments))
 
 
@@ -28,7 +30,12 @@ class WaitsForPersonTests(unittest.TestCase):
 
     def test_an_unknown_reason_waits_for_nothing(self) -> None:
         tools = SimpleNamespace(waits_for=None)
-        for arguments in ("{}", "not json", '{"waits_for":"later"}'):
+        for arguments in (
+            "{}",
+            "not json",
+            '{"waits_for":"later","message":"?"}',
+            '{"waits_for":"answer","message":" "}',
+        ):
             result = waits.called(tools, waits.NAME, arguments)
             assert result is not None
             self.assertIn("error", result)
@@ -62,6 +69,14 @@ class WaitsForPersonTests(unittest.TestCase):
         tools.waits_for = None
         self.assertEqual(asyncio.run(step("Done.")), ("repair", Decimal("0.01")))
         self.assertEqual(asked, ["Done."])
+
+    def test_the_message_is_the_reply_until_other_work(self) -> None:
+        tools = SimpleNamespace(waits_for=None, waits_message=None)
+        self.assertIsNone(waits.reply(tools))
+        call(tools, waits.NAME, waits_for="answer", message=" Which day? ")
+        self.assertEqual(waits.reply(tools), "Which day?")
+        call(tools, "write_file", path="a.md")
+        self.assertIsNone(waits.reply(tools))
 
 
 class OfferedTests(unittest.TestCase):

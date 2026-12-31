@@ -703,6 +703,18 @@ async def run(
 
     try:
         while True:
+            if limits.code_mode:
+                from services.orchestrator import waits_for_person
+
+                waits = waits_for_person.reply(tools)
+                if waits is not None:
+                    # The turn ends on what it asks the person: no other round.
+                    from services.orchestrator.source_truth import without_unretrieved
+
+                    result.text = without_unretrieved(waits, retrieved | tool_urls)
+                    result.state = "done"
+                    setattr(result, "tool_urls", tool_urls)
+                    return result
             # Only the catalog loader supplies this separate instruction channel.
             # Insert after every tool in a batch has its response, and keep the
             # messages in this run's context without persisting them as history.
