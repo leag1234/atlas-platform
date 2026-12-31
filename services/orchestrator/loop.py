@@ -1091,7 +1091,10 @@ async def run(
                     ):
                         handoff_checked = True
                         task, review_cost = await handoff_review.handed_back(
-                            query.question, complete_text, sorted(offered)
+                            query.question,
+                            complete_text,
+                            sorted(offered),
+                            done=handoff_review.calls(messages),
                         )
                         result.cost += review_cost
                         if task is not None:
