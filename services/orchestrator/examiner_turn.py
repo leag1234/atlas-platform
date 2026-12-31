@@ -386,7 +386,10 @@ class GatewayCaller:
             payload["has_attachments"] = True
         if longest > limit + 1:
             payload["progress_timeout"] = round(longest, 1)
-        if whole:
+        # The audit compares a short draft with the person's words. With its own
+        # reasoning atlas-qwen took 59 s, reached the output limit on half of the
+        # drafts and corrected no more than without it (2 s, 2026-12-31).
+        if whole or role == "audit":
             payload["reasoning_disabled"] = True
         try:
             reply = await self.call(payload, max(limit, longest) + 5)
