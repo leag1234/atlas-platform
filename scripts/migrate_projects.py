@@ -1161,6 +1161,10 @@ def restore(
             schema += "\n" + (schema_root / "user_memory_schema.sql").read_text()
         if "scheduled_tasks" in exported:
             schema += "\n" + (schema_root / "project_schedule_schema.sql").read_text()
+        if "supervisors" in exported:
+            schema += (
+                "\n" + (schema_root / "project_supervision_schema.sql").read_text()
+            )
         (destination / "schema.sql").write_text(schema)
         evidence = dict(
             status="restored_offline",
@@ -1212,6 +1216,8 @@ def restore_database(dsn: str, bundle: Path) -> dict[str, Any]:
         order += ("user_memory",)
     if "scheduled_tasks" in exported:
         order += ("scheduled_tasks",)
+    if "supervisors" in exported:
+        order += ("supervisors",)
     if set(exported) != set(order):
         raise ValueError("Recovery schema differs from the supported project store")
     with operator(dsn) as db:
@@ -1248,6 +1254,13 @@ def restore_database(dsn: str, bundle: Path) -> dict[str, Any]:
                 (
                     Path(__file__).resolve().parents[1]
                     / "services/retrieval/project_schedule_schema.sql"
+                ).read_text()
+            )
+        if "supervisors" in exported:
+            db.execute(
+                (
+                    Path(__file__).resolve().parents[1]
+                    / "services/retrieval/project_supervision_schema.sql"
                 ).read_text()
             )
         for table in order:

@@ -66,6 +66,10 @@ WORDS: dict[str, dict[str, str]] = {
         "ago_now": "just now",
         "ago_minutes": "{n} min ago",
         "ago_hours": "{n} h ago",
+        "supervisor": "Supervisor",
+        "supervisor_on": "on",
+        "supervisor_off": "off",
+        "supervisor_unread": "{count} to read",
         "status": "Status",
         "moving": "In progress",
         "waiting": "Waiting for you",
@@ -109,6 +113,10 @@ WORDS: dict[str, dict[str, str]] = {
         "ago_now": "à l’instant",
         "ago_minutes": "il y a {n} min",
         "ago_hours": "il y a {n} h",
+        "supervisor": "Superviseur",
+        "supervisor_on": "activé",
+        "supervisor_off": "désactivé",
+        "supervisor_unread": "{count} à lire",
         "status": "État",
         "moving": "En cours",
         "waiting": "Attend votre réponse",
@@ -152,6 +160,10 @@ WORDS: dict[str, dict[str, str]] = {
         "ago_now": "gerade eben",
         "ago_minutes": "vor {n} Min.",
         "ago_hours": "vor {n} Std.",
+        "supervisor": "Supervisor",
+        "supervisor_on": "ein",
+        "supervisor_off": "aus",
+        "supervisor_unread": "{count} zu lesen",
         "status": "Status",
         "moving": "In Arbeit",
         "waiting": "Wartet auf Sie",
@@ -195,6 +207,10 @@ WORDS: dict[str, dict[str, str]] = {
         "ago_now": "ahora mismo",
         "ago_minutes": "hace {n} min",
         "ago_hours": "hace {n} h",
+        "supervisor": "Supervisor",
+        "supervisor_on": "activado",
+        "supervisor_off": "desactivado",
+        "supervisor_unread": "{count} por leer",
         "status": "Estado",
         "moving": "En curso",
         "waiting": "Espera su respuesta",
@@ -238,6 +254,10 @@ WORDS: dict[str, dict[str, str]] = {
         "ago_now": "adesso",
         "ago_minutes": "{n} min fa",
         "ago_hours": "{n} h fa",
+        "supervisor": "Supervisore",
+        "supervisor_on": "attivo",
+        "supervisor_off": "disattivato",
+        "supervisor_unread": "{count} da leggere",
         "status": "Stato",
         "moving": "In corso",
         "waiting": "Attende la tua risposta",
@@ -423,6 +443,14 @@ def status_text(
             f"{words['tasks']}{colon(lang)} {active} {words['active']}, "
             f"{len(tasks) - active} {words['paused']}"
         )
+    watching = [value["supervisor"] for _, value in places if "supervisor" in value]
+    if watching:
+        state = "on" if any(one["on"] for one in watching) else "off"
+        line = f"{words['supervisor']}{colon(lang)} {words['supervisor_' + state]}"
+        unread = sum(one["unread"] for one in watching)
+        if unread:
+            line += ", " + words["supervisor_unread"].format(count=unread)
+        facts.append(line)
     if spent is not None:
         used, limit = spent
         line = f"{words['spent']}{colon(lang)} {euros(used, lang)}"

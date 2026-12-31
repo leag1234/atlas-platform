@@ -110,7 +110,7 @@ class ExecutionBroker:
                 ),
             ) as client:
                 resolved = await broker_identity(
-                    client, self.subject, self.org, self.project
+                    client, self.subject, self.org, self.project or None
                 )
                 async with client.post(
                     retrieval_url() + self.private_prefix + operation,
