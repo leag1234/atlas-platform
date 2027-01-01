@@ -436,11 +436,17 @@ def _previous_language(
     locale: str | None,
 ) -> str | None:
     """The language of the conversation before its last message: the user's
-    turns decide, the assistant's only when the user's carry no evidence."""
+    turns decide, the assistant's only when the user's carry no evidence.
+
+    A message that is only a structured block holds nobody's words: what Atlas
+    keeps of a project (its state, its passages) travels as such messages, in
+    English, and "Oui, continue." in a French project was answered in English."""
+    from packages.pasted_text import only_structured
+
     for role in ("user", "assistant"):
         found: str | None = None
         for message in messages[:-1]:
-            if message.role == role:
+            if message.role == role and not only_structured(message.text):
                 text = own_prose(message.text) if role == "user" else message.text
                 found = detect(text, (found,) if found else (), locale) or found
         if found is not None:

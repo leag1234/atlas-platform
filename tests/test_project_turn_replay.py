@@ -36,6 +36,8 @@ class ProjectTurnReplayTests(unittest.IsolatedAsyncioTestCase):
 
     def request(self) -> ChatRequest:
         request = ChatRequest(
+            # Two words alone say no language: the interface is the one used.
+            ui_locale="en",
             project_id=PROJECT,
             org_id=PROJECT,
             conversation_id=CONVERSATION,
