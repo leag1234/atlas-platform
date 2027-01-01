@@ -87,6 +87,31 @@ END $$;
 REVOKE ALL ON FUNCTION atlas_projects.release_work_reservations(uuid,uuid,uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION atlas_projects.release_work_reservations(uuid,uuid,uuid) TO atlas_project_app;
 
+CREATE INDEX IF NOT EXISTS running_turns ON atlas_projects.resources(org_id)
+ WHERE kind='turn' AND data->>'state'='running';
+
+-- A turn nobody works on: no live lease holds it, and neither its record nor its
+-- events moved for longer than its kind can stay silent. Work takes its lease right
+-- after the turn opens; an answer without a lease ends within its deadline.
+CREATE OR REPLACE FUNCTION atlas_projects.abandoned_turns(target_org uuid)
+RETURNS SETOF atlas_projects.resources LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+ SELECT t.* FROM atlas_projects.resources t
+ CROSS JOIN LATERAL (SELECT clock_timestamp()-CASE WHEN t.data->>'action'='work'
+  THEN interval '9 minutes' ELSE interval '30 minutes' END AS before) silent
+ WHERE t.kind='turn' AND t.data->>'state'='running'
+ AND (target_org IS NULL OR t.org_id=target_org)
+ AND (t.data->>'updated_at')::timestamptz < silent.before
+ AND NOT EXISTS (SELECT 1 FROM atlas_projects.work_leases l
+  WHERE l.org_id=t.org_id AND l.project_id=t.project_id
+  AND l.data->>'reservation_id'=t.data->>'request_id'
+  AND NOT coalesce((l.data->>'released')::boolean,false))
+ AND NOT EXISTS (SELECT 1 FROM atlas_projects.ledger_events e
+  WHERE e.org_id=t.org_id AND e.project_id=t.project_id
+  AND e.data->>'request_id'=t.data->>'request_id'
+  AND (e.data->>'timestamp')::timestamptz >= silent.before)
+$$;
+REVOKE ALL ON FUNCTION atlas_projects.abandoned_turns(uuid) FROM PUBLIC;
+
 -- Like scheduled_candidates, this maintenance boundary returns no private content.
 -- A selected organization must be the authenticated caller's organization; NULL
 -- is used only by the private scheduler transport to sweep all organizations.
@@ -138,6 +163,30 @@ BEGIN
    WHERE org_id=o AND project_id=w.project_id AND session_id=w.session_id;
    INSERT INTO atlas_projects.audit(org_id,id,member_id,project_id,kind)
    VALUES(o,gen_random_uuid(),w.holder_member_id,w.project_id,'work_lease_expired');
+   recovered := recovered+1;
+  END LOOP;
+ END LOOP;
+ -- Its process disappeared before it took a lease, or it never takes one. Left
+ -- running, it would refuse every later message of its conversation.
+ FOR o IN SELECT DISTINCT org_id FROM atlas_projects.abandoned_turns(target_org) ORDER BY org_id LOOP
+  PERFORM pg_advisory_xact_lock(hashtextextended(o::text,0));
+  FOR w IN SELECT * FROM atlas_projects.abandoned_turns(o) ORDER BY project_id,id LOOP
+   UPDATE atlas_projects.reservations SET state='unknown'
+   WHERE org_id=o AND project_id=w.project_id AND state='reserved'
+   AND resource IN ('daily_model_eur','monthly_model_eur')
+   AND id=public.uuid_generate_v5(w.id,resource);
+   usage := w.data->'usage';
+   usage := usage || jsonb_build_object('reserved_eur',0,'unknown_eur',
+    coalesce((usage->>'unknown_eur')::numeric,0)+coalesce((usage->>'reserved_eur')::numeric,0));
+   stamp := to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"');
+   UPDATE atlas_projects.resources SET data=data || jsonb_build_object(
+    'state','failed','usage',usage,'updated_at',stamp,
+    'revision',(data->>'revision')::bigint+1,
+    'content_refs',data->'content_refs' || jsonb_build_array(jsonb_build_object(
+      'kind','answer','text','Turn interrupted: its process disappeared before a final report arrived.','file_version_id',NULL)))
+   WHERE org_id=o AND project_id=w.project_id AND id=w.id;
+   INSERT INTO atlas_projects.audit(org_id,id,member_id,project_id,kind)
+   VALUES(o,gen_random_uuid(),(w.data->>'created_by_member_id')::uuid,w.project_id,'turn_abandoned');
    recovered := recovered+1;
   END LOOP;
  END LOOP;

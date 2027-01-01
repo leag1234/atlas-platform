@@ -15,33 +15,7 @@ import own_tests
 
 class WorkLeaseRecoveryTests(fixtures.ProjectWorkTests):
     def prepare_work(self) -> None:
-        conversation = self.request(
-            "POST",
-            self.project_path() + "/conversations",
-            "editor",
-            dict(title="Recovery"),
-        )
-        self.assertEqual(conversation.status_code, 201, conversation.text)
-        self.conversation = conversation.json()["id"]
-        self.session = self.new_session()
-        response = self.client.post(
-            "/internal/atlas/transcript/begin",
-            json=dict(
-                request_id=self.turn_id,
-                request=dict(
-                    model="atlas",
-                    org_id=self.org,
-                    project_id=self.project,
-                    conversation_id=self.conversation,
-                    project_action="work",
-                    work_session_id=self.session["id"],
-                    messages=[dict(role="user", content="Write a report")],
-                    stream=True,
-                ),
-            ),
-            headers=self.broker_headers(),
-        )
-        self.assertEqual(response.status_code, 201, response.text)
+        self.open_turn("work")
         self.assertEqual(
             self.broker(
                 "acquire",
@@ -54,6 +28,105 @@ class WorkLeaseRecoveryTests(fixtures.ProjectWorkTests):
             ).status_code,
             200,
         )
+
+    def open_turn(self, action: str) -> None:
+        conversation = self.request(
+            "POST",
+            self.project_path() + "/conversations",
+            "editor",
+            dict(title="Recovery"),
+        )
+        self.assertEqual(conversation.status_code, 201, conversation.text)
+        self.conversation = conversation.json()["id"]
+        self.session = self.new_session()
+        response = self.begin(self.turn_id, action)
+        self.assertEqual(response.status_code, 201, response.text)
+
+    def begin(self, turn: str, action: str) -> Any:
+        work = dict(work_session_id=self.session["id"]) if action == "work" else {}
+        return self.client.post(
+            "/internal/atlas/transcript/begin",
+            json=dict(
+                request_id=turn,
+                request=dict(
+                    model="atlas",
+                    org_id=self.org,
+                    project_id=self.project,
+                    conversation_id=self.conversation,
+                    project_action=action,
+                    messages=[dict(role="user", content="Write a report")],
+                    stream=True,
+                    **work,
+                ),
+            ),
+            headers=self.broker_headers(),
+        )
+
+    def age(self, minutes: int, *, events: bool = True) -> None:
+        """The turn opened that long ago, and so did everything it reported."""
+        moment = "to_char(now() AT TIME ZONE 'UTC'-%s*interval '1 minute','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')"
+        with psycopg.connect(self.admin_dsn) as db:
+            db.execute(
+                "UPDATE atlas_projects.resources SET data=data||jsonb_build_object('updated_at',"
+                + moment
+                + ") WHERE id=%s",
+                (minutes, self.turn_id),
+            )
+            if events:
+                db.execute(
+                    "UPDATE atlas_projects.ledger_events SET data=data||jsonb_build_object('timestamp',"
+                    + moment
+                    + ") WHERE data->>'request_id'=%s",
+                    (minutes, self.turn_id),
+                )
+
+    def turn_state(self) -> dict[str, Any]:
+        with psycopg.connect(self.admin_dsn) as db:
+            row = db.execute(
+                "SELECT data FROM atlas_projects.resources WHERE id=%s",
+                (self.turn_id,),
+            ).fetchone()
+        assert row is not None
+        return dict(row[0])
+
+    def test_a_turn_nobody_works_on_frees_its_conversation(self) -> None:
+        """Opened, then lost before any work: it kept its conversation busy for ever."""
+        for action, silence, lost in (("work", 5, 12), ("chat", 20, 40)):
+            with self.subTest(action=action):
+                self.turn_id = str(uuid4())
+                self.open_turn(action)
+                self.age(silence)
+                self.assertEqual(take_due(), {})
+                self.assertEqual(self.turn_state()["state"], "running")
+                self.error(self.begin(str(uuid4()), action), 409, "session_busy")
+                # Old, and it reported something a moment ago: somebody is on it.
+                self.age(lost, events=False)
+                self.assertEqual(take_due(), {})
+                self.assertEqual(self.turn_state()["state"], "running")
+                self.age(lost)
+                self.assertEqual(take_due(), {})
+                ended = self.turn_state()
+                self.assertEqual(ended["state"], "failed")
+                self.assertEqual(ended["usage"]["reserved_eur"], 0)
+                before = self.snapshot()
+                self.assertEqual(take_due(), {})
+                self.assertEqual(self.snapshot(), before)
+                again = self.begin(str(uuid4()), action)
+                self.assertEqual(again.status_code, 201, again.text)
+        with psycopg.connect(self.admin_dsn) as db:
+            kept = db.execute(
+                "SELECT DISTINCT state FROM atlas_projects.reservations WHERE id=public.uuid_generate_v5(%s::uuid,resource)",
+                (self.turn_id,),
+            ).fetchall()
+        # What it spent before it was lost is not known: the reservation stays.
+        self.assertEqual(kept, [("unknown",)])
+
+    def test_a_working_turn_is_never_taken_for_an_abandoned_one(self) -> None:
+        self.prepare_work()
+        self.age(60)
+        before = self.snapshot()
+        self.assertEqual(take_due(), {})
+        self.assertEqual(self.snapshot(), before)
 
     def broker_headers(self) -> dict[str, str]:
         import os
