@@ -551,5 +551,63 @@ class PublicMessageTests(unittest.TestCase):
         self.assertEqual(generic_message(None, "hidden"), unexpected_failure("en"))
 
 
+class OwnRefusalTests(unittest.IsolatedAsyncioTestCase):
+    """A call our own gateway refuses is said as a defect of Atlas.
+
+    A turn stopped because its request held 102 messages read "the AI model
+    service returned an error": no service had been asked.
+    """
+
+    async def test_only_our_own_refusal_gets_its_own_reason(self) -> None:
+        with patch(
+            "services.orchestrator.code_workspace.work_enabled", return_value=True
+        ):
+            work = Limits(
+                tokens=None,
+                profile=next(iter(PROFILES)),
+                model_calls=10,
+                code_mode=True,
+            )
+        refused = GatewayCallError("invalid_input", 400)
+        for limits, failure, reason in (
+            (work, refused, "own_refusal"),
+            (work, GatewayCallError("provider_error", 502), "provider_error"),
+            (work, RuntimeError("gateway_error"), "provider_error"),
+            # The chat has its own sentences for a stop: unchanged.
+            (Limits(), refused, "provider_error"),
+        ):
+            with self.subTest(reason=reason, work=limits.code_mode):
+                model = Scripted([])
+                with patch.object(model, "complete", AsyncMock(side_effect=failure)):
+                    result = await run(
+                        Query(question="fictional work", lang="en"),
+                        model,
+                        AsyncMock(),
+                        "fictional rules",
+                        limits,
+                    )
+                self.assertEqual((result.state, result.reason), ("stopped", reason))
+
+    def test_the_reason_becomes_its_own_sentence_in_every_language(self) -> None:
+        from services.orchestrator.code_mode import (
+            WORK_FAILURE,
+            provider_failure_reply,
+            stop_words,
+            work_failure_category,
+        )
+
+        category = work_failure_category("own_refusal", tool_failure=False)
+        self.assertEqual(category, "own_refusal")
+        for lang in WORK_FAILURE:
+            with self.subTest(lang=lang):
+                said = stop_words("own_refusal", lang)
+                self.assertIn("Atlas", said)
+                self.assertNotEqual(said, stop_words("other", lang))
+                refused = provider_failure_reply(lang, "invalid_input", 400)
+                self.assertIn(said, refused)
+                down = provider_failure_reply(lang, "provider_error", 502)
+                self.assertNotIn(said, down)
+
+
 if __name__ == "__main__":
     unittest.main()

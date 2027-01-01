@@ -320,6 +320,11 @@ class PublicFailure(RuntimeError):
     """A typed boundary failure whose user-facing detail must survive the loop."""
 
 
+# The reason of a turn stopped by a call that Atlas itself refused (http_gateway.py
+# answers invalid_input before any provider is asked).
+OWN_REFUSAL = "own_refusal"
+
+
 class GatewayError(PublicFailure):
     def __init__(
         self,
@@ -1911,11 +1916,16 @@ async def run(
         result.reason = "cost"
     except PublicFailure:
         raise
-    except (ValueError, RuntimeError, OSError):
+    except (ValueError, RuntimeError, OSError) as exc:
         if reviewed_answer is not None:
             result.state, result.reason, result.text = "done", "", reviewed_answer
             return result
-        result.reason = "provider_error"
+        # Our own gateway refused the call it was given: no model service was asked.
+        result.reason = (
+            OWN_REFUSAL
+            if limits.code_mode and getattr(exc, "code", None) == "invalid_input"
+            else "provider_error"
+        )
     result.state = "stopped"
     result.text = (
         f"Explicit stop: {result.reason}. Tools executed: {result.tool_calls}; limit {limits.tool_calls}. "
