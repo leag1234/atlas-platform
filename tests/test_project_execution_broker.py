@@ -72,8 +72,7 @@ class ExecutionBrokerTests(TestCase):
         conversation of thirty turns could not be opened any more."""
         import asyncio
 
-        from services.orchestrator.project_transcript import TranscriptBroker
-        from services.orchestrator.project_ui import bounded_json
+        from services.orchestrator.project_ui import REPLY_BYTES, bounded_json
 
         body = b'{"history": "' + b"p" * 400_000 + b'"}'
 
@@ -83,13 +82,14 @@ class ExecutionBrokerTests(TestCase):
                     yield body[at : at + size]
 
         reply: Any = type("Reply", (), {"content": Content()})()
-        read = asyncio.run(bounded_json(reply, TranscriptBroker.reply_bytes))
+        read = asyncio.run(bounded_json(reply))
         self.assertEqual(len(read["history"]), 400_000)
+        body = b'{"history": "' + b"p" * REPLY_BYTES + b'"}'
         with (
             self.assertLogs("services.orchestrator.project_ui", logging.WARNING),
             self.assertRaises(ProjectError),
         ):
-            asyncio.run(bounded_json(reply, self.broker().reply_bytes))
+            asyncio.run(bounded_json(reply))
 
     def call_broker(self, operation: str) -> dict[str, Any]:
         import asyncio
