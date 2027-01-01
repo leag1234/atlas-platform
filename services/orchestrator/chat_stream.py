@@ -1179,6 +1179,9 @@ def response(
                     item.reponse += plan_text
                     from services.orchestrator import protected_text
                     from services.orchestrator.narration import without_internal
+                    from services.orchestrator.project_transcript import (
+                        PROVIDER_STOPPED,
+                    )
 
                     # The plan card's text and the receipts code wrote are not
                     # internal text: put back if a filter took them.
@@ -1187,7 +1190,14 @@ def response(
                     )
                     # Internal text never reaches the person (class C4): the
                     # loop's diagnostics, tool-call markup, error envelopes.
-                    cleaned = without_internal(without_diagnostics(item.reponse))
+                    # An answer code wrote whole, the provider's code and status
+                    # included, holds none.
+                    whole = item.work_failure.get("category") == PROVIDER_STOPPED
+                    cleaned = (
+                        item.reponse
+                        if whole
+                        else without_internal(without_diagnostics(item.reponse))
+                    )
                     if cleaned != item.reponse:
                         logging.getLogger(__name__).warning(
                             json.dumps({"event": "diagnostic_withheld"})

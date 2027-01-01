@@ -155,6 +155,10 @@ def known_failure_reply(item: Interaction, lang: str) -> str | None:
     return stopped_work_reply(item, lang)
 
 
+# The model service stopped the turn: its answer is written by provider_failure.
+PROVIDER_STOPPED = "provider_stopped"
+
+
 def provider_failure(exc: GatewayError, lang: str) -> tuple[str, dict[str, Any]]:
     """The answer and the error of a turn the model service stopped.
 
@@ -946,9 +950,12 @@ async def process_scoped_project(request: ChatRequest, item: Interaction) -> Non
             failure_location(exc),
         )
         item.state = "failed"
-        item.work_failure = {}
         item.erreurs.append(str(exc.code))
         item.reponse, error = provider_failure(exc, scoped.lang)
+        # A known reason, already said: the live answer is this text. Left
+        # unnamed, the page showed "temporarily unavailable" while the
+        # conversation kept the true reason.
+        item.work_failure = dict(category=PROVIDER_STOPPED)
     except Exception as exc:
         from packages.configuration import temporarily_unavailable
 
