@@ -76,6 +76,9 @@ SETTLED: dict[str, str] = {
     "it": "Le mie istruzioni lo dicono già: «{words}». Seguile e continua.",
 }
 
+# The code stored with a work turn that ended without a result.
+ENDED_SHORT = "invalid_request"
+
 log = logging.getLogger(__name__)
 
 
@@ -145,7 +148,11 @@ def decide(
         # The turn's own ceiling, not the project's: the work goes on in another.
         again = kept["relaunches"] < RELAUNCHES
         return Step("relaunch" if again else "tell", kind, key)
-    if kind == "failed":
+    # A work turn that ended by itself without a result, as its author's own report
+    # or its checks say (project_transcript.work_error), is not a breakdown: someone
+    # looks at where the product stands, and the work goes on from there.
+    stopped = led and kind == "failed" and row["error"] == ENDED_SHORT
+    if kind == "failed" and not stopped:
         again = (
             not row["scheduled"]
             and row["error"] in RETRYABLE

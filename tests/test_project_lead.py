@@ -348,11 +348,36 @@ class LedProjectTests(SupervisionTests):
         row.update(situation="failed", error="invalid_request", limited=True)
         step = supervision.decide(row, supervision.fresh("t"), now, True)
         self.assertEqual(step and step.act, "relaunch")
-        for changes, led in ((dict(limited=False), True), ({}, False)):
+        for changes, led in (
+            ({}, False),
+            (dict(limited=False), False),
+            (dict(limited=False, error="permission_denied"), True),
+        ):
             step = supervision.decide(
                 {**row, **changes}, supervision.fresh("t"), now, led
             )
             self.assertEqual(step and step.act, "tell")
+
+    def test_a_turn_that_changed_nothing_does_not_end_the_project(self) -> None:
+        """It was taken for a breakdown: a project stopped after one minute because
+        its author, asked to go on, had found nothing to change."""
+        from services.orchestrator.project_transcript import work_error
+
+        self.led()
+        key = "turn-" + self.turn_id
+        self.begin(key=key)
+        body = dict(
+            self.finish_body(),
+            state="failed",
+            content_refs=[],
+            error=work_error(dict(category="result_failed"), "Nothing was changed."),
+        )
+        self.assertEqual(self.broker("finish", body, key=key).status_code, 200)
+        self.assertEqual([job["job"] for job in self.tick(LATER)], ["judge"])
+        job = self.judged("unfinished", note="Nothing was changed")
+        self.assertEqual(job["job"], "review")
+        # What is found is corrected; nothing found is said as for any other turn.
+        self.assertEqual(self.reviewed(point())["kind"], "correct")
 
     def test_the_person_s_message_ends_what_was_led(self) -> None:
         self.led()
