@@ -480,6 +480,37 @@ class WorkToolSelection:
             self.group = "files"
             self.focus = None
 
+    def spend(self, tool: str) -> str:
+        """A research tool used as often as one turn may: it is no longer
+        declared, and the group that makes the file is back once no research tool
+        is left. Returns what to do next."""
+        back = self.research_origin
+        left = tuple(name for name in self.groups.get("research", ()) if name != tool)
+        if left:
+            self.groups["research"] = left
+            self.focus = None if self.focus == tool else self.focus
+            self.pending_focus = (
+                None if self.pending_focus == tool else self.pending_focus
+            )
+        elif "research" in self.groups:
+            if self.pending == "research":
+                self.pending = self.pending_focus = None
+            inside = self.group == "research"
+            self.disable_research()
+            if inside and back is not None:
+                self.group = back
+        return (
+            (f"{', '.join(left)} still runs in the research group. " if left else "")
+            + "Go on with the work: "
+            + (
+                f"switch to the {back} group and make the file. "
+                if back is not None
+                else "switch to the group it needs. "
+            )
+            + "Give as checked, with its source, only what a result of this turn "
+            "contains; say in the file and in your answer what could not be checked."
+        )
+
     @property
     def names(self) -> tuple[str, ...]:
         return self.selected(self.group, self.focus)

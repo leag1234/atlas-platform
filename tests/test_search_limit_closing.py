@@ -488,6 +488,87 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(closing_requested(model.seen[1]))
         self.assertIn("web_search", offered(model.seen[1]))
 
+    async def test_work_goes_on_once_its_searches_are_used(self) -> None:
+        from types import SimpleNamespace
+
+        from services.orchestrator.work_tool_selection import WorkToolSelection
+
+        selection = WorkToolSelection("spreadsheets")
+        selection.deliverable_pending = lambda: True
+        selection.enable_research()
+        selection.switch(json.dumps({"group": "research"}))
+        selection.declarations()
+        ran: list[str] = []
+
+        async def execute(call: Call, timeout: float) -> Message:
+            ran.append(call.id)
+            return {"error": "upstream_timeout"}
+
+        tools = SimpleNamespace(
+            selection=selection,
+            estimate=lambda call: Reservation(0, Decimal(0)),
+            execute=execute,
+        )
+        note = Call("note", "read_file", json.dumps({"path": "a.txt"}))
+
+        def asks(number: int) -> Call:
+            return Call(f"s{number}", "web_search", json.dumps({"query": str(number)}))
+
+        # Far more refused searches than the earlier count, one of them beside
+        # another call, then the work is finished.
+        model = Scripted(
+            [
+                *(Turn("", (asks(number),)) for number in range(8)),
+                Turn("", (asks(8), note)),
+                Turn(ANSWER),
+            ]
+        )
+        with patch.dict(os.environ, {"ATLAS_PROJECT_MODE": "1"}):
+            result = await run(
+                Query(question=QUESTION, lang="en"),
+                model,
+                tools,
+                "",
+                Limits(
+                    profile=code_profile(),
+                    tokens=None,
+                    code_mode=True,
+                    tool_calls=40,
+                    model_calls=40,
+                    cost=Decimal(1),
+                ),
+            )
+        self.assertEqual((result.state, result.text), ("done", ANSWER))
+        self.assertEqual(ran, ["s0", "s1", "s2", "note"])
+        told = [
+            json.loads(str(message["content"]))
+            for message in model.seen[-1]
+            if message.get("role") == "tool"
+        ]
+        refused = [value for value in told if value.get("reason") == "search_limit"]
+        self.assertEqual(len(refused), 6)
+        self.assertIn("spreadsheets group", refused[0]["next_step"])
+        self.assertIn("could not be checked", refused[0]["next_step"])
+
+    def test_used_research_gives_the_turn_back_to_its_file(self) -> None:
+        from services.orchestrator.work_tool_selection import WorkToolSelection
+
+        selection = WorkToolSelection("documents")
+        selection.deliverable_pending = lambda: True
+        selection.enable_research()
+        selection.switch(json.dumps({"group": "research", "focus": "web_search"}))
+        selection.declarations()
+        # Pages already found can still be read.
+        self.assertIn("web_fetch", selection.spend("web_search"))
+        self.assertNotIn("web_search", selection.names)
+        self.assertIn("web_fetch", selection.names)
+        selection.spend("web_fetch")
+        self.assertEqual(selection.group, "documents")
+        self.assertIn("publish_document", selection.names)
+        self.assertNotIn("research", selection.offered_groups())
+        # Said again, nothing breaks.
+        self.assertIn("documents group", selection.spend("web_search"))
+
 
 END_OF_STREAM = {"marker": "end_of_stream"}
 Receive = Callable[[str, dict[str, object], float, Sink], Awaitable[dict[str, object]]]
