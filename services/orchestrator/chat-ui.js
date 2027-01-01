@@ -698,11 +698,24 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
     es: { title: "Aprobación del conector", approve: "Aprobar", deny: "Rechazar", approved: "Aprobado", denied: "Rechazado", failed: "No se pudo enviar la decisión.", always: "Permitir siempre este tipo de acción", remembered: "Aprobado. Las acciones de este tipo ya no pedirán permiso.", warnings: { external: "Esta acción puede cambiar algo en este servicio.", shared: "El resultado será visible para todos los miembros de este proyecto.", change: "Nada cambia hasta que lo apruebe. Una herramienta permitida sin preguntar ya no muestra esta tarjeta." } },
     it: { title: "Approvazione del connettore", approve: "Approva", deny: "Rifiuta", approved: "Approvato", denied: "Rifiutato", failed: "Non è stato possibile inviare la decisione.", always: "Consenti sempre questo tipo di azione", remembered: "Approvato. Le azioni di questo tipo non chiederanno più conferma.", warnings: { external: "Questa azione può modificare qualcosa in questo servizio.", shared: "Il risultato sarà visibile a tutti i membri di questo progetto.", change: "Nulla cambia finché non approvi. Uno strumento consentito senza chiedere non mostra più questa scheda." } }
   };
-  const language = () => {
+  // What a change of a connector's rights says, in the person's language. Only a
+  // whole label or sentence of Atlas is replaced: a tool's name stays as it is.
+  const CHANGES = {
+    fr: { "Tools Atlas may use": "Outils qu’Atlas peut utiliser", "All its tools, each action that changes something on your approval": "Tous ses outils ; chaque action qui modifie quelque chose demande votre accord", "None": "Aucun", "Without asking you each time": "Sans vous demander à chaque fois", "Only the tools marked read-only": "Seulement les outils déclarés en lecture seule", "not marked read-only": "non déclaré en lecture seule", "Limits": "Limites", "New tools": "Nouveaux outils", "Removed tools": "Outils retirés", "Changed tools": "Outils modifiés" },
+    de: { "Tools Atlas may use": "Werkzeuge, die Atlas nutzen darf", "All its tools, each action that changes something on your approval": "Alle Werkzeuge; jede Aktion, die etwas ändert, braucht Ihre Zustimmung", "None": "Keine", "Without asking you each time": "Ohne jedes Mal zu fragen", "Only the tools marked read-only": "Nur die als schreibgeschützt gekennzeichneten Werkzeuge", "not marked read-only": "nicht als schreibgeschützt gekennzeichnet", "Limits": "Grenzen", "New tools": "Neue Werkzeuge", "Removed tools": "Entfernte Werkzeuge", "Changed tools": "Geänderte Werkzeuge" },
+    es: { "Tools Atlas may use": "Herramientas que Atlas puede usar", "All its tools, each action that changes something on your approval": "Todas sus herramientas; cada acción que cambia algo requiere su aprobación", "None": "Ninguna", "Without asking you each time": "Sin preguntarle cada vez", "Only the tools marked read-only": "Solo las herramientas declaradas de solo lectura", "not marked read-only": "no declarada de solo lectura", "Limits": "Límites", "New tools": "Herramientas nuevas", "Removed tools": "Herramientas retiradas", "Changed tools": "Herramientas modificadas" },
+    it: { "Tools Atlas may use": "Strumenti che Atlas può usare", "All its tools, each action that changes something on your approval": "Tutti i suoi strumenti; ogni azione che modifica qualcosa richiede la sua approvazione", "None": "Nessuno", "Without asking you each time": "Senza chiedere ogni volta", "Only the tools marked read-only": "Solo gli strumenti dichiarati in sola lettura", "not marked read-only": "non dichiarato in sola lettura", "Limits": "Limiti", "New tools": "Nuovi strumenti", "Removed tools": "Strumenti rimossi", "Changed tools": "Strumenti modificati" },
+  };
+  const code = () => {
     let stored = "";
     try { stored = localStorage.getItem("locale") || ""; } catch { stored = ""; }
-    const code = (stored || document.documentElement.lang || navigator.language || "en").toLowerCase().split("-")[0];
-    return WORDS[code] || WORDS.en;
+    return (stored || document.documentElement.lang || navigator.language || "en").toLowerCase().split("-")[0];
+  };
+  const language = () => WORDS[code()] || WORDS.en;
+  const changed = text => {
+    const said = CHANGES[code()], note = "not marked read-only";
+    if (!said) return text;
+    return Object.hasOwn(said, text) ? said[text] : text.replaceAll(`(${note})`, `(${said[note]})`);
   };
   const node = (tag, className, text) => {
     const element = document.createElement(tag);
@@ -759,7 +772,8 @@ html.dark img[data-atlas-brand="model"] { content:url('/static/atlas/brand/svg/a
       const list = node("dl", "atlas-connector-details");
       for (const item of details) {
         if (!Array.isArray(item)) continue;
-        list.append(node("dt", "", String(item[0] ?? "")), node("dd", "", String(item[1] ?? "")));
+        const [name, value] = [String(item[0] ?? ""), String(item[1] ?? "")].map(text => approval.warning === "change" ? changed(text) : text);
+        list.append(node("dt", "", name), node("dd", "", value));
       }
       card.append(list);
     }

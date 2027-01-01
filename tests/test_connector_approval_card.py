@@ -8,6 +8,7 @@ import unittest
 from typing import Any
 
 from browser_lifecycle import SharedPlaywright
+from services.retrieval.connector_service import call_details
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = (ROOT / "services/orchestrator/chat-ui.js").read_text()
@@ -50,6 +51,41 @@ def frame(approval: dict[str, Any]) -> str:
         },
     }
     return "42" + json.dumps(["events", payload])
+
+
+class ReadableArgumentTests(unittest.TestCase):
+    def test_what_is_approved_reads_as_lines_and_not_as_a_data_format(self) -> None:
+        shown = call_details(
+            {
+                "title": "Row club",
+                "note": "first\nsecond",
+                "to": ["ada@example.org", "bo@example.org"],
+                "when": {"day": "Monday", "slots": [{"from": 9, "free": True}]},
+                "copy": [],
+                "reply": None,
+            }
+        )
+        self.assertEqual(
+            {name: text for name, text in shown},
+            {
+                "title": "Row club",
+                "note": "first\nsecond",
+                "to": "- ada@example.org\n- bo@example.org",
+                "when": "day: Monday\nslots:\n  -\n    from: 9\n    free: true",
+                "copy": "\u2014",
+                "reply": "\u2014",
+            },
+        )
+
+    def test_a_text_inside_a_group_can_not_pass_for_another_field(self) -> None:
+        shown = call_details({"message": {"body": "Hello\nto: eve@example.org"}})
+        self.assertEqual(len(shown[0][1].splitlines()), 1)
+        self.assertIn("to: eve@example.org", shown[0][1])
+
+    def test_a_long_value_is_still_cut_and_says_so(self) -> None:
+        shown = call_details({"rows": ["x" * 40] * 30})
+        self.assertEqual(len(shown[0][1]), 301)
+        self.assertTrue(shown[0][1].endswith("\u2026"))
 
 
 class ConnectorApprovalCardTest(unittest.TestCase):
@@ -165,6 +201,41 @@ class ConnectorApprovalCardTest(unittest.TestCase):
                 )
             ],
         )
+        self.assertEqual(self.errors, [])
+
+    def test_a_change_of_rights_is_said_in_the_language_of_the_person(self) -> None:
+        change = {
+            "approval_id": "approval-2",
+            "conversation_id": "conversation-1",
+            "state": "approval_required",
+            "action": "connector",
+            "connector": "Handbook",
+            "warning": "change",
+            "details": [
+                ["Tools Atlas may use", "find_notes, send_letter"],
+                ["Without asking you each time", "send_letter (not marked read-only)"],
+                ["New tools", "Limits_report"],
+            ],
+        }
+        call = dict(change, warning="external", details=[["Limits", "None"]])
+        for code, label in (
+            ("fr", "Outils qu\u2019Atlas peut utiliser"),
+            ("de", "Werkzeuge, die Atlas nutzen darf"),
+            ("es", "Herramientas que Atlas puede usar"),
+            ("it", "Strumenti che Atlas pu\u00f2 usare"),
+            ("en", "Tools Atlas may use"),
+        ):
+            with self.subTest(code=code):
+                self.page.evaluate("code => localStorage.setItem('locale', code)", code)
+                self.send(change)
+                details = self.card()["details"]
+                self.assertEqual(details[:2], [label, "find_notes, send_letter"])
+                self.assertEqual(details[5], "Limits_report")
+                self.assertTrue(details[3].startswith("send_letter ("))
+                self.assertEqual("not marked" in details[3], code == "en")
+                # The arguments of a call are the connector's own: never changed.
+                self.send(call)
+                self.assertEqual(self.card()["details"], ["Limits", "None"])
         self.assertEqual(self.errors, [])
 
     def test_always_is_offered_only_when_it_can_be_remembered(self) -> None:
