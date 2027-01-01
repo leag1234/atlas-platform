@@ -147,7 +147,10 @@ WITNESS = """Someone reports a defect of a product. Someone else then used it to
 the product was opened, in order, and what came back. Judge only whether the one shows the other. First find, step by step,
 what the report says to do, then what was done.
 
-Reply with a JSON object: {"why": "what the report says happens, and what the results show, in one or two sentences",
+Reply with a JSON object: {"got": "what these steps gave, the part that decides",
+"right": "what these very same steps would have given on a product that does what the report expects, worked out",
+"same": true when the two are the same: these steps then tell a right product from a wrong one in nothing; else false,
+"why": "what the report says happens, and what the results show, in one or two sentences",
 "verdict": one of
 "shown": what was done is what the report describes, and the results show the person misled, stopped, or losing something,
    as reported;
@@ -166,6 +169,7 @@ NOT_THE_SAME = (
     "[this does not show what is reported: {why} Do what the report describes, from "
     "a page opened as new, then your finding]"
 )
+NOT_TELLING = "a product without this defect gives the same with these steps: "
 NOT_SHOWN = (
     '[the words of "shown" are in no result above: copy one short line exactly, '
     "or try again]"
@@ -617,7 +621,18 @@ async def witnessed(
     defect: Defect, session: Session, request: str
 ) -> tuple[str, str] | None:
     """(what was done shows of the report, why), as someone without the source sees
-    it; None when nobody could say."""
+    it; None when nobody could say. That it shows the defect takes two readers: a
+    project is stuck on a proof that holds whatever its author corrects."""
+    seen = await witness(defect, session, request, "judge")
+    if seen is None or seen[0] != "shown":
+        return seen
+    second = await witness(defect, session, request, "audit")
+    return seen if second is None else second
+
+
+async def witness(
+    defect: Defect, session: Session, request: str, role: examiner.Role
+) -> tuple[str, str] | None:
     done = "\n\n".join(
         f"DONE: {json.dumps(action, ensure_ascii=False)}\nWHAT CAME BACK:\n{text}"
         for action, text in session.trail
@@ -632,11 +647,17 @@ async def witnessed(
             },
         ],
         WITNESS_TOKENS,
+        role,
     )
     verdict = (value or {}).get("verdict")
     if verdict not in {"shown", "absent", "other"}:
         return None
-    return str(verdict), _words((value or {}).get("why"), 400)
+    why = _words((value or {}).get("why"), 400)
+    if verdict == "shown" and (value or {}).get("same") is True:
+        # A right product would have given it too. Kept as a proof, it still held
+        # once the defect was corrected, and a project was stuck on it.
+        return "other", NOT_TELLING + _words((value or {}).get("right"), 200)
+    return str(verdict), why
 
 
 def told(defect: Defect) -> str:

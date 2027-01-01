@@ -55,7 +55,11 @@ class Model:
                 for name, says in self.witness.items()
                 if name in messages[1]["content"] and says
             ]
-            value = {"verdict": says[0].pop(0) if says else self.found, "why": "Seen."}
+            verdict = says[0].pop(0) if says else self.found
+            # "same": a product without the defect gives this too.
+            same = verdict == "same"
+            value = {"verdict": "shown" if same else verdict, "why": "Seen."}
+            value |= {"same": same, "right": "+ Roses planted"}
         else:
             asked = messages[1]["content"]
             value = next(
@@ -239,6 +243,28 @@ class CriticTests(unittest.TestCase):
         self.assertNotIn("<div class=bed>", "".join(witnessed))
         # Opened as new, the page owes nothing to what was done before.
         self.assertNotIn("Shed planted", witnessed[1])
+
+    def test_a_proof_tells_a_right_product_from_a_wrong_one(self) -> None:
+        """Steps that give the same on both were kept as a proof: the defect still
+        "stood" once corrected, and the project was stuck on it."""
+        stands = {"finding": "stands", "shown": "+ Roses planted", "cause": "x"}
+        for said, finding in (
+            (["same", "shown", "shown"], "stands"),
+            # One reader alone does not hold a project back.
+            (["shown", "other", "shown", "shown"], "stands"),
+            (["shown", "absent"], "works"),
+            (["same"] * 9, "unproven"),
+        ):
+            model = Model(
+                [use("Beds"), {"disappoints": [defect("Roses vanish")]}],
+                {"Roses": [use("Roses"), *(dict(stands) for _ in range(9))]},
+                witness={"Roses": list(said)},
+            )
+            report = review(model, Browser())
+            self.assertEqual([item.finding for item in report.defects], [finding], said)
+            if said[0] == "same":
+                sent = "".join(model.sent)
+                self.assertIn("gives the same with these steps: + Roses", sent)
 
     def test_what_is_not_worth_a_trial_is_sorted_out(self) -> None:
         """Without what it had asked before, a review asked for the opposite."""
