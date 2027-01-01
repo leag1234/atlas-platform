@@ -834,6 +834,24 @@ class AppSteps(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(quiet["downloads"], [])
         self.assertNotIn("sound", quiet["steps"][0]["state"])
 
+    async def test_a_place_among_others_says_which_one_it_is(self) -> None:
+        """A tester took the key beside for the one it meant, and a page that
+        worked was reported broken."""
+        page = """<div id=keys><button>7</button><button aria-label=Comma>,</button>
+        <button onclick="this.remove()">0</button></div>"""
+        names = ["#keys button >> nth=1", "#keys button >> nth=2", "7"]
+        steps: list[dict[str, Any]] = [
+            dict(action="click", target=name, value=None) for name in names
+        ]
+        result = await app_render.use(page.encode(), steps, list(use_tools.READ_ALL))
+        self.assertEqual(
+            [step.get("named") for step in result["steps"]], [None, "Comma", "0", None]
+        )
+        from services.orchestrator.examiner_observe import describe_app
+
+        told = describe_app("keys.html", result, asked=steps)
+        self.assertIn('ok (found by selector: "Comma")', told)
+
     async def test_steps_reload_and_storage(self) -> None:
         result = await app_render.use(NOTES.encode(), STEPS, list(use_tools.READ_ALL))
         self.assertTrue(result["loaded"], result)

@@ -22,9 +22,16 @@ class Model:
         critic_says: list[Any],
         reader_says: dict[str, list[Any]],
         suspects: Any = (),
+        witness: dict[str, list[str]] | None = None,
+        sorts: Any = (),
+        undone: dict[str, dict[str, Any]] | None = None,
     ):
+        self.undone = undone or {}
+        self.sorted = list(sorts)
         self.critic_says, self.reader_says = critic_says, reader_says
         self.suspects = suspects
+        # What the witness says of a report; by default, what its reader found.
+        self.witness, self.found = witness or {}, "shown"
         self.sent: list[str] = []
 
     async def complete(
@@ -37,11 +44,24 @@ class Model:
             value = self.critic_says.pop(0)
         elif messages[0]["content"] == critic.SUSPECT:
             value = {"suspects": self.suspects}
+        elif messages[0]["content"] == critic.SORT:
+            value = {"sorted": self.sorted.pop(0) if self.sorted else []}
+        elif messages[0]["content"] == critic.UNDO:
+            report = messages[1]["content"].split("THE REPORT:")[1]
+            value = next((v for k, v in self.undone.items() if k in report), {})
+        elif messages[0]["content"] == critic.WITNESS:
+            says = [
+                says
+                for name, says in self.witness.items()
+                if name in messages[1]["content"] and says
+            ]
+            value = {"verdict": says[0].pop(0) if says else self.found, "why": "Seen."}
         else:
             asked = messages[1]["content"]
             value = next(
                 says.pop(0) for name, says in self.reader_says.items() if name in asked
             )
+            self.found = "absent" if value.get("finding") == "works" else "shown"
         return examiner.Reply(json.dumps(value), Decimal("0.01"))
 
 
@@ -198,6 +218,103 @@ class CriticTests(unittest.TestCase):
         report = review(model, Browser(), known=[first])
         self.assertEqual([item.finding for item in report.defects], ["works"])
         self.assertEqual(first.finding, "stands")
+
+    def test_a_result_of_other_steps_proves_nothing(self) -> None:
+        """A line quoted from any result was a proof: what worked was reported
+        broken on the strength of something else that was done."""
+        stands = {"finding": "stands", "shown": "+ Shed planted", "cause": "x"}
+        right = {"finding": "stands", "shown": "+ Roses planted", "cause": "x"}
+        model = Model(
+            [use("Beds"), {"disappoints": [defect("Roses vanish")]}],
+            {"Roses": [use("Shed"), stands, use("Roses", fresh=True), right]},
+            witness={"Roses": ["other", "absent"]},
+        )
+        report = review(model, Browser())
+        self.assertEqual([item.finding for item in report.defects], ["works"])
+        sent = "".join(model.sent)
+        self.assertIn("does not show what is reported: Seen.", sent)
+        # The witness has what was done and what came back, never the source.
+        witnessed = [text for text in model.sent if "WHAT CAME BACK" in text]
+        self.assertEqual(len(witnessed), 2)
+        self.assertNotIn("<div class=bed>", "".join(witnessed))
+        # Opened as new, the page owes nothing to what was done before.
+        self.assertNotIn("Shed planted", witnessed[1])
+
+    def test_what_is_not_worth_a_trial_is_sorted_out(self) -> None:
+        """Without what it had asked before, a review asked for the opposite."""
+        asked = [dict(what="Roses start alone", expected="One click plants them")]
+        reports = ["Roses need a click", "Tulips vanish", "Tulips go", "Moss is green"]
+        reports += ["Moss is not blue", "Ferns wilt"]
+        stands = {"finding": "stands", "shown": "+ Tulips planted", "cause": "x"}
+        agreed = [
+            dict(report=2, **{"as": "same"}, of=3),
+            dict(report=3, **{"as": "same"}, of=2),
+            dict(report=4, **{"as": "taste"}),
+            # What it says again is not tried: it is.
+            dict(report=5, **{"as": "same"}, of=4),
+            dict(report=9, **{"as": "taste"}),
+            dict(report=[1], **{"as": {}}),
+            "nothing",
+        ]
+        quoted = dict(number=1, said="One click plants them", as_asked=True)
+        model = Model(
+            [use("Beds"), {"disappoints": [defect(what) for what in reports]}],
+            {
+                name: [use("Tulips"), dict(stands)]
+                for name in ("Tulips vanish", "Moss is not", "Ferns")
+            },
+            sorts=[agreed, [*agreed, dict(report=6, **{"as": "taste"})]],
+            undone={"Roses": quoted},
+        )
+        report = review(model, Browser(), asked=asked)
+        self.assertEqual(
+            [item.finding for item in report.defects],
+            ["undo", "stands", "same", "taste", "stands", "stands"],
+        )
+        self.assertEqual(report.defects[0].shown, "One click plants them")
+        # The critic and the reader of the source are told what was asked before.
+        told = [text for text in model.sent if "- Roses start alone -> One" in text]
+        self.assertEqual(len(told), 2)
+        # Without the words of a change, nothing says that it takes one back.
+        for changed in (
+            dict(said="Two clicks"),
+            dict(said=""),
+            dict(number=2),
+            dict(number=None),
+            dict(as_asked=False),
+        ):
+            model = Model(
+                [use("Beds"), {"disappoints": [defect("Tulips vanish")]}],
+                {"Tulips": [use("Tulips"), dict(stands)]},
+                undone={"Tulips": {**quoted, **changed}},
+            )
+            standing = review(model, Browser(), asked=asked).standing()
+            self.assertEqual(len(standing), 1, changed)
+
+    def test_what_showed_a_defect_is_done_again_once_corrected(self) -> None:
+        stands = {"finding": "stands", "shown": "+ Roses planted", "cause": "x"}
+        model = Model(
+            [use("Beds"), {"disappoints": [defect("Roses vanish")]}],
+            {"Roses": [use("Gate"), use("Roses"), stands]},
+        )
+        (found,) = review(model, Browser()).standing()
+        steps = json.loads(found.replay)["app"]["steps"]
+        self.assertEqual([step["target"] for step in steps], ["Gate", "Roses"])
+        # Nobody has to find it anew: one look at the same steps says it.
+        for verdict, finding in (("absent", "works"), ("shown", "stands")):
+            browser, model = Browser(), Model([], {}, witness={"Roses": [verdict]})
+            (item,) = review(model, browser, known=[found]).defects
+            self.assertEqual((item.finding, item.cause), (finding, "x"))
+            self.assertIn((["Gate", "Roses"], False), browser.calls)
+            self.assertEqual(item.replay, found.replay)
+        # A control that changed its name is looked for.
+        model = Model(
+            [],
+            {"Roses": [use("Rose bed"), {"finding": "works", "shown": "Rose bed"}]},
+            witness={"Roses": ["other", "absent"]},
+        )
+        (item,) = review(model, Browser(), known=[found]).defects
+        self.assertEqual(item.finding, "works")
 
     def test_what_holds_nothing_back_is_not_tried(self) -> None:
         found = [defect("Roses lean", weight="minor"), defect("Tulips vanish")]

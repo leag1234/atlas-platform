@@ -620,8 +620,14 @@ PRESSED = """(() => {
   };
   window.__atlasPressed = pressed;
 })()"""
-CONTROLS = r"""
+# What a control says it is, as someone who sees the page reads it.
+LABELLED = r"""(el) => String(el.getAttribute('aria-label') || el.innerText || el.title || el.placeholder || (el.labels && el.labels[0] && el.labels[0].innerText) || el.name || '').replace(/\s+/g, ' ').trim().slice(0, 40)"""
+CONTROLS = (
+    r"""
 (limits) => {
+  const labelled = """
+    + LABELLED
+    + r""";
   const NATIVE = 'button,a[href],input:not([type=hidden]),select,textarea,summary,canvas,[role=button],[role=tab],[role=checkbox],[role=switch],[role=slider],[tabindex]';
   const pressed = window.__atlasPressed || new WeakSet();
   const clean = (text) => String(text || '').replace(/\s+/g, ' ').trim();
@@ -653,7 +659,7 @@ CONTROLS = r"""
     }
     if (!groups.has(css)) groups.set(css, { target: css, count: 0, tops: [], named: [], all: [...document.querySelectorAll(css)].filter(shown), at: [] });
     const group = groups.get(css);
-    const label = clean(el.getAttribute('aria-label') || el.innerText || el.title || el.placeholder || (el.labels && el.labels[0] && el.labels[0].innerText) || el.name).slice(0, 40);
+    const label = labelled(el);
     group.tops.push(Math.round(box.top / 4));
     const place = group.all.indexOf(el);
     group.at.push(place);
@@ -680,6 +686,7 @@ CONTROLS = r"""
   return { list: list.slice(0, limits.groups), looks };
 }
 """
+)
 CONTROL_LIMITS = {"most": 600, "groups": 40, "labels": 16}
 LOOKS_TOLD = 6
 # Where things are and what is drawn: the place of every element, and the largest
@@ -1027,6 +1034,12 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
                         if locator is None:
                             raise LookupError("target_not_found")
                         entry["found_by"] = how
+                        # Told before it is used: a place among others says
+                        # nothing of which one it is, and it may not stay.
+                        with suppress(Error):
+                            said = locator.evaluate(LABELLED, timeout=1000)
+                            if said and said != target:
+                                entry["named"] = said
                     if action == "click":
                         if locator is None:
                             raise LookupError("click_needs_a_target")

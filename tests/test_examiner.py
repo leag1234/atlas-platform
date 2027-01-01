@@ -946,6 +946,7 @@ class JudgementTests(unittest.IsolatedAsyncioTestCase):
                     "target": "Seed name",
                     "ok": True,
                     "found_by": "placeholder",
+                    "named": "Seed to offer",
                     "state": state("0", {}),
                 },
                 {
@@ -996,6 +997,7 @@ class JudgementTests(unittest.IsolatedAsyncioTestCase):
         )
         output = result.rounds[0].output
         self.assertIn("step 1: set 'Seed name' = \"borage\": ok", output)
+        self.assertIn('ok (found by placeholder: "Seed to offer")', output)
         self.assertIn("visible text: 1 borage", output)
         self.assertIn('"seeds": "borage"', output)
         self.assertIn("step 3: reload: ok", output)

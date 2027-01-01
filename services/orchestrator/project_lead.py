@@ -69,13 +69,18 @@ async def look(job: dict[str, Any]) -> tuple[critic.Report | None, str, Decimal]
                 point["expected"],
                 point["weight"],
                 point["about"],
+                cause=point.get("cause", ""),
+                replay=point.get("replay", ""),
             )
             for point in job["known"]
         ]
         caller = GatewayCaller(job["model"])
         # Of the two readers that did not write, the exacting one: the other took
         # what it was told for proven (four models compared, 2026-12-31).
-        caller.judge_profile = caller.second_profile or caller.judge_profile
+        caller.judge_profile, caller.second_profile = (
+            caller.second_profile or caller.judge_profile,
+            caller.judge_profile,
+        )
         report = await critic.review(
             job["request"],
             await files_of(job),
@@ -83,6 +88,7 @@ async def look(job: dict[str, Any]) -> tuple[critic.Report | None, str, Decimal]
             instruments,
             usage,
             known or None,
+            job.get("asked") or (),
         )
         failed = usage.failed[-1].cause if usage.failed else "unfinished"
         return report, "" if report.completed else failed, usage.cost_eur
@@ -147,6 +153,7 @@ async def review(job: dict[str, Any]) -> dict[str, Any]:
                     weight=point.weight,
                     about=point.about,
                     finding=point.finding,
+                    replay=point.replay,
                 )
                 for point in points
             ],
