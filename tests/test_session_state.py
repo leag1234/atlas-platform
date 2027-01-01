@@ -102,6 +102,34 @@ class SessionStateTests(unittest.TestCase):
 
 
 class SessionAssemblyTests(unittest.IsolatedAsyncioTestCase):
+    def test_what_atlas_keeps_of_a_project_is_nobody_s_language(self) -> None:
+        """A short message takes the language of the conversation: the state and the
+        passages sent with it, in English, were read as the person's words."""
+        from packages.language import conversation_language, prose_language
+        from services.orchestrator.session_context import component
+
+        state = dict(goal="Fix the order form and publish it for the whole team")
+        kept = component("document_passages", dict(coverage="All the files were read"))
+        for language, first, short in (
+            ("fr", "Prépare le bon de commande du club pour samedi.", "Oui, continue."),
+            ("de", "Erstelle bitte das Bestellformular für den Verein.", "Ja, weiter."),
+            ("es", "Prepara la hoja de pedidos del club para el sábado.", "Sí, sigue."),
+            ("it", "Prepara il modulo d'ordine del club per sabato.", "Sì, continua."),
+            ("en", "Prepare the order form of the club for Saturday.", "Yes, go on."),
+        ):
+            history = [
+                component("project_instructions", ""),
+                component("session_state", state),
+                ChatMessage(role="user", content=first),
+                kept,
+                ChatMessage(role="user", content=short),
+            ]
+            for locale in (language, "en", "fr"):
+                with self.subTest(language=language, locale=locale):
+                    found = conversation_language(history, locale)
+                    self.assertEqual(found, language)
+                    self.assertEqual(prose_language(history, found), language)
+
     async def test_stable_prefix_state_history_tools_documents_and_three_compactions(
         self,
     ) -> None:
