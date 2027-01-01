@@ -619,6 +619,16 @@ def question_of(files: ProjectFiles, turn: str) -> str:
     )
 
 
+def stopped_request(files: ProjectFiles, turn: str) -> str:
+    """What the turn that stopped was asked. It may have been a correction or a
+    stage: with the first request in its place, what it had to do was lost, and
+    the history holds the completed turns only."""
+    asked = question_of(files, turn)
+    for again in AGAIN.values():
+        asked = asked.removesuffix(again.format(words=""))
+    return asked
+
+
 def material(scope: Scope, job: dict[str, Any]) -> dict[str, Any]:
     """What one judgement reads, from the project itself."""
     files = ProjectFiles(scope)
@@ -660,7 +670,7 @@ def prepared(scope: Scope, job: dict[str, Any]) -> dict[str, Any] | None:
         session_id=None,
         text=SENT.get(job.get("kind", ""), SETTLED)[job["locale"]].format(words=words)
         if words
-        else AGAIN[job["locale"]].format(words=question_of(files, job["root"])),
+        else AGAIN[job["locale"]].format(words=stopped_request(files, job["after"])),
     )
     if asked["action"] == "work":
         # What the page opens at each message of the person: every file of the
