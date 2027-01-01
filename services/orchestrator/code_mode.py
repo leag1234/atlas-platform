@@ -247,6 +247,7 @@ WORK_FAILURE = {
         "approval_failed": "a command you approved could not be started",
         "other": "the work stopped before finishing",
         "provider": "the AI model service returned an error{detail}; the request is fine and can be sent again as it is for another try",
+        "own_refusal": "Atlas refused a call it had prepared itself; this is a defect of Atlas, neither your request nor the AI model service is the cause",
         "limit": "a usage limit of the AI model service was reached{detail}; this is a limit, not an outage, and the work can be tried again later",
         "project_gone": "the project or conversation this work was in was removed during the turn; nothing was delivered, and sending the request again starts it over",
         "changed_elsewhere": "a file this work started from was changed elsewhere in the meantime; the files linked above are saved",
@@ -265,6 +266,7 @@ WORK_FAILURE = {
         "approval_failed": "une commande que vous avez autorisée n'a pas pu démarrer",
         "other": "le travail s'est arrêté avant la fin",
         "provider": "le service de modèles d'IA a renvoyé une erreur{detail} ; la demande n'est pas en cause et peut être renvoyée telle quelle pour un nouvel essai",
+        "own_refusal": "Atlas a refusé un appel qu'il avait lui-même préparé ; c'est un défaut d'Atlas, ni votre demande ni le service de modèles d'IA n'est en cause",
         "limit": "une limite d'utilisation du service de modèles d'IA a été atteinte{detail} ; c'est une limite, pas une panne, et le travail pourra être relancé plus tard",
         "project_gone": "le projet ou la conversation dans lequel ce travail se trouvait a été supprimé pendant le tour ; rien n'a été livré, et renvoyer la demande la relance",
         "changed_elsewhere": "un fichier dont ce travail partait a été modifié ailleurs entre-temps ; les fichiers en lien ci-dessus sont enregistrés",
@@ -283,6 +285,7 @@ WORK_FAILURE = {
         "approval_failed": "ein von Ihnen erlaubter Befehl konnte nicht gestartet werden",
         "other": "die Arbeit wurde vor dem Abschluss beendet",
         "provider": "der KI-Modelldienst hat einen Fehler zurückgegeben{detail}; an der Anfrage liegt es nicht, sie kann unverändert erneut gesendet werden",
+        "own_refusal": "Atlas hat einen selbst vorbereiteten Aufruf abgelehnt; das ist ein Fehler von Atlas, weder die Anfrage noch der KI-Modelldienst ist die Ursache",
         "limit": "ein Nutzungslimit des KI-Modelldienstes wurde erreicht{detail}; das ist ein Limit, keine Störung, und die Arbeit kann später erneut versucht werden",
         "project_gone": "das Projekt oder die Unterhaltung, in dem diese Arbeit lief, wurde während des Durchgangs entfernt; nichts wurde geliefert, und erneutes Senden startet sie neu",
         "changed_elsewhere": "eine Datei, von der diese Arbeit ausging, wurde inzwischen an anderer Stelle geändert; die oben verlinkten Dateien sind gespeichert",
@@ -301,6 +304,7 @@ WORK_FAILURE = {
         "approval_failed": "un comando que usted autorizó no se pudo iniciar",
         "other": "el trabajo se detuvo antes de terminar",
         "provider": "el servicio de modelos de IA devolvió un error{detail}; la solicitud no es la causa y se puede enviar de nuevo tal cual para otro intento",
+        "own_refusal": "Atlas rechazó una petición que él mismo había preparado; es un defecto de Atlas, ni su solicitud ni el servicio de modelos de IA son la causa",
         "limit": "se alcanzó un límite de uso del servicio de modelos de IA{detail}; es un límite, no una avería, y el trabajo se puede intentar de nuevo más tarde",
         "project_gone": "el proyecto o la conversación en la que estaba este trabajo se eliminó durante el turno; no se entregó nada, y reenviar la solicitud la inicia de nuevo",
         "changed_elsewhere": "un archivo del que partía este trabajo se modificó en otro lugar mientras tanto; los archivos enlazados arriba están guardados",
@@ -319,6 +323,7 @@ WORK_FAILURE = {
         "approval_failed": "un comando che hai autorizzato non è stato avviato",
         "other": "il lavoro si è interrotto prima della fine",
         "provider": "il servizio dei modelli di IA ha restituito un errore{detail}; la richiesta non è la causa e può essere inviata di nuovo così com'è per un altro tentativo",
+        "own_refusal": "Atlas ha rifiutato una chiamata che aveva preparato lui stesso; è un difetto di Atlas, né la tua richiesta né il servizio dei modelli di IA ne sono la causa",
         "limit": "è stato raggiunto un limite di utilizzo del servizio dei modelli di IA{detail}; è un limite, non un guasto, e il lavoro potrà essere ritentato più tardi",
         "project_gone": "il progetto o la conversazione in cui si trovava questo lavoro è stato rimosso durante il turno; non è stato consegnato nulla e inviare di nuovo la richiesta la riavvia",
         "changed_elsewhere": "un file da cui partiva questo lavoro è stato modificato altrove nel frattempo; i file collegati sopra sono salvati",
@@ -379,7 +384,13 @@ def provider_detail(code: str, status: int = 0) -> str:
 def provider_failure_reply(lang: str, code: str, status: int = 0) -> str:
     """The answer of a Work turn the model service stopped, named."""
     words = addressing.addressed_table(WORK_FAILURE.get(lang, WORK_FAILURE["en"]), lang)
-    kind = "limit" if code in PROVIDER_LIMIT_CODES else "provider"
+    kind = (
+        "limit"
+        if code in PROVIDER_LIMIT_CODES
+        else "own_refusal"
+        if code == "invalid_input"
+        else "provider"
+    )
     return str(words["template"]).format(
         reason=str(words[kind]).format(detail=provider_detail(code, status))
     )
@@ -448,6 +459,8 @@ def work_failure_category(reason: str, *, tool_failure: bool) -> str | None:
     if reason == "provider_error":
         # Said, never handed to the chat alone (provider_failure_reply).
         return "provider"
+    if reason == "own_refusal":
+        return "own_refusal"
     if reason == "wall_clock":
         return "time_limit"
     if reason in STEP_LIMITS:
