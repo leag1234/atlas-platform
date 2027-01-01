@@ -57,7 +57,7 @@ class ToolCall(BaseModel):
 
 class Reply(BaseModel):
     content: str | None = Field(default=None, max_length=128000)
-    tool_calls: list[ToolCall] = Field(default_factory=list, max_length=10)
+    tool_calls: list[ToolCall] = Field(default_factory=list)
 
 
 class Choice(BaseModel):

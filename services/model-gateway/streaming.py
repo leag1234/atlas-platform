@@ -24,7 +24,7 @@ class FunctionDelta(BaseModel):
 
 
 class CallDelta(BaseModel):
-    index: int = Field(ge=0, lt=10, strict=True)
+    index: int = Field(ge=0, strict=True)
     id: str = Field(default="", max_length=200)
     type: Literal["function"] = "function"
     function: FunctionDelta = Field(default_factory=FunctionDelta)
@@ -34,7 +34,9 @@ class Delta(BaseModel):
     content: str | None = None
     reasoning: str | None = None
     reasoning_content: str | None = None
-    tool_calls: list[CallDelta] = Field(default_factory=list, max_length=10)
+    # No count: a step that writes many files asks for them together. The bytes of the
+    # stream and the output tokens bound an answer; the caller's own ceilings bound what runs.
+    tool_calls: list[CallDelta] = Field(default_factory=list)
 
     @staticmethod
     def thinking_text(value: object) -> str:
