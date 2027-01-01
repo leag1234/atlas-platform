@@ -29,13 +29,37 @@ class Tool(Closed):
     annotations: dict[str, Any] = Field(default_factory=dict)
 
 
+def readable(value: Any, indent: str = "") -> str:
+    """A tool argument as a person reads it: names and values on lines, never
+    the brackets of a data format. A text inside a list or a group stays on its
+    own line, so it can not pass for another field of the card."""
+    if isinstance(value, str):
+        return value if not indent else " \u21b5 ".join(value.splitlines())
+    if value is None or value == [] or value == {}:
+        return "\u2014"
+    if isinstance(value, dict):
+        fields = [(f"{key}:", item) for key, item in value.items()]
+    elif isinstance(value, list):
+        fields = [("-", item) for item in value]
+    else:
+        return json.dumps(value, ensure_ascii=False)
+    deeper = indent + "  "
+    return "\n".join(
+        f"{indent}{label}"
+        + (
+            "\n" + readable(item, deeper)
+            if item and isinstance(item, (dict, list))
+            else " " + readable(item, deeper)
+        )
+        for label, item in fields
+    )
+
+
 def call_details(arguments: dict[str, Any]) -> list[list[str]]:
     """What the member approves: each argument and the start of its value."""
     details = []
     for key, value in list(arguments.items())[:12]:
-        text = (
-            value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-        )
+        text = readable(value)
         details.append([str(key)[:60], text[:300] + ("…" if len(text) > 300 else "")])
     return details
 
@@ -72,8 +96,8 @@ def change_details(
             [
                 "Limits",
                 "; ".join(
-                    f"{rule['tool']}.{rule['argument']} {rule['kind']} "
-                    + json.dumps(rule.get("values", []), ensure_ascii=False)
+                    f"{rule['tool']}.{rule['argument']} {rule['kind']}: "
+                    + ", ".join(str(value) for value in rule.get("values", []))
                     for rule in policy["rules"]
                 ),
             ]
