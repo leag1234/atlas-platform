@@ -310,7 +310,7 @@ class DeliverableGroupGuardTests(unittest.TestCase):
         self.assertEqual(selection.group, "documents")
         self.assertIsNone(selection.pending)
 
-    def test_one_research_visit_is_allowed_before_the_file(self) -> None:
+    def test_research_stays_open_before_the_file(self) -> None:
         from services.orchestrator.work_tool_selection import ToolSelectionError
 
         selection = self.selection(True)
@@ -323,13 +323,45 @@ class DeliverableGroupGuardTests(unittest.TestCase):
             selection.switch(json.dumps({"group": "documents"}))["group"], "documents"
         )
         selection.declarations()
-        # A second visit, or research never enabled, still waits for the file.
-        with self.assertRaises(ToolSelectionError):
-            selection.switch(json.dumps({"group": "research"}))
+        # A second visit too, and it returns to the same group.
+        again = selection.switch(json.dumps({"group": "research"}))
+        self.assertEqual(again["group"], "research")
+        self.assertIn("switch back to the documents group", again["next_step"])
         offline = self.selection(True)
         offline.disable_research()
         with self.assertRaises((ToolSelectionError, ValueError)):
             offline.switch(json.dumps({"group": "research"}))
+
+    def test_two_switches_in_one_step_do_not_close_research(self) -> None:
+        selection = self.selection(True)
+        selection.enable_research()
+        selection.switch(json.dumps({"group": "research"}))
+        selection.switch(json.dumps({"group": "documents"}))
+        selection.declarations()
+        self.assertFalse(selection.allows("web_search"))
+        # What the refused search names as the way to it works.
+        self.assertIn("research", selection.refusal("web_search")["next_step"])
+        selection.switch(json.dumps({"group": "research"}))
+        selection.declarations()
+        self.assertTrue(selection.allows("web_search"))
+
+    def test_a_pending_file_never_asks_for_unchecked_content(self) -> None:
+        from services.orchestrator.work_tool_selection import ToolSelectionError
+
+        for research in (True, False):
+            with self.subTest(research=research):
+                selection = self.selection(True)
+                if research:
+                    selection.enable_research()
+                else:
+                    selection.disable_research()
+                with self.assertRaises(ToolSelectionError) as refused:
+                    selection.switch(json.dumps({"group": "files"}))
+                step = refused.exception.result["next_step"]
+                self.assertIn(
+                    "switch to the research group" if research else "was not checked",
+                    step,
+                )
 
     def test_a_research_visit_returns_to_the_publishing_group(self) -> None:
         from services.orchestrator.work_tool_selection import ToolSelectionError
