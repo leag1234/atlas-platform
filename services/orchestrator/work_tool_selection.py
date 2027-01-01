@@ -310,7 +310,6 @@ class WorkToolSelection:
         self.pending: str | None = None
         # Set by the Work turn: true while the request asks for a file that was not produced yet.
         self.deliverable_pending: Callable[[], bool] | None = None
-        self.researched_before_file = False
         # The publishing group a research visit came from: the visit returns there.
         self.research_origin: str | None = None
         self.focus: str | None = None
@@ -730,17 +729,16 @@ class WorkToolSelection:
             and origin is not None
             and not self.builds_files(selected.group)
         ):
-            # A factual document may need its facts first: one visit to the
-            # research group is allowed before the file exists (a summary asked
-            # in the chat failed here, staging 2026-11-10). Any other group, or a
-            # second visit, still has to wait for the file.
+            # A factual document needs its facts first: the research group is
+            # open whenever it is asked for, and each visit returns to the group
+            # that publishes. Limited to one visit, a turn that wanted to search
+            # was told to write from its own knowledge, and delivered a workbook
+            # whose sources nobody had read. Any other group waits for the file.
             if (
                 selected.group == "research"
                 and origin == current
                 and self.research_enabled
-                and not self.researched_before_file
             ):
-                self.researched_before_file = True
                 self.research_origin = current
                 self.pending, self.pending_focus = selected.group, selected.focus
                 return dict(
@@ -761,7 +759,13 @@ class WorkToolSelection:
                 group=current,
                 # Without an attached source the agent gave up here (staging
                 # 2026-11-10): say what to do in that case too.
-                next_step=f"Stay in the {current} group. If a source is attached, read it there; otherwise write the content from your own knowledge now. Then call publish_document. Do not switch groups before the file exists.",
+                next_step=f"Stay in the {current} group. If a source is attached, read it there. "
+                + (
+                    "If a fact has to be found or checked, switch to the research group, then come back. "
+                    if self.research_enabled
+                    else "No web search is available in this turn: write what you know, and say in the file and in your answer what was not checked. "
+                )
+                + "Then call publish_document. Do not switch to another group before the file exists.",
             )
         self.pending, self.pending_focus = selected.group, selected.focus
         return dict(
