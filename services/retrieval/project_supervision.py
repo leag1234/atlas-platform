@@ -354,9 +354,10 @@ class Supervision:
         )
         if kept is None or row["turn_id"] not in {kept["root"], *kept["turns"]}:
             # The person wrote: what was counted before is over. The turns that
-            # were not theirs stay known.
-            kept = dict(fresh(row["turn_id"]), own=(kept or {}).get("own", []))
-        return {"own": [], "lead": project_lead.fresh(), **kept}
+            # were not theirs stay known, and what they were asked to change.
+            stays = {name: (kept or {}).get(name, []) for name in ("own", "asked")}
+            kept = dict(fresh(row["turn_id"]), **stays)
+        return {"own": [], "asked": [], "lead": project_lead.fresh(), **kept}
 
     def launch(
         self, row: dict[str, Any], kept: dict[str, Any], kind: str, words: str = ""
@@ -537,6 +538,12 @@ class Supervision:
             turn_id=row["turn_id"],
             own=kept["own"],
             known=kept["lead"]["open"],
+            # What is still open was asked for too, but is not done yet.
+            asked=[
+                item
+                for item in kept.get("asked", [])
+                if item["what"] not in {point["what"] for point in kept["lead"]["open"]}
+            ],
             held=self.record["held"].get(row["project_id"], []),
             locale=self.record["locale"],
             budget_eur=float(project_lead.REVIEW_EUR),
@@ -568,6 +575,7 @@ class Supervision:
                 launched = self.look(row, kept)
             elif step == "correct":
                 launched = self.launch(row, kept, "correct", words)
+                kept["asked"] = project_lead.asked(kept.get("asked", []), points)
                 step = "spent" if launched is None else step
             if launched is None:
                 self.note(row, "tell", step, words or data.reason, cost=data.cost_eur)

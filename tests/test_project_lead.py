@@ -123,6 +123,16 @@ class NextStepTests(unittest.TestCase):
         self.assertEqual(steps, ["correct", "correct", "stuck"])
         self.assertEqual(self.step(lead.fresh(), completed=False), "unread")
 
+    def test_what_was_asked_for_is_kept_once(self) -> None:
+        first = lead.asked([], [point("a"), point("b", expected="blue")])
+        again = lead.asked(first, [point("a", expected="red"), point("c")])
+        self.assertEqual(
+            [(item["what"], item["expected"]) for item in again],
+            [("b", "blue"), ("a", "red"), ("c", "5650")],
+        )
+        many = lead.asked(again, [point(str(n)) for n in range(lead.ASKED)])
+        self.assertEqual((len(many), many[0]["what"]), (lead.ASKED, "0"))
+
     def test_the_amount_is_the_only_limit(self) -> None:
         kept = lead.fresh()
         for number in range(40):
@@ -195,9 +205,13 @@ class LedProjectTests(SupervisionTests):
         job = self.judged("done")
         self.assertEqual(job["own"], [self.turn_id])
         self.assertEqual([item["what"] for item in job["known"]], [point()["what"]])
+        # Asked for, but not done as long as it is open.
+        self.assertEqual(job["asked"], [])
         # It holds: looked at as new, then the person is told.
         job = self.reviewed()
         self.assertEqual((job["job"], job["known"]), ("review", []))
+        made = [dict(what=point()["what"], expected="5650")]
+        self.assertEqual(job["asked"], made)
         small = point("Small", weight="minor")
         self.assertEqual(self.reviewed(small)["job"], "review")
         self.assertEqual(self.reviewed(small), {})
@@ -206,6 +220,12 @@ class LedProjectTests(SupervisionTests):
             (entry["kind"], entry["state"], entry["read"]), ("tell", "ready", False)
         )
         self.assertIn("Small", entry["detail"])
+        # The person writes: the choices made before their message still stand.
+        self.turn_id = str(uuid4())
+        self.begin(key="next")
+        self.ended()
+        self.tick(LATER)
+        self.assertEqual(self.judged("done")["asked"], made)
 
     def scoped(self) -> Any:
         return store(self.app_dsn).scope(

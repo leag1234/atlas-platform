@@ -837,8 +837,12 @@ def describe_app(
         value = asked[position].get("value") if position < len(asked) else None
         if value is not None:
             action += f" = {json.dumps(value, ensure_ascii=False)}"
+        named = json.dumps(step.get("named"), ensure_ascii=False)
+        found = str(step.get("found_by") or "")
+        if found and step.get("named"):
+            found += f": {named}"
         result = (
-            "ok" + (f" (found by {step['found_by']})" if step.get("found_by") else "")
+            "ok" + (f" (found by {found})" if found else "")
             if step.get("ok")
             else "NOT DONE: " + str(step.get("error") or "failed")[:200]
         )

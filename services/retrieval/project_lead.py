@@ -44,6 +44,8 @@ CLEAN = 2
 # Turns this led conversation was given: their words are not the person's.
 OWN_TURNS = 400
 REQUEST_CHARACTERS = 12_000
+# What the reviews of a conversation asked its author for, told to the next ones.
+ASKED = 40
 
 
 def enabled() -> bool:
@@ -66,6 +68,8 @@ class Point(BaseModel):
     weight: Literal["blocks", "serious", "minor"] = "serious"
     about: Literal["use", "look", "missing"] = "use"
     finding: Literal["stands", "remark"] = "stands"
+    # What showed it, to be done again on the corrected files (critic.Session).
+    replay: str = Field(default="", max_length=1200)
 
     @property
     def matters(self) -> bool:
@@ -149,6 +153,15 @@ def next_step(lead: dict[str, Any], data: Reviewed) -> tuple[str, list[dict[str,
         return "stuck", matter
     # What only concerns the look goes with the first correction.
     return "correct", matter if again else points
+
+
+def asked(
+    before: list[dict[str, str]], points: list[dict[str, Any]]
+) -> list[dict[str, str]]:
+    """What the author was asked for so far, each thing once, the latest last."""
+    new = {point["what"]: point["expected"] for point in points}
+    kept = [item for item in before if item["what"] not in new]
+    return [*kept, *(dict(what=w, expected=e) for w, e in new.items())][-ASKED:]
 
 
 def grant(scope: Scope, conversation: str) -> None:
