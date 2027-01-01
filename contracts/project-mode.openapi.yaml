@@ -13475,6 +13475,13 @@ components:
           type: array
         replace_plan:
           type: boolean
+        retired:
+          items:
+            maxLength: 100
+            minLength: 1
+            type: string
+          maxItems: 384
+          type: array
       required:
       - decisions
       - established_facts

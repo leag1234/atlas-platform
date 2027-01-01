@@ -135,7 +135,7 @@ class AnswerIsolationTests(unittest.IsolatedAsyncioTestCase):
 
     def test_extract_first_valid_object_surrounded_by_prose(self) -> None:
         value = SessionState.empty().model_dump() | dict(
-            resolved_questions=[], replace_plan=False
+            resolved_questions=[], replace_plan=False, retired=[]
         )
         response = (
             "Here is the state.\n```json\n" + json.dumps(value) + "\n```\nFinished."
