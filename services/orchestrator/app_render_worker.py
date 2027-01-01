@@ -622,6 +622,22 @@ PRESSED = """(() => {
 })()"""
 # What a control says it is, as someone who sees the page reads it.
 LABELLED = r"""(el) => String(el.getAttribute('aria-label') || el.innerText || el.title || el.placeholder || (el.labels && el.labels[0] && el.labels[0].innerText) || el.name || '').replace(/\s+/g, ' ').trim().slice(0, 40)"""
+# Whether someone looking at the screen sees it, without scrolling the page or what
+# holds it. The browser scrolls by itself before each step, and said nothing of it: a
+# product whose main button is under the edge was told to be easy to use.
+ON_SCREEN = """(el) => {
+  const box = el.getBoundingClientRect();
+  let left = Math.max(0, box.left), right = Math.min(innerWidth, box.right);
+  let top = Math.max(0, box.top), bottom = Math.min(innerHeight, box.bottom);
+  for (let up = el.parentElement; up && up !== document.body && up !== document.documentElement; up = up.parentElement) {
+    const style = getComputedStyle(up), frame = up.getBoundingClientRect();
+    if (style.overflowX !== 'visible') { left = Math.max(left, frame.left); right = Math.min(right, frame.right); }
+    if (style.overflowY !== 'visible') { top = Math.max(top, frame.top); bottom = Math.min(bottom, frame.bottom); }
+  }
+  const seen = Math.max(0, right - left) * Math.max(0, bottom - top);
+  const whole = Math.min(box.width, innerWidth) * Math.min(box.height, innerHeight);
+  return !whole || seen >= whole / 2;
+}"""
 CONTROLS = (
     r"""
 (limits) => {
@@ -846,7 +862,7 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
     blocked: list[str] = []
     dialogs: list[dict[str, Any]] = []
     saved: list[tuple[int, Any]] = []
-    at = {"step": 0}
+    at: dict[str, Any] = {"step": 0, "answer": None}
     started = time.monotonic()
 
     def limits(final: bool) -> dict[str, Any]:
@@ -915,16 +931,35 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
                 )
 
         def dialog(opened: Any) -> None:
+            # A person answers an alert or a confirmation with OK, and types what a
+            # question asks for. Who takes the steps answers with the value of the
+            # click: answered with nothing, and not told, a question looked like a
+            # part of the product that never ends.
+            answer, asks = at["answer"], opened.type == "prompt"
+            if answer is False:
+                said = "cancelled"
+            elif not asks:
+                said = "answered OK"
+            elif answer in (None, True):
+                said = "left as it opened, with OK: give the click a value to answer"
+            else:
+                said = "answered " + short(str(answer))
             if len(dialogs) < MAX_ITEMS:
                 dialogs.append(
                     {
                         "step": at["step"],
                         "type": opened.type,
                         "message": short(opened.message),
+                        "answer": said,
                     }
                 )
-            # A person answers an alert or a confirmation with OK.
-            opened.accept()
+            if answer is False:
+                opened.dismiss()
+            elif asks:
+                typed = opened.default_value if answer in (None, True) else str(answer)
+                opened.accept(typed)
+            else:
+                opened.accept()
 
         page.route("**/*", route)
         page.on(
@@ -1007,6 +1042,7 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
             action = str(step.get("action") or "")
             target = str(step.get("target") or "")
             value = step.get("value")
+            at["answer"] = value if action == "click" else None
             entry: dict[str, Any] = {"step": number, "action": action}
             if target:
                 entry["target"] = target[:200]
@@ -1040,6 +1076,10 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
                             said = locator.evaluate(LABELLED, timeout=1000)
                             if said and said != target:
                                 entry["named"] = said
+                        with suppress(Error):
+                            if action != "key" and seen(locator):
+                                if not locator.evaluate(ON_SCREEN, timeout=1000):
+                                    entry["off_screen"] = True
                     if action == "click":
                         if locator is None:
                             raise LookupError("click_needs_a_target")
