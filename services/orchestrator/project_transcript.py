@@ -61,10 +61,6 @@ def failure_location(exc: BaseException) -> str:
 
 class TranscriptBroker(ExecutionBroker):
     private_prefix = "/internal/atlas/transcript/"
-    # A turn comes with the history its model reads and everything it did: bounded by
-    # the context of the model, not by what one record may weigh. Under that, a long
-    # conversation could not be opened any more.
-    reply_bytes = 8_388_608
     success_statuses = (200, 201)
 
 

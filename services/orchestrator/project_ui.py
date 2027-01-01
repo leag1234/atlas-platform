@@ -184,14 +184,19 @@ def browser_origin(request: Request) -> None:
         raise ProjectError(403, "origin_rejected")
 
 
-async def bounded_json(
-    reply: aiohttp.ClientResponse, limit: int = 160000
-) -> dict[str, Any]:
+# What one reading of Atlas's own project service may weigh. It is a guard for the
+# memory of this process, not a rule on a project: its turns, files, folders and
+# approvals come as lists, and every list grows with the work. At the size of one
+# record (160 kB), a project of thirty turns could not be read any more.
+REPLY_BYTES = 8_388_608
+
+
+async def bounded_json(reply: aiohttp.ClientResponse) -> dict[str, Any]:
     body = bytearray()
     async for chunk in reply.content.iter_chunked(16384):
         body.extend(chunk)
-        if len(body) > limit:
-            logging.getLogger(__name__).warning("project_reply_over_limit=%s", limit)
+        if len(body) > REPLY_BYTES:
+            logging.getLogger(__name__).warning("project_reply_over_limit")
             raise ProjectError(503, "dependency_unavailable")
     value = json.loads(body)
     if not isinstance(value, dict):

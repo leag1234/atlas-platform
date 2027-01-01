@@ -84,7 +84,6 @@ class ExecutionBroker:
     success_statuses: tuple[int, ...] = (200,)
     # The first call builds turn context from the files just uploaded.
     execution_timeouts = {"begin": 60, "remote": 55, "propose": 30}
-    reply_bytes = 160_000
 
     def __init__(self, subject: str, org: str, project: str) -> None:
         self.subject, self.org, self.project = subject, org, project
@@ -124,7 +123,7 @@ class ExecutionBroker:
                     },
                     allow_redirects=False,
                 ) as reply:
-                    result = await bounded_json(reply, self.reply_bytes)
+                    result = await bounded_json(reply)
                     if reply.status not in self.success_statuses:
                         error = ProjectError(
                             reply.status,
