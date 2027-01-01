@@ -304,6 +304,30 @@ class SupervisionTests(ProjectConversationTests):
         )
         self.assertEqual(self.view()["unread"], 1)
 
+    def test_what_stopped_is_what_starts_again(self) -> None:
+        """A correction that stopped came back as the first request: what it had
+        to correct was lost. Started twice, its words are not wrapped twice."""
+        self.switch()
+        correction = "The tide table of the second harbour is empty.\n\n1. Fill it."
+        sent = correction
+        after = timedelta(0)
+        self.ended(ProjectError(503, "dependency_unavailable"))
+        for _ in range(supervision.RELAUNCHES):
+            with psycopg.connect(self.admin_dsn) as db:
+                db.execute(
+                    "UPDATE atlas_projects.resources SET data=data||%s WHERE id=%s",
+                    (
+                        Jsonb(dict(content_refs=[dict(kind="question", text=sent)])),
+                        self.turn_id,
+                    ),
+                )
+            (job,) = self.tick(after)
+            sent = job["text"]
+            self.assertEqual(sent, supervision.AGAIN["en"].format(words=correction))
+            self.turn_id = job["turn_id"]
+            self.ended(ProjectError(503, "dependency_unavailable"))
+            after += supervision.HOLD + timedelta(seconds=1)
+
     def test_a_turn_that_could_not_start_is_told_once(self) -> None:
         self.switch()
         self.ended(ProjectError(502, "provider_failure"))
