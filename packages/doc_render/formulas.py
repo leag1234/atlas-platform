@@ -46,6 +46,7 @@ from xml.etree import ElementTree as ET
 
 from openpyxl import load_workbook
 from openpyxl.formula import Tokenizer
+from openpyxl.formula.tokenizer import TokenizerError
 from openpyxl.utils.cell import column_index_from_string, range_boundaries
 
 from .cells import numeric_looking
@@ -456,7 +457,13 @@ def cache_formulas(
 
     def parse(formula: str) -> tuple[Any, ...]:
         """Tokens to a small tree; nothing is evaluated here."""
-        tokens = [t for t in Tokenizer(formula).items if t.type != "WHITE-SPACE"]
+        try:
+            read = Tokenizer(formula).items
+        except TokenizerError:
+            # A quote or a bracket left open: refused like any other formula it
+            # can not read, with the reason the model can act on.
+            raise ValueError("unsupported_formula") from None
+        tokens = [t for t in read if t.type != "WHITE-SPACE"]
         if len(tokens) > 200:
             raise ValueError("formula_size_limit")
         position = 0

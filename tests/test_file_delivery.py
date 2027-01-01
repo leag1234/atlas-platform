@@ -63,6 +63,47 @@ class ContentFailureTests(unittest.TestCase):
             ),
         )
 
+    def test_a_refusal_always_says_what_is_known(self) -> None:
+        from services.orchestrator import presentation_delivery as delivery
+
+        trace = (
+            'Traceback (most recent call last):\n  File "<string>", line 29, in <module>'
+            '\n  File "/opt/x/packages/doc_render/layout.py", line 12, in place\n'
+            "    fit(text)\nlib.errors.LayoutError: could not place 'Ada owes 40'\n"
+        )
+        with self.assertLogs(delivery.__name__, "WARNING") as logs:
+            said = delivery.unnamed_failure(trace, 1, ".docx")
+            heavy = delivery.unnamed_failure("", -9, ".docx")
+            sheet = delivery.unnamed_failure(trace, 1, ".xlsx")
+        self.assertTrue(said.startswith("render_error:LayoutError"), said)
+        self.assertTrue(heavy.startswith("render_limit"), heavy)
+        self.assertIn(delivery.script_route(), sheet)
+        self.assertIn("layout.py:12:place", logs.output[0])
+        for text in (said, heavy, sheet, *logs.output):
+            self.assertNotIn("Ada owes", text)
+            self.assertNotIn("/opt/x", text)
+
+    def test_a_formula_left_open_is_refused_by_its_name(self) -> None:
+        from packages.doc_render.schema import Content
+        from services.orchestrator.presentation_delivery import (
+            DocumentContentError,
+            build_project_document,
+        )
+
+        for formula in ("='Dues", '=IF(B2>1,"late)', "=SUM(B2:B2"):
+            table = dict(formulas=True, headers=["a", "b"], rows=[["3", "4"]])
+            table["rows"] = [["3", "4", formula]]
+            table["headers"] = ["a", "b", "c"]
+            content = Content.model_validate(
+                dict(title="Dues", sections=[dict(heading="Dues", tables=[table])])
+            )
+            with self.subTest(formula=formula):
+                with self.assertRaises(DocumentContentError) as caught:
+                    build_project_document(
+                        content, ".xlsx", [], max_bytes=1 << 20, timeout=30
+                    )
+                self.assertIn("formula", caught.exception.reason)
+
     def test_other_failures_are_not_retried(self) -> None:
         from services.orchestrator.content_recovery import content_failure
 

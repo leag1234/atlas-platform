@@ -289,6 +289,48 @@ class CurrentVersionTests(FileVersionsTests):
         self.assertIn("deliverable", mine, mine)
         self.assertIn("unknown_project_file", theirs["error"])
 
+    def test_a_file_the_turn_wrote_is_given_by_its_path(self) -> None:
+        """No archive is asked for: the person gets the file itself."""
+        page = "<!DOCTYPE html><html lang='en'><body><p>Moorings</p></body></html>\n"
+        (self.space / "moorings.html").write_text(page)
+        (self.space / "notes.md").write_text("# Notes\n\nTwo buoys.\n")
+        _, (one, both) = self.turn_of(
+            self.first,
+            self.given("moorings.html", "/workspace/moorings.html"),
+            self.given("x.md", "/workspace/notes.md", "moorings.html"),
+        )
+        self.assertIn("deliverable", one, one)
+        self.assertEqual(self.stored("moorings.html"), [page.encode()])
+        self.assertEqual(self.listed("moorings.zip"), [])
+        self.assertEqual(len(self.listed("notes.md")), 1, both)
+        self.assertEqual(both["given"], ["moorings.html"])
+
+    def test_files_of_the_project_and_of_the_turn_go_in_one_archive(self) -> None:
+        self.four()
+        (self.space / "crew").mkdir()
+        (self.space / "crew" / "rota.txt").write_bytes(b"Ada\r\n")
+        _, (made,) = self.turn_of(
+            self.first,
+            self.given("all.zip", "tides.csv", "/workspace/crew/rota.txt"),
+        )
+        self.assertIn("deliverable", made, made)
+        raw = self.read(f"/deliverables/{made['deliverable']['id']}/download").content
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            held = {name: archive.read(name) for name in archive.namelist()}
+        self.assertEqual(
+            held, {"tides.csv": TIDES.encode(), "crew/rota.txt": b"Ada\r\n"}
+        )
+        self.assertIn("crew/rota.txt", made["note"])
+
+    def test_an_archive_the_turn_built_is_not_put_in_another(self) -> None:
+        raw = file_archive.build([("src/a.py", b"A = 1\n")])
+        (self.space / "kit.zip").write_bytes(raw)
+        _, (made,) = self.turn_of(
+            self.first, self.given("kit.zip", "/workspace/kit.zip")
+        )
+        self.assertIn("deliverable", made, made)
+        self.assertEqual(self.stored("kit.zip"), [raw])
+
     def test_an_archive_a_command_built_is_published_as_it_is(self) -> None:
         raw = file_archive.build([("src/a.py", b"A = 1\n"), ("b.bin", b"\x00\x01")])
         (self.space / "out.zip").write_bytes(raw)

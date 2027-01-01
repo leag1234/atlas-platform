@@ -920,6 +920,13 @@ WORKSPACE_FILE_MISSING = (
 )
 
 
+async def publish_path(tools: Any, path: str, timeout: float) -> dict[str, Any]:
+    """Publish a workspace file as a call that names only its path does."""
+    return await _execute(
+        tools, "publish_document", json.dumps({"path": path, "sources": []}), timeout
+    )
+
+
 async def workspace_bytes(tools: Any, path: str, timeout: float) -> bytes:
     """The bytes of a workspace file, or a refusal naming what to do."""
     workspace = getattr(tools, "workspace", None)
