@@ -138,7 +138,13 @@ def read_text(path: Path) -> str:
 
 
 def workspace_digest(root: Path) -> str:
-    """Hash workspace bytes/modes without trusting a shell-writable Git index."""
+    """Hash workspace bytes/modes without trusting a shell-writable Git index.
+
+    It tells whether one command changed a file. Past the bytes and the files read
+    here, a file is told by its size and its times, the change time included, which
+    no command can set. It never refuses: a folder grown by installed packages
+    (a browser, 200 MB) refused every later command, the one that would have
+    emptied it too, and the turn went on without a shell."""
     import hashlib
 
     digest = hashlib.sha256()
@@ -149,14 +155,22 @@ def workspace_digest(root: Path) -> str:
         )
         for name in sorted([*directories, *files]):
             path = Path(parent) / name
-            mode = path.lstat().st_mode
+            state = path.lstat()
+            mode = state.st_mode
             count += 1
             digest.update(str(path.relative_to(root)).encode())
             digest.update(str(mode).encode())
             if stat.S_ISREG(mode):
-                size += path.stat().st_size
-                if size > MAX_BYTES or count > MAX_FILES:
-                    raise ValueError("verification_workspace_limit")
+                if size + state.st_size > MAX_BYTES or count > MAX_FILES:
+                    told = (
+                        state.st_ino,
+                        state.st_size,
+                        state.st_mtime_ns,
+                        state.st_ctime_ns,
+                    )
+                    digest.update(repr(told).encode())
+                    continue
+                size += state.st_size
                 with path.open("rb") as stream:
                     while chunk := stream.read(65536):
                         digest.update(chunk)
