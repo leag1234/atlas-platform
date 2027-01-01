@@ -200,6 +200,10 @@ class SessionStorageTests(unittest.TestCase):
             following = states.read(last)
             self.assertEqual(following["represented_turn_ids"], asked[:2])
             self.assertEqual([t["id"] for t in following["turns"]], asked[2:3])
+            # A later turn that opens its own work session starts from it as well.
+            turns = states.eligible(conversation, None)
+            elsewhere = states.snapshot(turns, str(uuid4()))
+            self.assertEqual(elsewhere["represented_turn_ids"], asked[:2])
 
     def test_public_answer_then_background_state_transaction(self) -> None:
         import asyncio

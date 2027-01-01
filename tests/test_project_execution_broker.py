@@ -67,6 +67,30 @@ class ExecutionBrokerTests(TestCase):
             r"project_broker_failed operation=begin cause=network elapsed_s=\d+\.\d$",
         )
 
+    def test_a_long_conversation_is_read_whole(self) -> None:
+        """A turn is read with its history: under the limit of one record, a
+        conversation of thirty turns could not be opened any more."""
+        import asyncio
+
+        from services.orchestrator.project_transcript import TranscriptBroker
+        from services.orchestrator.project_ui import bounded_json
+
+        body = b'{"history": "' + b"p" * 400_000 + b'"}'
+
+        class Content:
+            async def iter_chunked(self, size: int) -> Any:
+                for at in range(0, len(body), size):
+                    yield body[at : at + size]
+
+        reply: Any = type("Reply", (), {"content": Content()})()
+        read = asyncio.run(bounded_json(reply, TranscriptBroker.reply_bytes))
+        self.assertEqual(len(read["history"]), 400_000)
+        with (
+            self.assertLogs("services.orchestrator.project_ui", logging.WARNING),
+            self.assertRaises(ProjectError),
+        ):
+            asyncio.run(bounded_json(reply, self.broker().reply_bytes))
+
     def call_broker(self, operation: str) -> dict[str, Any]:
         import asyncio
 

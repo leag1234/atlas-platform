@@ -9,6 +9,7 @@ from services.retrieval.project_identity import ProjectError
 import asyncio
 import hmac
 import json
+import logging
 import os
 import re
 from collections.abc import AsyncIterator
@@ -183,11 +184,14 @@ def browser_origin(request: Request) -> None:
         raise ProjectError(403, "origin_rejected")
 
 
-async def bounded_json(reply: aiohttp.ClientResponse) -> dict[str, Any]:
+async def bounded_json(
+    reply: aiohttp.ClientResponse, limit: int = 160000
+) -> dict[str, Any]:
     body = bytearray()
     async for chunk in reply.content.iter_chunked(16384):
         body.extend(chunk)
-        if len(body) > 160000:
+        if len(body) > limit:
+            logging.getLogger(__name__).warning("project_reply_over_limit=%s", limit)
             raise ProjectError(503, "dependency_unavailable")
     value = json.loads(body)
     if not isinstance(value, dict):
