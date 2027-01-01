@@ -103,7 +103,7 @@ class WireTurn(BaseModel):
     reasoning_retried: bool = False
     reasoning_effort: Literal["none", "low", "medium", "high"] = "none"
     text: str = Field(max_length=128000)
-    calls: list[WireCall] = Field(max_length=10)
+    calls: list[WireCall]
 
 
 # Gateway endpoints that never call a model provider (configuration and health).

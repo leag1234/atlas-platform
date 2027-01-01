@@ -4,6 +4,7 @@ import json
 import unittest
 from pathlib import Path
 
+from services.orchestrator.model import WireTurn
 from streaming import StreamDecoder
 
 
@@ -168,6 +169,38 @@ class StreamDecoderTests(unittest.TestCase):
             ],
         )
         self.assertEqual(decoder.result["text"], "")
+
+    def test_an_answer_may_ask_for_as_many_tools_as_the_work_needs(self) -> None:
+        # A step that wrote a folder of files asked for 16 at once: the answer was
+        # refused, asked again at the person's cost, then the whole turn failed.
+        for together in (True, False):
+            with self.subTest(together=together):
+                calls = [
+                    {
+                        "index": index,
+                        "id": f"call-{index}",
+                        "function": {
+                            "name": "write_file",
+                            "arguments": json.dumps({"path": f"cards/{index}.txt"}),
+                        },
+                    }
+                    for index in range(36)
+                ]
+                decoder = StreamDecoder(max_tokens=4096)
+                for group in [calls] if together else [[call] for call in calls]:
+                    decoder.feed(frame({"tool_calls": group}))
+                decoder.feed(end("tool_calls"))
+                decoder.finish()
+                assert decoder.result is not None
+                turn = WireTurn.model_validate_json(
+                    json.dumps(
+                        {key: decoder.result[key] for key in ("text", "calls", "usage")}
+                    )
+                )
+                self.assertEqual(
+                    [json.loads(call.arguments)["path"] for call in turn.calls],
+                    [f"cards/{index}.txt" for index in range(36)],
+                )
 
     def test_tool_arguments_are_bounded_by_max_tokens_not_characters(self) -> None:
         from packages.limits import LimitError
