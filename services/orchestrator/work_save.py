@@ -652,7 +652,12 @@ async def _export_and_save_new_files(
     baseline = str(workspace.metadata().get("baseline", ""))
     if not baseline:
         return report, {}
-    exported = await workspace.invoke("export", {"baseline": baseline}, 60)
+    exported = await workspace.invoke(
+        "export",
+        # A repository's own metadata tells a clone (nested_repository_files).
+        {"baseline": baseline, "without": sorted(SKIP_PARTS - {".git"})},
+        60,
+    )
     if exported.get("error"):
         report["error"] = str(exported["error"])
         return report, {}
@@ -1364,6 +1369,10 @@ async def unsaved(
 
 def log_report(report: dict[str, Any]) -> None:
     """Paths only (never content): a silent skip must be visible in the log."""
+    if report.get("error"):
+        logging.getLogger(__name__).warning(
+            "work_save not_read error=%s", str(report["error"])[:200]
+        )
     logging.getLogger(__name__).warning(
         "work_save saved=%d modified_saved=%d skipped=%s not_saved=%s",
         len(report.get("saved", [])),

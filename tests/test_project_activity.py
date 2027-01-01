@@ -86,7 +86,13 @@ class ActivityTests(ProjectConversationTests):
 
         steps = dict(measured="40", limit="40", unit="steps")
         for number, (category, limited) in enumerate(
-            (("repeated_failure", False), ("tool_error", False), ("step_limit", True))
+            (
+                ("repeated_failure", False),
+                ("tool_error", False),
+                ("step_limit", True),
+                # Nothing was delivered because the ceiling came first.
+                ("result_failed", True),
+            )
         ):
             key, self.turn_id = f"turn-{number}", str(uuid4())
             self.begin(key=key)

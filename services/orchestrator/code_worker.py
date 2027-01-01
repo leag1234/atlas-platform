@@ -113,6 +113,24 @@ def git(root: Path, *args: str, raw: bool = False) -> str:
     return result.stdout if raw else result.stdout.strip()
 
 
+def installed(root: Path, names: set[str]) -> set[str]:
+    """The directories a tool keeps for itself: by their name, or the marker it
+    leaves there (a cache, a Python environment)."""
+    found = set()
+    for parent, directories, files in os.walk(root, followlinks=False):
+        here = Path(parent)
+        if here != root and {"CACHEDIR.TAG", "pyvenv.cfg"} & set(files):
+            found.add(str(here.relative_to(root)))
+            directories.clear()
+            continue
+        for name in [item for item in directories if item in names]:
+            found.add(str((here / name).relative_to(root)))
+            directories.remove(name)
+        if ".git" in directories:
+            directories.remove(".git")
+    return found
+
+
 def read_text(path: Path) -> str:
     if not path.is_file() or path.stat().st_size > FILE_CAP:
         raise ValueError(f"File must be regular and at most {FILE_CAP} bytes")
@@ -433,7 +451,13 @@ def perform(root: Path, action: str, args: dict[str, Any]) -> dict[str, Any]:
         baseline = args["baseline"]
         if not re.fullmatch(r"[a-f0-9]{40,64}", baseline):
             raise ValueError("invalid_baseline")
-        git(root, "add", "--force", "-N", "--all")
+        # To save a turn's work: without what its tools installed, and a link
+        # is left out. One link of a package installed to test a page (npm
+        # writes some) refused the whole export, and the work was lost.
+        saves = "without" in args
+        left = installed(root, set(args.get("without") or ())) if saves else set()
+        scope = [".", *(f":(exclude,literal){path}" for path in sorted(left))]
+        git(root, "add", "--force", "-N", "--all", "--", *scope)
         patch = git(
             root,
             "diff",
@@ -442,6 +466,8 @@ def perform(root: Path, action: str, args: dict[str, Any]) -> dict[str, Any]:
             "--no-textconv",
             "--binary",
             baseline,
+            "--",
+            *scope,
             raw=True,
         )
         archive_bytes = io.BytesIO()
@@ -451,10 +477,17 @@ def perform(root: Path, action: str, args: dict[str, Any]) -> dict[str, Any]:
             fileobj=archive_bytes, mode="w:gz", dereference=False
         ) as archive:
             for parent, directories, files in os.walk(root, followlinks=False):
+                directories[:] = [
+                    name
+                    for name in directories
+                    if str((Path(parent) / name).relative_to(root)) not in left
+                ]
                 for name in [*directories, *files]:
                     path = Path(parent) / name
                     mode = path.lstat().st_mode
                     if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                        if saves:
+                            continue
                         raise ValueError("export_links_or_special_files_rejected")
                     size += path.stat().st_size if path.is_file() else 0
                     count += 1
