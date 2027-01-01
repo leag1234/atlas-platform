@@ -78,6 +78,15 @@ def remote_target(arguments: str) -> str:
     return str(value.get("target") or "") if isinstance(value, dict) else ""
 
 
+# With a search that gave nothing, the work goes on without what it was for.
+SEARCH_FAILED = (
+    "Nothing was verified by this search. Try other words or another source if it "
+    "matters, and go on with what does not depend on it. Never fill the gap with a "
+    "remembered fact given as checked: say in your answer what could not be checked, "
+    "and name a usage limit as a limit."
+)
+
+
 class Arguments(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -814,11 +823,24 @@ class WorkTools(CodeTools):
                     "reason": "strict_privacy",
                 }
             else:
-                result = dict(
-                    await self.web.execute(
-                        with_search_language(call, self.web_lang), timeout
+                from services.orchestrator.model import GatewayError
+
+                try:
+                    result = dict(
+                        await self.web.execute(
+                            with_search_language(call, self.web_lang), timeout
+                        )
                     )
-                )
+                except GatewayError as exc:
+                    # A chat answer that needed this search is refused rather than
+                    # written from memory. A piece of work is more than the search:
+                    # raised here, the first one that found nothing ended the turn
+                    # with what was already built.
+                    result = {
+                        "error": exc.code,
+                        "message": exc.detail or exc.code,
+                        "next_step": SEARCH_FAILED,
+                    }
                 from services.orchestrator.document_stream import retrieved_urls
 
                 self.retrieved_urls |= retrieved_urls(result)
