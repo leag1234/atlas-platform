@@ -501,7 +501,7 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
 
 class TranscriptTests(unittest.IsolatedAsyncioTestCase):
     async def run_turn(
-        self, locale: str, failure: dict[str, str]
+        self, locale: str, failure: dict[str, str], stop: Exception | None = None
     ) -> tuple[Interaction, dict[str, Any]]:
         with patch.dict(os.environ, {"ATLAS_PROJECT_MODE": "1", "ATLAS_STABLE": "0"}):
             request = work_request(locale)
@@ -534,6 +534,8 @@ class TranscriptTests(unittest.IsolatedAsyncioTestCase):
         context.warning = ""
 
         async def work(req: ChatRequest, item: Interaction, **kwargs: object) -> None:
+            if stop is not None:
+                raise stop
             item.state = "failed"
             item.erreurs.append(RAW)
             item.work_failure = dict(failure)
@@ -561,6 +563,30 @@ class TranscriptTests(unittest.IsolatedAsyncioTestCase):
             item = Interaction()
             await process_scoped_project(request, item)
         return item, broker.call.await_args_list[1].args[1]
+
+    async def test_the_page_shows_the_reason_the_conversation_keeps(self) -> None:
+        for locale, stop in (
+            ("en", GatewayError("provider_error", 502)),
+            ("fr", GatewayError("rate_limit", 429)),
+            ("de", GatewayError("provider_error", 502)),
+        ):
+            with self.subTest(locale=locale, code=stop.code):
+                kept, finish = await self.run_turn(locale, {}, stop)
+                self.assertEqual(finish["error"]["message"], kept.reponse)
+
+                async def ended(payload: ChatRequest, item: Interaction) -> None:
+                    item.state, item.reponse = kept.state, kept.reponse
+                    item.erreurs.extend(kept.erreurs)
+                    item.work_failure = dict(kept.work_failure)
+
+                wire, events = await wire_events(work_request(locale), ended)
+                self.assertEqual([e for e in events if "error" in e], [])
+                shown = "".join(
+                    str(choice.get("delta", {}).get("content") or "")
+                    for event in events
+                    for choice in event.get("choices", [])  # type: ignore[attr-defined]
+                )
+                self.assertIn(kept.reponse, shown)
 
     async def test_failed_work_turn_persists_localized_explanation(self) -> None:
         failure = dict(category="tool_error", answer="Partial answer.")
