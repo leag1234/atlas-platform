@@ -447,7 +447,6 @@ async def run(
     rerun: set[tuple[str, str]] = set()
     repeated_tool = ""
     quota_recovered = False
-    quota_denials = 0
     # Chat only: the first search refused for a limit, and whether the model
     # was told that its next call closes the turn (see closing.py).
     closes_on_limit = bool(limits.profile) and not limits.code_mode
@@ -1432,25 +1431,39 @@ async def run(
                     and limits.profile
                     # In Work the step ceiling stays a hard stop; a research quota is
                     # told to the model, as in the chat, so that it writes with what
-                    # it has (a researched note died here, staging 2026-11-10). Work
-                    # may be told a few times; the chat once.
+                    # it has (a researched note died here, staging 2026-11-10). The
+                    # chat is told once. Work is told each time: its research is
+                    # over, the work is not. Counted, the fifth call ended a turn
+                    # with ten minutes left and nothing made. Its model calls, its
+                    # cost and its time still bound it.
                     and (
-                        (
-                            limits.code_mode
-                            and quota != "tool_calls"
-                            and quota_denials < 4
-                        )
+                        (limits.code_mode and quota != "tool_calls")
                         or (not limits.code_mode and not quota_recovered)
                     )
                 ):
                     quota_recovered = True
-                    quota_denials += 1
+                    spend = (
+                        getattr(getattr(tools, "selection", None), "spend", None)
+                        if limits.code_mode
+                        else None
+                    )
+                    hand_back = (
+                        spend("web_fetch" if quota == "fetch_limit" else "web_search")
+                        if callable(spend)
+                        else None
+                    )
                     executed_counts = {
                         "searches": counts["web_search"],
                         "fetches": counts["web_fetch"],
                         "tools": result.tool_calls,
                     }
-                    for denied in pending_calls[pending_calls.index(call) :]:
+                    # In Work only this call is refused: the others of the same
+                    # step are not research.
+                    for denied in (
+                        [call]
+                        if limits.code_mode
+                        else pending_calls[pending_calls.index(call) :]
+                    ):
                         # The cause in words, so that the model repeats it as
                         # it is: a step limit of this answer, never a quota (D5).
                         denial: Message = {
@@ -1462,6 +1475,8 @@ async def run(
                             "fetches_executed": counts["web_fetch"],
                             "fetch_limit": 8,
                         }
+                        if hand_back is not None:
+                            denial["next_step"] = hand_back
                         if references is not None:
                             await references.retain(denied, denial, messages)
                         else:
@@ -1500,6 +1515,8 @@ async def run(
                             }
                         )
                     )
+                    if limits.code_mode:
+                        continue
                     break
                 if result.tool_calls >= limits.tool_calls:
                     record_limit(
