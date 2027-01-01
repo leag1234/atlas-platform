@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator
 from decimal import Decimal
 from unittest.mock import patch
 
-from agent_provider import AgentProvider, Completion
+from agent_provider import AgentProvider, AgentRequest, Completion
 
 
 class ProviderTests(unittest.TestCase):
@@ -41,6 +41,38 @@ class ProviderTests(unittest.TestCase):
         for value in values:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 Completion.model_validate(value)
+
+
+class LongTurnTests(unittest.TestCase):
+    def test_a_long_work_turn_is_not_refused_for_its_number_of_messages(self) -> None:
+        # A turn on staging made 35 model calls, two tool calls each: its 102nd
+        # message was refused and the whole turn failed.
+        messages: list[dict[str, object]] = [
+            {"role": "system", "content": "fictional rules"},
+            {"role": "user", "content": "fictional long work"},
+        ]
+        for step in range(150):
+            calls = [
+                {
+                    "id": f"call-{step}-{index}",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": "{}"},
+                }
+                for index in range(2)
+            ]
+            messages.append({"role": "assistant", "content": "", "tool_calls": calls})
+            messages += [
+                {"role": "tool", "tool_call_id": call["id"], "content": "fictional"}
+                for call in calls
+            ]
+        request = AgentRequest.model_validate(
+            {"messages": messages, "tools": [], "timeout": 10}
+        )
+        self.assertEqual(request.messages, messages)
+
+    def test_an_empty_request_is_still_refused(self) -> None:
+        with self.assertRaises(ValueError):
+            AgentRequest.model_validate({"messages": [], "tools": [], "timeout": 10})
 
 
 class ProviderTransportTests(unittest.IsolatedAsyncioTestCase):

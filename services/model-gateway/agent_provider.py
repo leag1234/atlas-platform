@@ -92,7 +92,10 @@ TOOL_CAPACITY = 48
 
 class AgentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    messages: list[dict[str, object]] = Field(min_length=1, max_length=100)
+    # No count: a Work turn adds a message per model call and per tool result, and has no
+    # step limit of its own. The body size (http_gateway.py) and the trimming of old tool
+    # results (quality.py) bound what one call carries.
+    messages: list[dict[str, object]] = Field(min_length=1)
     tools: list[dict[str, object]] = Field(min_length=0, max_length=TOOL_CAPACITY)
     tool_choice: Literal["auto", "none"] | dict[str, object] = Field(
         default="auto", exclude_if=lambda value: value == "auto"
