@@ -1421,54 +1421,38 @@ async def run(
                         )
                     )
                     continue
+                # How much one chat answer may research, for a turn of two minutes.
+                # Work has no such count: its steps, its cost, its time and the
+                # allowance of the search service bound it. With one, a turn that
+                # had sources left to read wrote them from memory (trials of
+                # 2026-12-31: 59 searches refused for it alone).
+                answered = not limits.code_mode
                 quota = (
                     "tool_calls"
                     if result.tool_calls >= limits.tool_calls
                     else "search_limit"
-                    if call.name in {"web_search", "web_images"}
+                    if answered
+                    and call.name in {"web_search", "web_images"}
                     and counts["web_search"] >= 3
                     else "fetch_limit"
-                    if call.name == "web_fetch" and counts[call.name] >= 8
+                    if answered and call.name == "web_fetch" and counts[call.name] >= 8
                     else ""
                 )
                 if (
                     quota
                     and limits.profile
-                    # In Work the step ceiling stays a hard stop; a research quota is
-                    # told to the model, as in the chat, so that it writes with what
-                    # it has (a researched note died here, staging 2026-11-10). The
-                    # chat is told once. Work is told each time: its research is
-                    # over, the work is not. Counted, the fifth call ended a turn
-                    # with ten minutes left and nothing made. Its model calls, its
-                    # cost and its time still bound it.
-                    and (
-                        (limits.code_mode and quota != "tool_calls")
-                        or (not limits.code_mode and not quota_recovered)
-                    )
+                    # In Work the step ceiling stays a hard stop. The chat is told
+                    # once, and writes with what it has.
+                    and answered
+                    and not quota_recovered
                 ):
                     quota_recovered = True
-                    spend = (
-                        getattr(getattr(tools, "selection", None), "spend", None)
-                        if limits.code_mode
-                        else None
-                    )
-                    hand_back = (
-                        spend("web_fetch" if quota == "fetch_limit" else "web_search")
-                        if callable(spend)
-                        else None
-                    )
                     executed_counts = {
                         "searches": counts["web_search"],
                         "fetches": counts["web_fetch"],
                         "tools": result.tool_calls,
                     }
-                    # In Work only this call is refused: the others of the same
-                    # step are not research.
-                    for denied in (
-                        [call]
-                        if limits.code_mode
-                        else pending_calls[pending_calls.index(call) :]
-                    ):
+                    for denied in pending_calls[pending_calls.index(call) :]:
                         # The cause in words, so that the model repeats it as
                         # it is: a step limit of this answer, never a quota (D5).
                         denial: Message = {
@@ -1480,8 +1464,6 @@ async def run(
                             "fetches_executed": counts["web_fetch"],
                             "fetch_limit": 8,
                         }
-                        if hand_back is not None:
-                            denial["next_step"] = hand_back
                         if references is not None:
                             await references.retain(denied, denial, messages)
                         else:
@@ -1492,7 +1474,7 @@ async def run(
                                     content=json.dumps(denial),
                                 )
                             )
-                    if not limits.code_mode and not closed:
+                    if not closed:
                         # The chat writes its answer now, told what the limit is
                         # and how to name it (closing.py), like a search limit.
                         closed = True
@@ -1520,8 +1502,6 @@ async def run(
                             }
                         )
                     )
-                    if limits.code_mode:
-                        continue
                     break
                 if result.tool_calls >= limits.tool_calls:
                     record_limit(
@@ -1533,13 +1513,8 @@ async def run(
                         }
                     )
                     raise Stop("tool_calls")
-                if (
-                    call.name in {"web_search", "web_images"}
-                    and counts["web_search"] >= 3
-                ):
-                    raise Stop("search_limit")
-                if call.name == "web_fetch" and counts[call.name] >= 8:
-                    raise Stop("fetch_limit")
+                if quota:
+                    raise Stop(quota)
                 recent.append((call.name, canonical))
                 if (
                     closes_on_limit
@@ -1933,7 +1908,12 @@ async def run(
         f"Cost reserved: {result.cost} EUR; limit {limits.cost} EUR. "
         f"Elapsed: {max(0, clock() - (deadline - limits.wall_clock)):.3f} seconds; "
         f"limit {limits.wall_clock:.3f} seconds. "
-        f"Searches: {counts['web_search']}; limit 3. Fetches: {counts['web_fetch']}; limit 8."
+        + (
+            f"Searches: {counts['web_search']}. Fetches: {counts['web_fetch']}."
+            if limits.code_mode
+            else f"Searches: {counts['web_search']}; limit 3. "
+            f"Fetches: {counts['web_fetch']}; limit 8."
+        )
     )
     if links_recovered:
         from services.orchestrator.link_requests import fallback_terms, unavailable
