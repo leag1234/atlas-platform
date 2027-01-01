@@ -46,19 +46,21 @@ FILES: dict[str, Any] = {
 USE = (
     " To give the person files the project already holds as they are (one again, or "
     "several in one ZIP), send files with their project paths and no content; never "
-    "write a file's content again to give it back. A file this turn changed or wrote is "
-    "not in the project yet: put those together with a command in the workspace and "
-    "publish the .zip by its path."
+    "write a file's content again to give it back. A file this turn wrote is given the "
+    "same way, by its path in the workspace."
 )
 UNKNOWN = (
-    "unknown_project_file: {name} names no file this turn can give. The files are: "
-    "{names}. A file written or changed in this turn is in the workspace, not in the "
-    "project: build the archive there with a command and publish its path."
+    "unknown_project_file: {name} names no file of the project this turn can give, and "
+    "no file of the workspace. The files of the project are: {names}."
 )
 SEVERAL = "ambiguous_project_file: {name} names several files: {names}. Give one path."
 GIVEN = (
     "Nothing was published: the project already holds this exactly as it is. The answer "
     "is given the link to its current version by the application; do not write it again."
+)
+FROM_WORKSPACE = (
+    "The archive holds each file byte for byte under its path; these come from the "
+    "workspace, as they are now: {names}."
 )
 ARCHIVED = (
     "The archive holds the project's current version of each file, byte for byte, under "
@@ -192,6 +194,8 @@ async def _bytes(tools: Any, file: dict[str, Any], deadline: float) -> bytes:
     """The stored bytes of the current version, compared with their digest."""
     from services.retrieval.project_identity import ProjectError
 
+    if "raw" in file:
+        return bytes(file["raw"])
     async with asyncio.timeout(max(1.0, deadline - time.monotonic())):
         raw = bytes(
             await tools.execution.broker.content(
@@ -203,6 +207,56 @@ async def _bytes(tools: Any, file: dict[str, Any], deadline: float) -> bytes:
     if hashlib.sha256(raw).hexdigest() != file.get("sha256"):
         raise ProjectError(503, "dependency_unavailable")
     return raw
+
+
+async def _asked_file(
+    tools: Any, name: str, available: dict[str, dict[str, Any]], deadline: float
+) -> dict[str, Any]:
+    """The file a name says: one of the project, else one this turn wrote.
+
+    A file named by its exact path in the workspace was refused as unknown, with
+    the advice to put it in an archive with a command: a single page then reached
+    the person inside a ZIP, after five more steps (trials of 2026-12-31)."""
+    from services.orchestrator import project_document_tools as documents
+
+    try:
+        return _one(name, available)
+    except ValueError as unknown:
+        path = use_evidence.relative(name)
+        if not path or not str(unknown).startswith("unknown_project_file"):
+            raise
+        try:
+            raw = await documents.workspace_bytes(
+                tools, path, max(1.0, deadline - time.monotonic())
+            )
+        except (ValueError, OSError):
+            raise unknown from None
+        return dict(
+            file_id=f"workspace:{path}",
+            relative_path=path,
+            folder="workspace",
+            raw=raw,
+        )
+
+
+async def _publish_written(
+    tools: Any, files: list[dict[str, Any]], deadline: float
+) -> dict[str, Any]:
+    """Files this turn wrote, each published by its path like any other, beside
+    the links of those the project already holds."""
+    from services.orchestrator import project_document_tools as documents
+
+    written = [file for file in files if "raw" in file]
+    held = [file for file in files if "raw" not in file]
+    results = [
+        await documents.publish_path(
+            tools, str(file["relative_path"]), max(1.0, deadline - time.monotonic())
+        )
+        for file in written
+    ]
+    if len(results) == 1 and not held:
+        return results[0]
+    return dict(published=results, **(_give(tools, held) if held else {}))
 
 
 async def _archive(tools: Any, files: list[dict[str, Any]], deadline: float) -> bytes:
@@ -230,6 +284,7 @@ async def publish(tools: Any, value: dict[str, Any], timeout: float) -> dict[str
     from services.retrieval.project_files import UPLOAD_CEILING, reopen_artifact
 
     deadline = time.monotonic() + timeout
+    written: list[str] = []
     execution = tools.execution
     await execution.check()
     path = PurePosixPath(str(value.get("path") or ""))
@@ -239,8 +294,16 @@ async def publish(tools: Any, value: dict[str, Any], timeout: float) -> dict[str
         raw = await documents.workspace_bytes(tools, str(path), timeout)
     else:
         available = await _available(tools)
-        files = [_one(name, available) for name in asked(value["files"])]
+        files = [
+            await _asked_file(tools, name, available, deadline)
+            for name in asked(value["files"])
+        ]
         files = list({str(file["file_id"]): file for file in files}.values())
+        written = [str(file["relative_path"]) for file in files if "raw" in file]
+        # An archive this turn built is the file itself, never one more archive.
+        ready = len(files) == 1 and written and written[0].lower().endswith(ARCHIVE)
+        if written and (ready or path.suffix.lower() != ARCHIVE):
+            return await _publish_written(tools, files, deadline)
         if path.suffix.lower() != ARCHIVE:
             return _give(tools, files)
         path = documents.deliverable_path(str(path))
@@ -266,6 +329,8 @@ async def publish(tools: Any, value: dict[str, Any], timeout: float) -> dict[str
     receipt, note, revised = delivery
     documents.record_delivery(tools, receipt, path, revised)
     said = "" if built else ARCHIVED
+    if written:
+        said = FROM_WORKSPACE.format(names=json.dumps(written[:NAMES_SAID]))
     return dict(
         deliverable=receipt,
         text=project_deliverable_links(

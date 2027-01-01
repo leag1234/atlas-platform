@@ -3,6 +3,7 @@
 import asyncio
 from decimal import Decimal
 import json
+import logging
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -456,6 +457,50 @@ def render_failure_reason(diagnostic: str) -> str:
     return reason
 
 
+def _frame(line: str) -> str:
+    """Where a line of a traceback points: file name, line and function only."""
+    place = [part.strip() for part in line.removeprefix('File "').split(",")]
+    if not line.startswith('File "') or len(place) != 3:
+        return ""
+    name = Path(place[0].rstrip('"')).name
+    return ":".join(
+        (name, place[1].removeprefix("line "), place[2].removeprefix("in "))
+    )
+
+
+def unnamed_failure(diagnostic: str, code: int, suffix: str) -> str:
+    """What is known of a failed render that names no reason.
+
+    Without it the same call came back six times in one turn, each refused with
+    no word on why, and the log held nothing either (trial of 2026-12-31). The
+    model gets the kind of failure and the other way to build the file; the log
+    gets where it happened. Neither ever gets the message, which may quote the
+    content."""
+    lines = [line.strip() for line in diagnostic.splitlines() if line.strip()]
+    kind = lines[-1].partition(":")[0].rpartition(".")[2] if lines else ""
+    kind = kind if kind.isidentifier() else ""
+    stopped = code < 0 or kind == "MemoryError"
+    logging.getLogger(__name__).warning(
+        json.dumps(
+            dict(
+                event="document_render_failed",
+                kind=kind[:60],
+                code=code,
+                at=[place for place in map(_frame, lines) if place][-4:],
+            )
+        )
+    )
+    said = (
+        "render_limit (the content is too heavy to lay out in one file: make it "
+        "shorter or split it)"
+        if stopped
+        else f"render_error:{kind or 'unknown'} (the engine stopped without naming the "
+        "cause: the same content will be refused again, so send a simpler one or build "
+        "the file another way)"
+    )
+    return said + (script_route() if suffix == ".xlsx" else "")
+
+
 class DocumentContentError(ValueError):
     """The engine refused the content for a named, actionable reason (the same text a
     publish_document call returns to the model in project mode)."""
@@ -513,11 +558,14 @@ def build_project_document(
     except subprocess.TimeoutExpired:
         raise ValueError("Document verification timed out") from None
     if result.returncode != 0:
-        reason = render_failure_reason(result.stderr.decode("utf-8", errors="replace"))
+        diagnostic = result.stderr.decode("utf-8", errors="replace")
+        reason = render_failure_reason(diagnostic)
         message = "Document rendering or requested-content/source verification failed"
         if reason:
             raise DocumentContentError(message + ": " + reason, reason)
-        raise ValueError(message)
+        raise ValueError(
+            message + ": " + unnamed_failure(diagnostic, result.returncode, suffix)
+        )
     value = json.loads(result.stdout)
     raw = base64.b64decode(value["content"], validate=True)
     preview = base64.b64decode(value["preview"], validate=True)
