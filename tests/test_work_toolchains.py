@@ -185,5 +185,45 @@ class CommandMemoryLimitTests(unittest.TestCase):
         self.assertIn("MemoryError", str(result["output"]))
 
 
+class LargeFolderCommandTests(unittest.TestCase):
+    """A folder grown by installed packages keeps its shell."""
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        (self.root / "app.py").write_text("print('ok')\n")
+        packages = self.root / "packages"
+        packages.mkdir()
+        with (packages / "engine.bin").open("wb") as stream:
+            stream.truncate(code_worker.MAX_BYTES + 1)
+        (packages / "small.txt").write_text("aaaa")
+
+    def changed(self, text: str) -> bool:
+        result = code_worker.command(self.root, text, 20, 512)
+        self.assertEqual(result["exit_code"], 0, result["output"])
+        return bool(result["workspace_changed"])
+
+    def test_a_command_runs_and_what_it_changes_is_still_told(self) -> None:
+        self.assertFalse(self.changed("python3 app.py"))
+        # Same size and the old date put back: the change time tells it.
+        self.assertTrue(
+            self.changed(
+                "touch -r packages/engine.bin /tmp/$$ && "
+                "printf x | dd of=packages/engine.bin conv=notrunc 2>/dev/null && "
+                "touch -r /tmp/$$ packages/engine.bin && rm /tmp/$$"
+            )
+        )
+        self.assertTrue(self.changed("printf '#' >> app.py"))
+        # The folder can be emptied, which was refused too.
+        self.assertTrue(self.changed("rm -r packages"))
+        self.assertFalse(self.changed("python3 app.py"))
+
+    def test_files_past_the_count_are_still_told(self) -> None:
+        with patch.object(code_worker, "MAX_FILES", 1):
+            self.assertFalse(self.changed("ls"))
+            self.assertTrue(self.changed("printf bbbb > packages/small.txt"))
+
+
 if __name__ == "__main__":
     unittest.main()
