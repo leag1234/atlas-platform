@@ -249,6 +249,7 @@ async def publish(tools: Any, value: dict[str, Any], timeout: float) -> dict[str
         raise ValueError(TOO_LARGE)
     preview = await asyncio.to_thread(reopen_artifact, raw, ARCHIVE)
     folder = await documents.deliverables_folder_of(execution)
+    held, path = path, await documents.named_in_project(execution, path, folder)
     existing = await project_file_paths(execution, str(folder["id"]))
     document = VerifiedDocument(raw, preview, hashlib.sha256(raw).hexdigest())
     same = existing.get(f"{folder['id']}/{path}")
@@ -259,7 +260,7 @@ async def publish(tools: Any, value: dict[str, Any], timeout: float) -> dict[str
         tools, document, path, folder, existing, "created", [], deadline
     )
     if built:
-        documents.published_from_workspace(tools, str(path), raw)
+        documents.published_from_workspace(tools, str(held), raw)
     if isinstance(delivery, dict):
         return delivery
     receipt, note, revised = delivery

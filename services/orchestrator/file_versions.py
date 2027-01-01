@@ -652,7 +652,9 @@ async def restore(tools: Any, value: dict[str, Any], timeout: float) -> dict[str
         # request's words (project_document_tools.revision_target).
         tools.turn_files[str(path)] = target.name
     else:
-        path = documents.deliverable_path(given_path)
+        path = await documents.named_in_project(
+            execution, documents.deliverable_path(given_path), folder
+        )
         if path.suffix != suffix:
             raise ValueError(OTHER_FORMAT.format(suffix=suffix))
         existing = await project_file_paths(execution, folder_id)

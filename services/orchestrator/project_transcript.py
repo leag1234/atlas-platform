@@ -110,6 +110,7 @@ def work_error(failure: dict[str, str], message: str) -> dict[str, object]:
         "step_limit",
         "time_limit",
         "budget",
+        "result_failed",
     }
     measured = measurement(dict(failure)) if limited else None
     return ProjectError(

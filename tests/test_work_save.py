@@ -567,6 +567,54 @@ class SettingTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual([s["path"] for s in report["saved"]], ["new.py"])
 
+    async def test_what_a_tool_installed_never_loses_the_work(self) -> None:
+        """One link of a package installed to test a page refused the export."""
+        import tempfile
+        from pathlib import Path
+
+        from services.orchestrator.code_worker import perform
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            held = make_archive({"folder-a/old.py": b"x = 1\n"})
+            baseline = perform(root, "import", dict(archive=held))["baseline"]
+            (root / "folder-a/old.py").write_text("x = 2\n")
+            (root / "new.py").write_text("y = 1\n")
+            for path in ("node_modules/leaf/cli.js", "tools/env/pyvenv.cfg"):
+                (root / path).parent.mkdir(parents=True)
+                (root / path).write_text("z\n")
+            (root / "node_modules/.bin").mkdir()
+            (root / "node_modules/.bin/leaf").symlink_to("../leaf/cli.js")
+            (root / "tools/env/python").symlink_to("/usr/bin/python3")
+            (root / "here").symlink_to("new.py")
+            with self.assertRaises(ValueError):
+                perform(root, "export", dict(baseline=baseline))
+
+            workspace = FakeWorkspace("", {})
+            workspace.metadata_value["baseline"] = baseline
+            execution = FakeExecution()
+            execution.broker.files = [
+                dict(id="f1", folder_id="folder-a", relative_path="old.py", sha256="0")
+            ]
+            with (
+                mock.patch.dict(os.environ, {"ATLAS_WORK_SAVE": "1"}),
+                mock.patch.object(
+                    workspace, "invoke", lambda *call: ran(perform, root, *call[:2])
+                ),
+            ):
+                found = await work_save.turn_files(
+                    execution, workspace, FakeTools(), []
+                )
+        self.assertEqual([name for _, name, _ in found.new], ["new.py"])
+        self.assertEqual(
+            [(name, content) for _, name, content in found.changed],
+            [("old.py", b"x = 2\n")],
+        )
+
+
+async def ran(call: Any, *given: Any) -> Any:
+    return call(*given)
+
 
 class FakeApprovalBroker:
     """Broker with call() for approvals and public() for files/session/versions."""

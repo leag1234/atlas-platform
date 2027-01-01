@@ -499,6 +499,15 @@ def stopped_work_reply(item: Interaction, lang: str) -> str:
 FAILED_RESULT = "result_failed"
 
 
+def own_ceiling(result: Any) -> dict[str, str]:
+    """The ceiling of the turn itself that stopped it, as the loop measured it."""
+    return {
+        name: str(value)
+        for name, value in result.limit_stop.items()
+        if name in {"measured", "limit", "unit"}
+    }
+
+
 def stop_words(category: str, lang: str) -> str:
     """Why a Work turn stopped, in the person's language (a category of
     WORK_FAILURE), for the status the examiner adds to the reply."""
@@ -2185,6 +2194,8 @@ async def process_work(
             if examined_failed:
                 item.erreurs.append(reason)
                 item.work_failure = dict(category=FAILED_RESULT, answer=item.reponse)
+                # Nothing usable because its own ceiling came first.
+                item.work_failure |= own_ceiling(result)
                 item.reponse += "\n\nWork failed: " + reason
             elif terminal == "failed":
                 tool_failure = not result.reason and bool(reason)
@@ -2229,12 +2240,7 @@ async def process_work(
                         ),
                     )
                     if not tool_failure:
-                        # The turn's own ceiling, as the loop measured it.
-                        item.work_failure |= {
-                            name: str(value)
-                            for name, value in result.limit_stop.items()
-                            if name in {"measured", "limit", "unit"}
-                        }
+                        item.work_failure |= own_ceiling(result)
                 item.reponse += "\n\nWork failed: " + reason
             saved = (
                 saved_first

@@ -302,6 +302,23 @@ class CurrentVersionTests(FileVersionsTests):
         self.assertEqual(self.stored("out.zip"), [raw])
         self.assertIn("error", bad)
 
+    def test_an_archive_under_its_folder_s_identifier_is_the_project_s(self) -> None:
+        """Where the workspace holds the project's files."""
+        with store(self.app_dsn).scope(
+            self.identity("editor"), self.org, self.project
+        ) as scope:
+            folder = str(scope.project_data["deliverables_folder_id"])
+        raw = file_archive.build([("a.py", b"A = 1\n")])
+        (self.space / folder).mkdir()
+        (self.space / folder / "out.zip").write_bytes(raw)
+        _, (made,) = self.turn_of(
+            self.first,
+            ("publish_document", dict(path=folder + "/out.zip", sources=[])),
+        )
+        self.assertIn("deliverable", made, made)
+        self.assertEqual(self.stored("out.zip"), [raw])
+        self.assertEqual(self.listed(folder + "/out.zip"), [])
+
 
 class ArchiveTests(unittest.TestCase):
     def test_the_same_files_give_the_same_archive(self) -> None:
