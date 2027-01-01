@@ -198,12 +198,16 @@ async def update(broker: Any, completed: dict[str, Any]) -> None:
         log.warning("session_state_update_cancelled turn=%s", turn["id"])
         raise
     except Exception as exc:
-        # Upstream exception strings can contain request data. Log only the type.
+        # Upstream exception strings can contain request data. Log only the type
+        # and the place.
+        from services.orchestrator.project_transcript import failure_location
+
         log.warning(
-            "session_state_update_failed turn=%s error_type=%s reason=%s retry=next_turn",
+            "session_state_update_failed turn=%s error_type=%s reason=%s at=%s retry=next_turn",
             turn["id"],
             type(exc).__name__,
             failure_reason(exc),
+            failure_location(exc),
         )
     finally:
         context_usage.samples.set(None)

@@ -140,10 +140,45 @@ class ProjectTurnReplayTests(unittest.IsolatedAsyncioTestCase):
             scheduled.assert_called_once()
         self.assertEqual(calls.await_count, 3)
         self.assertEqual(item.state, "done")
+        # The update reads the context too: given the turn alone it always failed.
         self.assertEqual(
             scheduled.call_args.args[1],
-            {"turn": dict(self.state["turn"], state="completed")},
+            dict(self.state, turn=dict(self.state["turn"], state="completed")),
         )
+
+    async def test_a_turn_whose_opening_was_not_read_is_ended(self) -> None:
+        """It was recorded, nobody worked on it, and its conversation stayed busy."""
+        from services.orchestrator import project_transcript
+
+        for status, operations in ((503, ["begin", "finish"]), (409, ["begin"])):
+            calls = AsyncMock(
+                side_effect=[ProjectError(status, "dependency_unavailable"), {}]
+            )
+            item = Interaction()
+            with (
+                patch(
+                    "services.orchestrator.project_transcript.TranscriptBroker.call",
+                    calls,
+                ),
+                self.assertLogs("services.orchestrator.project_transcript"),
+                self.assertRaises(ProjectError),
+            ):
+                await project_transcript.process_scoped_project(self.request(), item)
+            self.assertEqual([c.args[0] for c in calls.await_args_list], operations)
+        calls.reset_mock()
+        ended = AsyncMock(side_effect=[ProjectError(503, "dependency_unavailable"), {}])
+        with (
+            patch(
+                "services.orchestrator.project_transcript.TranscriptBroker.call", ended
+            ),
+            self.assertLogs("services.orchestrator.project_transcript"),
+            self.assertRaises(ProjectError),
+        ):
+            await project_transcript.process_scoped_project(self.request(), item)
+        begun, finished = (c.args[1] for c in ended.await_args_list)
+        self.assertEqual(finished["request_id"], begun["request_id"])
+        self.assertEqual(finished["state"], "failed")
+        self.assertEqual(finished["error"]["error"], "dependency_unavailable")
 
     async def test_successful_replay_sends_terminal_recap(self) -> None:
         async def work(request: ChatRequest, item: Interaction, **kwargs: Any) -> None:

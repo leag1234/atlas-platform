@@ -48,7 +48,10 @@ class SessionStates:
         eligible = {t["id"] for t in turns}
         for turn in reversed(turns):
             private = self.t.files.row("turn", turn["id"])["private"]
-            snapshot = private.get("session_states", {}).get(session or "conversation")
+            states = private.get("session_states", {})
+            # Each work turn may open its own session: what the conversation knows is
+            # then the only state there is, and without it nothing is ever compacted.
+            snapshot = states.get(session) or states.get("conversation")
             if snapshot and set(snapshot["represented_turn_ids"]) <= eligible:
                 SessionState.model_validate(snapshot["session_state"])
                 return dict(snapshot, previous_turn_id=turn["id"])

@@ -61,6 +61,10 @@ def failure_location(exc: BaseException) -> str:
 
 class TranscriptBroker(ExecutionBroker):
     private_prefix = "/internal/atlas/transcript/"
+    # A turn comes with the history its model reads and everything it did: bounded by
+    # the context of the model, not by what one record may weigh. Under that, a long
+    # conversation could not be opened any more.
+    reply_bytes = 8_388_608
     success_statuses = (200, 201)
 
 
@@ -568,6 +572,35 @@ work_dispatch: ContextVar[DispatchEvents | None] = ContextVar(
 )
 
 
+async def unopened(
+    broker: TranscriptBroker, request: ChatRequest, item: Interaction
+) -> None:
+    """End a turn that may have been recorded although its opening was not read:
+    nobody works on it, and it would keep its conversation busy."""
+    from services.retrieval.project_work import empty_usage
+
+    turn = str(UUID(item.request_id.removeprefix("chatcmpl-")))
+    try:
+        await broker.call(
+            "finish",
+            dict(
+                request_id=turn,
+                conversation_id=request.conversation_id,
+                state="failed",
+                content_refs=[],
+                usage=empty_usage(),
+                error=ProjectError(503, "dependency_unavailable").body,
+                awaits_reply=False,
+            ),
+            turn + ":finish",
+        )
+    except ProjectError as exc:
+        # Never recorded, or out of reach: the person's next message tells.
+        logging.getLogger(__name__).warning(
+            "project_turn_unopened code=%s status=%s", exc.body["error"], exc.status
+        )
+
+
 async def process_scoped_project(request: ChatRequest, item: Interaction) -> None:
     if (
         not request.org_id
@@ -618,6 +651,8 @@ async def process_scoped_project(request: ChatRequest, item: Interaction) -> Non
             exc.status,
             failure_location(exc),
         )
+        if exc.status == 503:
+            await unopened(broker, request, item)
         raise
     turn, context = state["turn"], state["context"]
     # The project's level holds for every call of this turn (packages.privacy).
@@ -990,10 +1025,9 @@ async def process_scoped_project(request: ChatRequest, item: Interaction) -> Non
             if terminal == "completed" and not silent:
                 from services.orchestrator.session_updates import schedule
 
-                schedule(
-                    broker,
-                    {"turn": dict(turn, state="completed")},
-                )
+                # With the context the turn began with: without it the update
+                # failed, and the history it would have shortened only grew.
+                schedule(broker, dict(state, turn=dict(turn, state="completed")))
         else:
             if sink:
                 for event in completed["events"]:
