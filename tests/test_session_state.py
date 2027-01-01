@@ -22,6 +22,54 @@ from services.retrieval.project_work_contract import validate
 
 
 class SessionStateTests(unittest.TestCase):
+    def test_the_memory_of_a_long_conversation_keeps_its_size(self) -> None:
+        """Hundreds of turns: an update is never refused for what came before."""
+        turn = "00000000-0000-4000-8000-000000000001"
+        state = SessionState.empty()
+        nothing = state.model_dump() | dict(resolved_questions=[], replace_plan=False)
+        for number in range(300):
+            entry = dict(
+                id=f"fact-{number}",
+                text=f"Orchard row {number}: " + "pear trees " * 20,
+                source="user",
+                turn_id=turn,
+            )
+            update = StateUpdate.model_validate(
+                nothing | dict(established_facts=[entry])
+            )
+            state = merge(state, update, {turn})
+        kept = [e.id for e in state.established_facts]
+        self.assertEqual(kept[-1], "fact-299")
+        self.assertGreater(len(kept), 20)
+        self.assertEqual(kept, [f"fact-{n}" for n in range(300 - len(kept), 300)])
+
+    def test_what_later_turns_made_outdated_is_retired(self) -> None:
+        turn = "00000000-0000-4000-8000-000000000001"
+
+        def entry(identifier: str, text: str) -> dict[str, str]:
+            return dict(id=identifier, text=text, source="user", turn_id=turn)
+
+        empty = SessionState.empty().model_dump()
+        rest = dict(resolved_questions=[], replace_plan=False)
+        first = StateUpdate.model_validate(
+            empty
+            | rest
+            | dict(decisions=[entry("a", "Plant pears."), entry("b", "Water daily.")])
+        )
+        later = StateUpdate.model_validate(
+            empty
+            | rest
+            | dict(decisions=[entry("c", "Plant plums.")], retired=["a", "unknown"])
+        )
+        state = merge(merge(SessionState.empty(), first, {turn}), later, {turn})
+        self.assertEqual([e.id for e in state.decisions], ["b", "c"])
+
+    def test_the_update_is_asked_to_shrink_a_heavy_state(self) -> None:
+        empty = SessionState.empty().model_dump()
+        self.assertNotIn("must shrink", session_updates.instructions(empty))
+        heavy = empty | dict(decisions=[dict(text="pear trees " * 1200)])
+        self.assertIn("must shrink", session_updates.instructions(heavy))
+
     def test_strict_schema_and_additive_contract(self) -> None:
         state = SessionState.empty().model_dump()
         validate("SessionState", state)

@@ -17,7 +17,8 @@ from packages.ports import atlas_ports
 from pydantic import ValidationError
 
 from packages.model_json import aliases, object_content, unique_object
-from packages.session_state import SessionState, StateUpdate
+from packages.context_usage import encoded, tokens
+from packages.session_state import STATE_TOKENS, SessionState, StateUpdate
 from services.orchestrator.model import GatewayModel
 
 log = logging.getLogger(__name__)
@@ -61,6 +62,31 @@ def parse_update(result: Any) -> StateUpdate:
         if isinstance(value.get(field), list):
             value[field] = [aliases(entry, "state_entry") for entry in value[field]]
     return StateUpdate.model_validate(value)
+
+
+def instructions(state: dict[str, Any]) -> str:
+    held = tokens(encoded(state))
+    text = (
+        "Update the typed session state from the completed turns, with exact facts and "
+        "provenance. Return only what changes: entries that are new, or whose text is no "
+        "longer right, under the same ID. An entry you leave out is kept as it is: never "
+        "repeat one. An entry is a sentence or two that a later turn needs: a decision and "
+        "its reason, an exact value, a defect still there, a file and what it holds. How "
+        "the work was done stays in the transcript. Put in `retired` the IDs of the "
+        "entries that these turns made outdated or that another entry now holds. Resolve "
+        "questions explicitly and replace the plan only when it changes. Project "
+        "constraints remain separate authoritative data. "
+        f"The state holds {held} of {STATE_TOKENS} tokens. "
+    )
+    if held * 2 > STATE_TOKENS:
+        text += (
+            "It must shrink now: fold the entries about one subject into one, and retire "
+            "the others. "
+        )
+    return text + (
+        "Return only a JSON object in message content matching this schema, without tool "
+        "calls: "
+    )
 
 
 def failure_reason(exc: Exception) -> str:
@@ -133,7 +159,7 @@ async def update(broker: Any, completed: dict[str, Any]) -> None:
                 messages=[
                     dict(
                         role="system",
-                        content="Update the typed session state from the completed turns, retaining exact facts and provenance. Entries with the same ID replace prior entries; omitted entries are retained. Resolve questions explicitly and replace the plan only when it changes. Project constraints remain separate authoritative data. Return only a JSON object in message content matching this schema, without tool calls: "
+                        content=instructions(state["session_state"])
                         + json.dumps(schema),
                     ),
                     dict(
@@ -151,7 +177,7 @@ async def update(broker: Any, completed: dict[str, Any]) -> None:
                 tools=[],
                 response_format={"type": "json_object"},
                 profile=profile,
-                max_tokens=3000,
+                max_tokens=6000,
                 timeout=30.0,
                 budget_eur=str(state["budget_eur"]),
                 local_enabled=False,

@@ -184,7 +184,7 @@ class SessionStorageTests(unittest.TestCase):
             self.assertEqual([e["turn_id"] for e in read["evidence"]], asked[:2])
             self.assertEqual(states.read(last)["turns"], read["turns"])
             self.assertGreater(read["budget_eur"], 0.01)
-            self.assertLessEqual(read["budget_eur"], RESERVED_EUR)
+            self.assertEqual(read["budget_eur"], RESERVED_EUR)
             nothing = SessionState.empty().model_dump() | dict(
                 resolved_questions=[], replace_plan=False
             )

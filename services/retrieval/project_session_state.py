@@ -87,16 +87,10 @@ class SessionStates:
         if turn["id"] not in snapshot["represented_turn_ids"] and not private.get(
             "state_reservation"
         ):
-            ceiling = t.scope.policy["quotas"]["per_turn"]["cost_eur"]
-            if turn["action"] == "chat":
-                ceiling = min(ceiling, private["reservation"])
-            cap = min(
-                RESERVED_EUR,
-                max(
-                    0,
-                    ceiling - turn["usage"]["cost_eur"] - turn["usage"]["unknown_eur"],
-                ),
-            )
+            # Beside the turn's own ceiling, never what it left of it: the longest
+            # turns spend it all, and they are the ones to sum up. The day and the
+            # month of the person still bound it (reserve).
+            cap = RESERVED_EUR
             reservation = str(uuid5(UUID(turn["id"]), "session-state-model"))
             t.scope.reserve(
                 reservation, dict(daily_model_eur=cap, monthly_model_eur=cap)
