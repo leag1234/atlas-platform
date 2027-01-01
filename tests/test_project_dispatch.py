@@ -414,7 +414,9 @@ class ScopedProjectDispatchTests(unittest.IsolatedAsyncioTestCase):
             ),
             patch("services.orchestrator.code_mode.process_work", side_effect=work),
         ):
-            await process_scoped_project(self.request("work"), Interaction())
+            # Two words alone say no language: the interface's is used.
+            request = self.request("work").model_copy(update=dict(ui_locale="en"))
+            await process_scoped_project(request, Interaction())
         finish = calls.await_args_list[1].args[1]
         self.assertEqual(finish["state"], "failed")
         # A known stop is said with its cause, in words, not as its code.
