@@ -75,7 +75,7 @@ class AppStep(Arguments):
     )
     value: Value = Field(
         default=None,
-        description="set: the value (true or false for a checkbox, an option's label for a list); key: the key name; wait and hold: milliseconds; drag: points in percent of the element, 20,80>70,10",
+        description="set: the value (true or false for a checkbox, an option's label for a list); click: what to answer if the page then asks a question in a dialog (false cancels; OK when left out); key: the key name; wait and hold: milliseconds; drag: points in percent of the element, 20,80>70,10",
     )
 
 

@@ -852,6 +852,59 @@ class AppSteps(unittest.IsolatedAsyncioTestCase):
         told = describe_app("keys.html", result, asked=steps)
         self.assertIn('ok (found by selector: "Comma")', told)
 
+    async def test_what_is_out_of_the_screen_is_said(self) -> None:
+        """The browser scrolls by itself to what a step uses: a product whose main
+        button is under the edge was found easy to use."""
+        page = """<div style="height:200px;overflow:auto"><button>Water</button>
+        <div style="height:900px"></div><button>Harvest</button></div>
+        <button style="margin-top:3000px">Sell</button>"""
+        steps: list[dict[str, Any]] = [
+            dict(action="click", target=name, value=None)
+            # Once scrolled to, it is there to see.
+            for name in ("Water", "Harvest", "Harvest", "Sell")
+        ]
+        result = await app_render.use(page.encode(), steps, list(use_tools.READ_ALL))
+        self.assertTrue(all(step["ok"] for step in result["steps"]), result)
+        self.assertEqual(
+            [step.get("off_screen", False) for step in result["steps"]],
+            [False, False, True, False, True],
+        )
+        from services.orchestrator.examiner_observe import describe_app
+
+        told = describe_app("farm.html", result, asked=steps)
+        self.assertEqual(told.count("it was out of the screen"), 2)
+
+    async def test_what_a_page_asks_is_answered_and_told(self) -> None:
+        """A question was answered with nothing, and nobody was told: a working
+        product was reported stuck on it."""
+        page = """<p id=who>nobody</p>
+        <button onclick="who.textContent = prompt('Who waters?', 'Ann') ?? 'left'">Ask</button>
+        <button onclick="who.textContent = confirm('Dig?') ? 'dug' : 'kept'">Dig</button>"""
+        steps: list[dict[str, Any]] = [
+            dict(action="click", target=target, value=value)
+            for target, value in (
+                ("Ask", "Basil"),
+                ("Ask", None),
+                ("Ask", False),
+                ("Dig", None),
+                ("Dig", False),
+            )
+        ]
+        result = await app_render.use(page.encode(), steps, list(use_tools.READ_ALL))
+        said = [step["state"]["text"].split()[0] for step in result["steps"]]
+        self.assertEqual(said, ["nobody", "Basil", "Ann", "left", "dug", "kept"])
+        from services.orchestrator.examiner_observe import describe_app
+
+        told = describe_app("plot.html", result, asked=steps)
+        for line in (
+            "Who waters? (answered Basil)",
+            "Who waters? (left as it opened, with OK",
+            "Who waters? (cancelled)",
+            "Dig? (answered OK)",
+            "Dig? (cancelled)",
+        ):
+            self.assertIn(line, told)
+
     async def test_steps_reload_and_storage(self) -> None:
         result = await app_render.use(NOTES.encode(), STEPS, list(use_tools.READ_ALL))
         self.assertTrue(result["loaded"], result)

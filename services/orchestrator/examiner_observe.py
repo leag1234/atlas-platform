@@ -101,6 +101,8 @@ TEST_OUTPUT = 1800
 # description).
 STEP_TEXT = PAGE_TEXT
 STEP_READ = 4000
+# The tool scrolls to what a step uses; the person has to know that it is there.
+OFF_SCREEN = " [it was out of the screen: scrolled to reach it]"
 # What one step changed: lines named per kind of change, and of each line.
 CHANGED_LINES = 12
 CHANGED_LINE = 160
@@ -620,6 +622,12 @@ def _lines(state: Any) -> list[str]:
     return [line.strip() for line in text.splitlines() if line.strip()]
 
 
+def _asked(dialog: dict[str, Any]) -> str:
+    """What the page asked, and what it was answered."""
+    answer = dialog.get("answer")
+    return str(dialog.get("message")) + (f" ({answer})" if answer else "")
+
+
 def _named(found: list[str], indent: str, mark: str) -> list[str]:
     shown = [f"{indent}  {mark} {line}" for line in found[:CHANGED_LINES]]
     if len(found) > CHANGED_LINES:
@@ -783,7 +791,7 @@ def describe_app(
     tail = (
         f"page errors: {errors[:5]}; blocked requests: "
         f"{(outcome.get('blocked_requests') or [])[:5]}; dialogs: "
-        f"{[d.get('message') for d in outcome.get('dialogs') or []][:5]}"
+        f"{[_asked(d) for d in outcome.get('dialogs') or []][:5]}"
     )
     given = [
         f"{file.get('name')} ({file.get('size_bytes', file.get('error'))} bytes, "
@@ -846,6 +854,8 @@ def describe_app(
             if step.get("ok")
             else "NOT DONE: " + str(step.get("error") or "failed")[:200]
         )
+        if step.get("off_screen"):
+            result += OFF_SCREEN
         block = [f"step {step.get('step')}: {_clip(action, STEP_HEAD)}: {result}"]
         now = step.get("state")
         readable = isinstance(now, dict) and not now.get("error")

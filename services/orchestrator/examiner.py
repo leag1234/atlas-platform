@@ -231,7 +231,8 @@ a real browser, test runs). Read it in full before anything else. Then you work 
    returns, for each step, what it changed since the step before it (lines of the visible text added, removed or
    changed, field values, stored data), then the visible text, the field values and the stored data after the last
    step, with page errors and dialogs. Stored data survives a reload step. Use the fields, texts and controls listed
-   in the observation; hold takes milliseconds, drag takes points in percent of the element.
+   in the observation; hold takes milliseconds, drag takes points in percent of the element, and the value of a click
+   answers what the page then asks in a dialog (false cancels; OK without one).
 {"look": {"file": "<delivered file>", "page": 1, "question": "..."}}  a vision model looks at one delivered image, or
    at one rendered page of a delivered document, deck, workbook or PDF ("page" counts from 1), and answers a precise
    question. One aspect per question.
