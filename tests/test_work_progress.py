@@ -196,6 +196,32 @@ class WorkToolsAnnounceTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(events, [{"work_step": {"tool": "web_fetch"}}])
 
+    async def test_a_search_that_gives_nothing_does_not_end_the_work(self) -> None:
+        from services.orchestrator.model import GatewayError
+
+        execution = MagicMock()
+        execution.check = AsyncMock()
+        tools = WorkTools(MagicMock(), execution, AsyncMock())
+        for code, detail in (
+            ("search_unavailable", "No verified result was obtained."),
+            ("quota_exceeded", "Web search unavailable: quota exhausted."),
+        ):
+            with self.subTest(code=code):
+                tools.web = MagicMock()
+                tools.web.execute = AsyncMock(
+                    side_effect=GatewayError(code, 503, detail)
+                )
+                with patch.object(tools, "emit", new=AsyncMock()) as emit:
+                    output = await tools.execute(
+                        Call("s", "web_search", json.dumps({"query": "tide table"})), 1
+                    )
+                # The limit keeps its own name; nothing reads as checked.
+                self.assertEqual(output["error"], code)
+                self.assertEqual(output["message"], detail)
+                self.assertIn("could not be checked", str(output["next_step"]))
+                emit.assert_awaited_once()
+                self.assertEqual(emit.await_args_list[0].kwargs["status"], "failed")
+
 
 class OpencodePendingTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_call_being_written_is_announced_once(self) -> None:
