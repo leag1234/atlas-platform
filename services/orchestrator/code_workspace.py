@@ -662,9 +662,10 @@ class Workspace:
         )
         memory = "2g" if self.egress else "768m"
         pids_limit = "256" if self.egress else "64"
+        # pip finds by itself that only the home can be written. Told so by
+        # PIP_USER, it refused every virtual environment and package build.
         environment = ["HOME=/home/atlas"] + (
             [
-                "PIP_USER=1",
                 "PIP_CACHE_DIR=/home/atlas/pip",
                 "npm_config_prefix=/home/atlas/npm",
                 "npm_config_cache=/home/atlas/npm-cache",

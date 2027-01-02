@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import signal
 import selectors
+import stat
 import subprocess
 import sys
 import time
@@ -38,6 +39,24 @@ def darwin_started(pid: int) -> str | None:
     if size != 136:
         return None
     return "{}.{:06d}".format(*struct.unpack_from("=QQ", information.raw, 120))
+
+
+def over(root: Path, quota: int) -> bool:
+    """Whether the files take more than the space granted. Their number is no limit:
+    the packages of an ordinary web project are more than 20000, and its build was
+    stopped."""
+    size = 0
+    for parent, _, names in os.walk(root):
+        for name in names:
+            try:
+                status = os.lstat(os.path.join(parent, name))
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(status.st_mode):
+                size += status.st_size
+        if size > quota:
+            return True
+    return False
 
 
 def process_identity(pid: int) -> str | None:
@@ -224,7 +243,7 @@ def supervise(root: Path, state_dir: Path, data: dict[str, Any]) -> None:
             process_start=process_identity(child.pid),
         )
         save(record, state)
-        reason, received, eof, last_disk = "", 0, False, started
+        reason, received, eof, next_disk = "", 0, False, started + 1
         if child.stdout is None:
             raise ValueError("missing_output_pipe")
         with selectors.DefaultSelector() as selector:
@@ -245,15 +264,12 @@ def supervise(root: Path, state_dir: Path, data: dict[str, Any]) -> None:
                     reason = "cancelled"
                 elif time.time() - started >= data["timeout_s"]:
                     reason = "timed_out"
-                if not data.get("in_place") and time.time() - last_disk >= 1:
-                    last_disk = time.time()
-                    size = 0
-                    for index, path in enumerate(root.rglob("*")):
-                        if not path.is_symlink() and path.is_file():
-                            size += path.stat().st_size
-                        if size > data["disk_quota_bytes"] or index > 20000:
-                            reason = "disk_limit"
-                            break
+                if not data.get("in_place") and time.time() >= next_disk:
+                    begun = time.time()
+                    if over(root, data["disk_quota_bytes"]):
+                        reason = "disk_limit"
+                    # Counting takes a tenth of the time at most.
+                    next_disk = time.time() + max(1, 9 * (time.time() - begun))
                 if reason or child.poll() is not None:
                     try:
                         os.killpg(child.pid, signal.SIGKILL)

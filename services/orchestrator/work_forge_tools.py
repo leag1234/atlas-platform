@@ -15,6 +15,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from services.orchestrator.work_save import SOURCES
 from services.orchestrator.project_forge import canonical, snapshot_files
 from services.retrieval.project_identity import ProjectError
 
@@ -129,7 +130,7 @@ async def execute(tools: Any, arguments: str, timeout: float) -> dict[str, Any]:
     if args.kind in {"commit", "publish_change"}:
         export = await tools.workspace.invoke(
             "export",
-            dict(baseline=tools.workspace.metadata()["baseline"]),
+            dict(baseline=tools.workspace.metadata()["baseline"], **SOURCES),
             min(timeout, 120),
         )
         if export.get("error"):

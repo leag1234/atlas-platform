@@ -17,6 +17,7 @@ from functools import partial
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
+from services.orchestrator.work_save import SOURCES
 from services.orchestrator.work_opencode import OpencodeDriver, engine_selected
 from services.orchestrator.work_opencode_container import start, stop
 
@@ -151,8 +152,10 @@ async def emit_changes(tools: WorkTools, workspace: Workspace) -> None:
     baseline = str(workspace.metadata().get("baseline", ""))
     if not baseline:
         return
-    exported = await workspace.invoke("export", {"baseline": baseline}, 60)
+    exported = await workspace.invoke("export", {"baseline": baseline, **SOURCES}, 60)
     patch = "" if exported.get("error") else str(exported.get("patch") or "")
+    # Bytes of an older encoding are shown as unknown characters.
+    patch = patch.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
     for path, section in file_patches(patch):
         await tools.emit(
             "tool",

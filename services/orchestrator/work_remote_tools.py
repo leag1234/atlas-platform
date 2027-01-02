@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from services.orchestrator.work_save import SOURCES
 from services.orchestrator.project_forge import canonical, snapshot_files
 from services.retrieval.project_identity import ProjectError
 from services.runner import contract
@@ -204,16 +205,12 @@ def snapshot(raw: bytes, folder: str | None, limit: int) -> bytes:
                 continue
             # Export includes the worker's own Git baseline. It is never source
             # to send, including when no repository folder was selected.
-            if path.parts and path.parts[0] == ".git":
+            # Nor is the history of a repository copied into it.
+            if ".git" in path.parts:
                 continue
             if folder and (not path.parts or path.parts[0] != folder):
                 continue
-            if (
-                not member.isfile()
-                or path.is_absolute()
-                or ".." in path.parts
-                or ".git" in path.parts
-            ):
+            if not member.isfile() or path.is_absolute() or ".." in path.parts:
                 raise ValueError("unsafe_runner_snapshot")
             size += member.size
             if size > limit or len(files) >= 20000:
@@ -491,7 +488,7 @@ async def workspace_snapshot(tools: Any, execution: Any, timeout: float) -> byte
     """The Atlas workspace, as a validated snapshot for a remote build target."""
     exported = await tools.workspace.invoke(
         "export",
-        dict(baseline=tools.workspace.metadata()["baseline"]),
+        dict(baseline=tools.workspace.metadata()["baseline"], **SOURCES),
         min(timeout, 120),
     )
     if exported.get("error"):

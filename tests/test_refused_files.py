@@ -31,6 +31,7 @@ from services.orchestrator.loop import Call, Turn
 from services.orchestrator.work_progress import PLAN_LABELS
 from services.retrieval import project_files as store
 from services.retrieval.project_identity import ProjectError
+from patch_changes import listed
 from test_examiner_changes import (
     FOLDER,
     OLD,
@@ -321,7 +322,7 @@ class Desk:
     ) -> dict[str, Any]:
         files = self.world.workspace
         if action == "export":
-            return {"patch": self.world.patch(), "archive": archive(files)}
+            return {"changes": listed(self.world.patch()), "archive": archive(files)}
         path = args["path"]
         if action == "read_file_bytes":
             self.reads += 1
