@@ -33,6 +33,7 @@ from services.retrieval.project_scoped_api import store
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import own_tests
+from test_project_files import indexing_outcome
 from test_project_supervision import LATER, SupervisionTests
 from test_waiting_changes import LATER as CHANGED
 from test_waiting_changes import WaitingChangesTests
@@ -434,6 +435,20 @@ class LedProjectTests(SupervisionTests):
 
 
 class MaterialTests(WaitingChangesTests):
+    def test_supervisor_approval_finishes_ingestion_after_commit(self) -> None:
+        for unavailable in (False, True):
+            content = f"item,weight\nspool,{8 if unavailable else 13}\n"
+            self.proposed(tides_csv=content)
+            with (
+                self.subTest(unavailable=unavailable),
+                indexing_outcome(self, "tides.csv", unavailable),
+            ):
+                with store(self.app_dsn).scope(
+                    self.identity("editor"), self.org, self.project
+                ) as scope:
+                    lead.grant(scope, self.first["conversation"])
+            self.assertEqual(self.stored("tides.csv")[-1], content.encode())
+
     def test_the_change_of_a_project_file_is_granted_then_read(self) -> None:
         (item,) = self.proposed(tides_csv=CHANGED)
         asked = dict(kind="question", text="Correct the tides.")

@@ -41,6 +41,7 @@ from test_project_deliverables import ProjectDeliverableTests
 from test_workspace_copies import FIVE, FOUR, SIX, TABLE
 import test_workspace_copies as sessions
 import own_tests
+from test_project_files import indexing_outcome
 
 
 def budget(fuel: int) -> str:
@@ -455,6 +456,28 @@ class FileVersionsTests(ProjectDeliverableTests):
         self.assertNotIn("file_versions", self.lease(self.first))
 
     # ---- going back ------------------------------------------------------------------
+
+    def test_restored_version_finishes_ingestion_after_commit(self) -> None:
+        self.written("stock.csv", "part,count\nbolt,12\n", "part,count\nbolt,19\n")
+        originals = self.stored("stock.csv")
+        for number, unavailable in ((1, False), (2, True)):
+            # The person answers after the turn releases its single job slot.
+            with patch.object(self, "decide") as decision:
+                _, (reply,) = self.turn_of(
+                    self.first,
+                    lambda tools: (
+                        "publish_document",
+                        dict(path="stock.csv", restore=self.reference(tools, number)),
+                    ),
+                )
+            self.assertNotIn("error", reply, reply)
+            decision.assert_called_once()
+            with (
+                self.subTest(unavailable=unavailable),
+                indexing_outcome(self, "stock.csv", unavailable),
+            ):
+                self.decide(decision.call_args.args[0])
+            self.assertEqual(self.stored("stock.csv")[-1], originals[number - 1])
 
     def test_going_back_publishes_the_exact_bytes_with_one_approval(self) -> None:
         self.written("boat.xlsx", budget(620), budget(410))
