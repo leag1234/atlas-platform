@@ -160,8 +160,10 @@ and the value on hosted instances, and its bound.
 - **Bounds.** Per Work turn: `ATLAS_CODE_MAX_STEPS` 40 tool calls,
   `ATLAS_CODE_MAX_MODEL_CALLS` 41 model calls, `ATLAS_CODE_WALL_SECONDS` 1200 s (a
   session ceiling may lower it), `ATLAS_CODE_COST_EUR` (code default 3, `1` in
-  `common.env`). A call repeated with the same result is stopped after 3 repetitions
-  (`closing.REPEAT_LIMIT`) and the same failure after 5 (`tool_failures.SAME_FAILURE_STOP`);
+  `common.env`). A command has 30 s unless it asks for more, up to what the turn has
+  left less the time to answer, or the organisation's `command_seconds` when that is
+  lower; of a long output its beginning and its end are kept. A call repeated with the
+  same result is stopped after 3 repetitions (`closing.REPEAT_LIMIT`) and the same failure after 5 (`tool_failures.SAME_FAILURE_STOP`);
   the turn then closes with an explanation instead of being cut.
 
 ### 3.3 Workspace sandbox
