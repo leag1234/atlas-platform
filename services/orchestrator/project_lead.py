@@ -101,9 +101,11 @@ async def look(job: dict[str, Any]) -> tuple[critic.Report | None, str, Decimal]
             caller.judge_profile,
         )
         left = held(job)[1]
+        files = await files_of(job)
+        instruments.hold(files)
         report = await critic.review(
             job["request"] + (NOT_READ.format(names=", ".join(left)) if left else ""),
-            await files_of(job),
+            files,
             caller,
             instruments,
             usage,

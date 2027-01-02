@@ -11,8 +11,15 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
-from services.orchestrator import app_render, code_worker, examiner_turn, use_tools
+from services.orchestrator import (
+    app_render,
+    code_worker,
+    examiner_turn,
+    use_tools,
+    work_save,
+)
 from services.orchestrator.app_render_worker import unpack
+from services.orchestrator.examiner import Delivered
 
 PAGE = '<link rel="stylesheet" href="look/a.css"><script src="a.js"></script>'
 
@@ -108,6 +115,49 @@ class AppFiles(unittest.TestCase):
         self.assertEqual(
             set(use.await_args.kwargs["beside"]), {"index.html", "a.js", "look/a.css"}
         )
+
+    def _opened(self, instruments: examiner_turn.ProductInstruments) -> dict[str, Any]:
+        use = AsyncMock(return_value={"loaded": True, "steps": []})
+        with patch.object(app_render, "use", use):
+            asyncio.run(instruments.app("site/index.html", PAGE.encode(), [], 20))
+        assert use.await_args is not None
+        return dict(use.await_args.kwargs["beside"])
+
+    def test_the_examiner_finds_them_in_the_folder_of_the_project(self) -> None:
+        """From the second message on, the files lie under their project folder."""
+        (self.root / "f00d").mkdir()
+        (self.root / "site").rename(self.root / "f00d" / "site")
+        changed = Delivered("site/a.js", b"let changed", 2)
+        instruments = examiner_turn.ProductInstruments(Workspace(self.root))
+        base = [dict(folder_id="f00d", relative_path="site/index.html")]
+        instruments.hold([changed], work_save.base_places(base))
+        opened = self._opened(instruments)
+        self.assertEqual(set(opened), {"index.html", "a.js", "look/a.css"})
+        # What is examined is what is opened.
+        self.assertEqual(opened["a.js"], b"let changed")
+
+    def test_a_review_without_a_workspace_opens_them_too(self) -> None:
+        instruments = examiner_turn.ProductInstruments()
+        instruments.hold(
+            [
+                Delivered("site/index.html", PAGE.encode(), 1),
+                Delivered("site/a.js", b"let a", 1),
+                Delivered("notes.txt", b"elsewhere", 1),
+            ]
+        )
+        self.assertEqual(self._opened(instruments), {"a.js": b"let a"})
+
+    def test_a_project_file_is_read_by_the_name_the_person_knows(self) -> None:
+        (self.root / "f00d").mkdir()
+        (self.root / "site").rename(self.root / "f00d" / "site")
+        read = code_worker.perform(self.root, "read_file", {"path": "site/a.js"})
+        self.assertIn("document.title", read["output"])
+        self.assertEqual(read["path"], "f00d/site/a.js")
+        (self.root / "beef" / "site").mkdir(parents=True)
+        (self.root / "beef" / "site" / "a.js").write_text("other")
+        for name, said in (("site/a.js", "beef/site/a.js, f00d"), ("b.js", "No file")):
+            with self.assertRaisesRegex(ValueError, said):
+                code_worker.perform(self.root, "read_file", {"path": name})
 
     def test_a_binary_file_arrives_unchanged(self) -> None:
         raw = bytes(range(256))

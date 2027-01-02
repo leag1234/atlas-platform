@@ -131,6 +131,29 @@ def installed(root: Path, names: set[str]) -> set[str]:
     return found
 
 
+def existing(root: Path, name: str) -> Path:
+    """The file at this path, or the only one whose path ends with it: from the
+    second message on, a project's files lie in the folder of their project, and
+    the name the person knows them by is the end of their path."""
+    path = target(root, name)
+    if path.exists():
+        return path
+    wanted = path.relative_to(root).parts
+    found = []
+    for parent, directories, files in os.walk(root):
+        directories[:] = [d for d in directories if d not in {".git", "node_modules"}]
+        here = Path(parent) / (wanted[-1] if wanted else "")
+        if wanted and wanted[-1] in files and not here.is_symlink():
+            if here.relative_to(root).parts[-len(wanted) :] == wanted:
+                found.append(here)
+    if len(found) == 1:
+        return target(root, str(found[0].relative_to(root)))
+    names = ", ".join(sorted(str(item.relative_to(root)) for item in found)[:5])
+    raise ValueError(
+        f"No file at {name[:200]}" + (f"; several end so: {names}" if names else "")
+    )
+
+
 def read_text(path: Path) -> str:
     if not path.is_file() or path.stat().st_size > FILE_CAP:
         raise ValueError(f"File must be regular and at most {FILE_CAP} bytes")
@@ -326,7 +349,8 @@ def perform(root: Path, action: str, args: dict[str, Any]) -> dict[str, Any]:
         )
         return {"entries": names[:500], "truncated": len(names) > 500}
     if action == "read_file":
-        text = read_text(target(root, args["path"]))
+        path = existing(root, args["path"])
+        text = read_text(path)
         lines = text.splitlines()
         start, end = args.get("start_line", 1), args.get("end_line", 200)
         if not 1 <= start <= end or end - start > 1000:
@@ -338,6 +362,11 @@ def perform(root: Path, action: str, args: dict[str, Any]) -> dict[str, Any]:
             "output": output[:OUTPUT_CAP],
             "truncated": len(output) > OUTPUT_CAP,
             "total_lines": len(lines),
+            **(
+                {"path": str(path.relative_to(root))}
+                if path != target(root, args["path"])
+                else {}
+            ),
         }
     if action == "read_file_bytes":
         path = target(root, args["path"])

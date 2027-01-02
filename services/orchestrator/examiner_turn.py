@@ -61,7 +61,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from decimal import ROUND_CEILING, Decimal
@@ -405,6 +405,10 @@ class GatewayCaller:
         )
 
 
+# The examined files a page is opened with, at most.
+NEAR_BYTES = 8 * 1024 * 1024
+
+
 # ---- the instruments -------------------------------------------------------------
 
 
@@ -428,6 +432,36 @@ class ProductInstruments:
         self.own: Any = None
         self.placed: dict[str, str] = {}
         self.rendered: dict[str, Pages] = {}
+        self.files: dict[str, bytes] = {}
+        self.places: dict[str, str] = {}
+
+    def hold(
+        self, files: Sequence[Delivered], places: Mapping[str, str] | None = None
+    ) -> None:
+        """The files examined together, and where the project's files lie in
+        the workspace when that is not under their own name."""
+        self.files = {file.name: file.content for file in files}
+        self.places = dict(places or {})
+
+    async def _beside(self, page: str, seconds: float) -> dict[str, bytes]:
+        """What the page loads from its folder: the workspace's files, then the
+        examined ones. A project's files lie in a folder of their own from the
+        second message on, and a review has no workspace: the page was then
+        opened without its program, and judged on an empty screen (2027-01-02)."""
+        from services.orchestrator import use_tools
+
+        near: dict[str, bytes] = {}
+        if self.workspace is not None:
+            near = await use_tools.beside(
+                self.workspace, self.places.get(page, page), seconds
+            )
+        folder, size = PurePosixPath(page).parent, 0
+        for name, content in self.files.items():
+            path = PurePosixPath(name)
+            size += len(content)
+            if name != page and path.is_relative_to(folder) and size <= NEAR_BYTES:
+                near[path.relative_to(folder).as_posix()] = content
+        return near
 
     async def _own(self) -> Any:
         if self.own is None:
@@ -604,9 +638,7 @@ class ProductInstruments:
             seconds,
             step_text=STEP_READ,
             longest=app_render.USE_LONG_SECONDS,
-            beside=await use_tools.beside(self.workspace, name, min(seconds, 60))
-            if self.workspace is not None
-            else None,
+            beside=await self._beside(name, min(seconds, 60)),
         )
         if result.get("error") == "app_runtime_unavailable":
             return {
@@ -843,6 +875,15 @@ def applied(name: str) -> None:
     if collector is not None and name:
         collector.changes.pop(name, None)
         collector.states[name] = "applied"
+
+
+def base_places(tools: Any) -> dict[str, str]:
+    """Where the files the turn started from lie in its workspace."""
+    from services.orchestrator import work_save
+
+    session = getattr(getattr(tools, "execution", None), "session", None)
+    base = session.get("base_file_versions") if isinstance(session, dict) else None
+    return work_save.base_places(base)
 
 
 def changed_versions(
@@ -1179,6 +1220,7 @@ class Examination:
                 getattr(tools, "workspace", None),
                 verification=getattr(tools, "verification", None),
             )
+            instruments.hold(files, base_places(tools))
             from services.orchestrator.examiner_observe import observe
 
             try:
@@ -1274,6 +1316,7 @@ class Examination:
         use(ProviderCalls())
         privacy.elevate(self.level)
         instruments = ProductInstruments(scratch=self._scratch)
+        instruments.hold(files)
         result: Result | None = None
         standing: list[FileObservation] = []
         try:
