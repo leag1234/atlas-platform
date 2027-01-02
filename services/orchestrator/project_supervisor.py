@@ -82,6 +82,8 @@ class SupervisorBroker(ExecutionBroker):
     private_prefix = "/internal/atlas/supervisor/"
     # Ending an answered question prepares a Work session.
     execution_timeouts = {"judged": 60, "reviewed": 60}
+    # The supervisor asks again by itself, at its next round.
+    again_seconds = 0
 
 
 def enabled() -> bool:

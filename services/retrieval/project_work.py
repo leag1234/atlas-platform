@@ -96,6 +96,11 @@ class Work:
         return value
 
     def bases(self, value: dict[str, Any]) -> None:
+        # The bases share their history: it is read once for them all.
+        with self.files.reading():
+            self._bases(value)
+
+    def _bases(self, value: dict[str, Any]) -> None:
         row = self.files.row("work_session", value["id"])
         for identifier in row["private"]["folder_ids"]:
             self.folder(identifier)

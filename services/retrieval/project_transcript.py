@@ -387,6 +387,11 @@ class Transcript:
         self.check_sources(private["sources"])
 
     def turns(self, conversation: str) -> list[dict[str, Any]]:
+        # The turns of a conversation are made from the same files.
+        with self.files.reading():
+            return self._turns(conversation)
+
+    def _turns(self, conversation: str) -> list[dict[str, Any]]:
         self.files.get("conversation", conversation)
         result = []
         for turn in self.files.listing("turn", conversation):

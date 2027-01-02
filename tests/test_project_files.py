@@ -22,6 +22,7 @@ from starlette.requests import Request
 
 from services.retrieval.project_documents import ScopedProjectDocuments
 from services.retrieval.project_files import (
+    ONE_BY_ONE,
     ProjectFiles,
     action_digest,
     after,
@@ -314,9 +315,21 @@ class ProjectFilesTests(ProjectIsolationTests):
                 sorted(v for v in read if v in made),
                 sorted(version for _, version in held[:names]),
             )
-            # Each version and its deliverable, never once per path between them.
-            self.assertLess(len(queries), 6 * names * (turns + 1) + 40)
+            # A few one by one, then all in one go: the history may grow.
+            self.assertLess(len(queries), ONE_BY_ONE + 10)
             self.assertIsNone(scope.seen)
+            self.assertIsNone(scope.rows)
+            # What is written during a reading is seen by what follows in it.
+            with files.reading():
+                for file, last in held[:names]:
+                    files.version(file["id"], last, model=True)
+                self.assertIsNotNone(scope.rows)
+                added = self.made(files, folder, "late.txt", [held[0]], common)
+                files.version(added[0]["id"], added[1], model=True)
+                folder["model_use"] = "deny"
+                files.save(folder)
+                with self.assertRaises(ProjectError):
+                    files.version(added[0]["id"], added[1], model=True)
 
     def made(
         self,

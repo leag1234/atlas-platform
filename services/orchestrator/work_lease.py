@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 # The lease granted by the project store (project_work.turn).
@@ -26,14 +27,14 @@ def passing(error: Exception) -> bool:
     return error.status >= 500 if isinstance(error, ProjectError) else True
 
 
-async def asked(call: Any, operation: str, data: dict[str, Any]) -> Any:
-    """A question that changes nothing, put again when it got no answer."""
+async def asked(call: Callable[[], Awaitable[Any]], seconds: float) -> Any:
+    """A call that may be repeated, put again while it gets no answer."""
     started = time.monotonic()
     while True:
         try:
-            return await call(operation, data)
+            return await call()
         except Exception as error:
-            if not passing(error) or time.monotonic() - started >= HELD_SECONDS:
+            if not passing(error) or time.monotonic() - started >= seconds:
                 raise
         await asyncio.sleep(AGAIN_SECONDS)
 
@@ -47,16 +48,15 @@ class Renewal:
     async def keep(self, turn: asyncio.Task[Any]) -> None:
         from services.retrieval.project_identity import ProjectError
 
-        held, unanswered = time.monotonic(), False
+        held = time.monotonic()
         while True:
-            await asyncio.sleep(AGAIN_SECONDS if unanswered else EVERY_SECONDS)
+            await asyncio.sleep(EVERY_SECONDS)
             try:
                 await self.execution.turn("renew")
-                held, unanswered = time.monotonic(), False
+                held = time.monotonic()
             except (ProjectError, OSError, ValueError) as error:
-                if passing(error) and time.monotonic() - held < HELD_SECONDS:
-                    unanswered = True
-                    continue
-                self.lost = unanswered or passing(error)
+                # Refused once it had run out: nobody answered in time either.
+                ran_out = time.monotonic() - held >= HELD_SECONDS
+                self.lost = ran_out or passing(error)
                 turn.cancel()
                 return

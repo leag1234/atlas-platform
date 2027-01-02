@@ -226,6 +226,9 @@ class Scope:
         self.pending_ingestions: list[tuple[str, str]] = []
         # What a read in progress has already read and checked (ProjectFiles.reading).
         self.seen: dict[tuple[Any, ...], Any] | None = None
+        # The rows such a read took in one go, past a few taken one by one.
+        self.rows: dict[tuple[str, str], list[dict[str, Any]]] | None = None
+        self.taken = 0
 
     @property
     def project_id(self) -> str:

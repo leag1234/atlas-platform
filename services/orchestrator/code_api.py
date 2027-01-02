@@ -8,6 +8,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict
 
+from services.orchestrator import work_lease
 from services.orchestrator.code_tools import gate
 from services.orchestrator.code_workspace import enabled, session_key, state_dir
 
@@ -84,6 +85,10 @@ class ExecutionBroker:
     success_statuses: tuple[int, ...] = (200,)
     # The first call builds turn context from the files just uploaded.
     execution_timeouts = {"begin": 60, "remote": 55, "propose": 30}
+    # How long a call without an answer is put again: what a session is held for.
+    again_seconds = work_lease.HELD_SECONDS
+    # These carry no memory of the key: each has its own way to be resumed.
+    not_remembered = frozenset({"forge", "decisions"})
 
     def __init__(self, subject: str, org: str, project: str) -> None:
         self.subject, self.org, self.project = subject, org, project
@@ -91,8 +96,27 @@ class ExecutionBroker:
     async def call(
         self, operation: str, data: dict[str, Any], key: str | None = None
     ) -> dict[str, Any]:
-        import os
+        """Put again, under the same key, what got no answer.
+
+        The store remembers what it did under a key and answers it again: nothing
+        is done twice. A database silent for 14 seconds ended a turn on the one
+        call that recorded its progress (2027-01-02).
+        """
         from uuid import uuid4
+
+        key = key or str(uuid4())
+        if operation in self.not_remembered:
+            return await self._call(operation, data, key)
+        return dict(
+            await work_lease.asked(
+                lambda: self._call(operation, data, key), self.again_seconds
+            )
+        )
+
+    async def _call(
+        self, operation: str, data: dict[str, Any], key: str
+    ) -> dict[str, Any]:
+        import os
         import aiohttp
         from services.orchestrator.project_ui import broker_identity, bounded_json
         from services.orchestrator.chat_pipeline import retrieval_url
@@ -119,7 +143,7 @@ class ExecutionBroker:
                         "X-Atlas-Project-Identity": str(resolved["identity"]),
                         "X-Atlas-Execution-Secret": secret,
                         "X-Atlas-Execution-Audience": "atlas-retrieval-execution",
-                        "Idempotency-Key": key or str(uuid4()),
+                        "Idempotency-Key": key,
                     },
                     allow_redirects=False,
                 ) as reply:

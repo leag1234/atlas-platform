@@ -23,6 +23,8 @@ from services.retrieval.project_identity import ProjectError
 
 class ScheduleBroker(ExecutionBroker):
     private_prefix = "/internal/atlas/scheduler/"
+    # The scheduler has its own rounds.
+    again_seconds = 0
 
 
 async def tick() -> dict[str, Any]:

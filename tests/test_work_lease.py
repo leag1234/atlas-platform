@@ -4,6 +4,7 @@ from typing import Any
 from unittest.mock import patch
 
 from services.orchestrator import work_lease
+from services.orchestrator.code_api import ExecutionBroker
 from services.orchestrator.code_mode import WorkExecution
 from services.retrieval.project_identity import ProjectError
 
@@ -48,34 +49,57 @@ class WorkLeaseTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(renewal, return_exceptions=True)
         return turn.cancelled(), lease.lost, broker.asked
 
-    async def test_one_unanswered_renewal_does_not_stop_the_turn(self) -> None:
-        for quiet in (QUIET, OSError("gone"), TimeoutError()):
-            cut, lost, asked = await self.turn({}, quiet, quiet, {})
-            self.assertEqual((cut, lost), (False, False))
-            self.assertGreater(asked, 4)
-
     async def test_a_session_lost_to_a_failure_is_not_a_stop(self) -> None:
-        self.assertEqual((await self.turn({}, QUIET))[:2], (True, True))
-        # It ran out while nobody answered.
-        self.assertEqual((await self.turn({}, QUIET, STOPPED))[:2], (True, True))
+        self.assertEqual((await self.turn({}, {}))[:2], (False, False))
+        for quiet in (QUIET, OSError("gone"), TimeoutError()):
+            self.assertEqual((await self.turn({}, quiet))[:2], (True, True))
+        # It ran out while nobody answered, and is refused since.
+        with patch.object(work_lease, "HELD_SECONDS", 0.0):
+            self.assertEqual((await self.turn({}, STOPPED))[:2], (True, True))
 
     async def test_a_person_stops_the_turn_at_once(self) -> None:
         self.assertEqual(await self.turn({}, STOPPED), (True, False, 2))
 
-    async def test_a_check_without_an_answer_is_put_again(self) -> None:
-        broker = Broker(QUIET, QUIET, dict(cleanup_required=False))
-        await WorkExecution(broker, SESSION, "request").check()
-        self.assertEqual(broker.asked, 3)
-        for refusal, most in ((STOPPED, 1), (QUIET, 50)):
-            broker = Broker(refusal)
+    async def test_a_call_without_an_answer_is_put_again(self) -> None:
+        keys: list[str] = []
+        answers: list[Any] = []
+
+        async def once(
+            broker: Any, operation: str, data: dict[str, Any], key: str
+        ) -> dict[str, Any]:
+            keys.append(key)
+            answer = answers.pop(0) if len(answers) > 1 else answers[0]
+            if isinstance(answer, Exception):
+                raise answer
+            return dict(answer)
+
+        broker = ExecutionBroker("person", "org", "project")
+        with (
+            patch.object(ExecutionBroker, "_call", once),
+            patch.object(ExecutionBroker, "again_seconds", 0.1),
+        ):
+            for operation, given, tries in (
+                ("turn", [QUIET, QUIET, {}], 3),
+                ("work-events", [QUIET, {}], 2),
+                ("turn", [STOPPED], 1),
+                # These are resumed in their own way.
+                ("forge", [QUIET], 1),
+                ("decisions", [QUIET], 1),
+            ):
+                keys.clear()
+                answers[:] = given
+                if given[-1]:
+                    with self.assertRaises(ProjectError):
+                        await broker.call(operation, {})
+                else:
+                    self.assertEqual(await broker.call(operation, {}), {})
+                self.assertEqual(len(keys), tries, operation)
+                # The store answers a known key again and does nothing twice.
+                self.assertEqual(len(set(keys)), 1)
+            answers[:] = [QUIET]
             with self.assertRaises(ProjectError):
-                await WorkExecution(broker, SESSION, "request").check()
-            self.assertLessEqual(broker.asked, most)
-        # What changes something is never done twice.
-        broker = Broker(QUIET, {})
-        with self.assertRaises(ProjectError):
-            await WorkExecution(broker, SESSION, "request").turn("release")
-        self.assertEqual(broker.asked, 1)
+                await broker.call("turn", {}, "mine")
+            self.assertEqual(keys[-1], "mine")
 
 
 if __name__ == "__main__":

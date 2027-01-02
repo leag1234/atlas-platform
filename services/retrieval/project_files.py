@@ -285,6 +285,12 @@ def served_type(mime: str) -> str:
     return mime
 
 
+# What the history of a project's files is made of, and how many of its rows a
+# reading takes one by one before it takes them all.
+HISTORY = ("folder", "file", "version", "deliverable")
+ONE_BY_ONE = 40
+
+
 class ProjectFiles:
     def __init__(self, scope: Scope) -> None:
         self.scope = scope
@@ -336,6 +342,7 @@ class ProjectFiles:
         private: dict[str, Any] | None = None,
         expires: str | None = None,
     ) -> None:
+        self.forget()
         self.db.execute(
             "INSERT INTO atlas_projects.resources(org_id,project_id,id,kind,parent_id,data,private,retention_class,expires_at) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (
@@ -359,21 +366,17 @@ class ProjectFiles:
     def save(self, value: dict[str, Any], parent: str | None = None) -> None:
         value["revision"] += 1
         value["updated_at"] = timestamp()
-        if self.scope.seen is not None:
-            self.scope.seen.clear()
+        self.forget()
         self.db.execute(
             "UPDATE atlas_projects.resources SET data=%s,parent_id=coalesce(%s,parent_id) WHERE org_id=%s AND project_id=%s AND id=%s",
             (Jsonb(value), parent, self.org, self.project, value["id"]),
         )
 
     def row(self, kind: str, identifier: str) -> dict[str, Any]:
-        row = self.db.execute(
-            "SELECT * FROM atlas_projects.resources WHERE org_id=%s AND project_id=%s AND kind=%s AND id=%s",
-            (self.org, self.project, kind, str(UUID(identifier))),
-        ).fetchone()
-        if row is None:
+        rows = self.taken("id", kind, identifier)
+        if not rows:
             raise ProjectError(404, "not_found")
-        return row
+        return rows[0]
 
     @contextmanager
     def reading(self) -> Iterator[None]:
@@ -393,6 +396,42 @@ class ProjectFiles:
             yield
         finally:
             self.scope.seen = outer
+            if outer is None:
+                self.forget()
+
+    def forget(self) -> None:
+        self.scope.rows, self.scope.taken = None, 0
+        if self.scope.seen is not None:
+            self.scope.seen.clear()
+
+    def taken(self, name: str, kind: str, identifier: str) -> list[dict[str, Any]]:
+        """The rows of a kind by their own id, or by the id of what they belong to.
+
+        One by one while there are few. A reading that goes on takes the files of
+        the project, their versions and what made them in one go: a history grows
+        with every turn, and a question per version held the only connection of the
+        service for 14 seconds, every time a turn renewed its session or a page
+        showed a conversation (2027-01-02).
+        """
+        scope = self.scope
+        if scope.seen is not None and kind in HISTORY:
+            scope.taken += 1
+            if scope.rows is None and scope.taken > ONE_BY_ONE:
+                scope.rows = {}
+                for row in self.db.execute(
+                    "SELECT * FROM atlas_projects.resources WHERE org_id=%s AND project_id=%s AND kind=ANY(%s)",
+                    (self.org, self.project, list(HISTORY)),
+                ).fetchall():
+                    for column in ("id", "parent_id"):
+                        place = (row["kind"] + column, str(row[column]))
+                        scope.rows.setdefault(place, []).append(row)
+            if scope.rows is not None:
+                return scope.rows.get((kind + name, str(UUID(str(identifier)))), [])
+        return self.db.execute(
+            "SELECT * FROM atlas_projects.resources WHERE org_id=%s AND project_id=%s AND kind=%s AND "
+            + ("id=%s" if name == "id" else "parent_id=%s"),
+            (self.org, self.project, kind, str(UUID(str(identifier)))),
+        ).fetchall()
 
     def once(self, key: tuple[Any, ...], read: Callable[[], Any]) -> Any:
         """The result, or the refusal, of a read already done in this reading."""
@@ -1341,11 +1380,7 @@ class ProjectFiles:
             from services.retrieval.project_work import Work
 
             Work(self.scope).folder(file["folder_id"])
-            rows = self.db.execute(
-                "SELECT data FROM atlas_projects.resources WHERE org_id=%s AND project_id=%s AND kind='deliverable' AND parent_id=%s",
-                (self.org, self.project, version["id"]),
-            ).fetchall()
-            for row in rows:
+            for row in self.taken("parent_id", "deliverable", version["id"]):
                 deliverable = self.get("deliverable", row["data"]["id"])
                 self.check_sources(deliverable["source_version_ids"])
                 for source in deliverable["source_version_ids"]:
