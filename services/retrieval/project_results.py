@@ -76,7 +76,11 @@ class ResultReferences:
                 id=data["id"], tool=data["tool"], content=data["content"], cleared=False
             )
         )
-        changes = tool_results.clear(records, tool_results.keep_results())
+        changes = tool_results.clear(
+            records,
+            tool_results.keep_results(),
+            tool_results.room(t.scope.project_data.get("privacy", "standard")),
+        )
         cleared = {c["id"] for c in changes}
         for record in records:
             if record["id"] in cleared:

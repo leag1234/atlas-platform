@@ -58,6 +58,28 @@ class ClearingPolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             tool_results.clear(records, -1)
 
+    def test_results_stay_while_they_fit(self) -> None:
+        files: list[dict[str, Any]] = [
+            dict(id=str(i), tool="read_file", content="x" * 4000) for i in range(12)
+        ]
+        self.assertEqual(tool_results.clear(files, 4, tool_results.room()), [])
+        # Past the room, the oldest go, down to half of it, and stay gone.
+        gone = tool_results.clear(files, 4, 10_000)
+        self.assertEqual([c["id"] for c in gone], [str(i) for i in range(8)])
+        for record in files:
+            record["cleared"] = record["id"] in {c["id"] for c in gone}
+        files.append(dict(id="12", tool="read_file", content="x" * 4000))
+        self.assertEqual(tool_results.clear(files, 4, 10_000), [])
+        # The last ones stay whatever their size.
+        large = [dict(id=str(i), tool="read_file", content="x" * 90_000) for i in "ab"]
+        self.assertEqual(tool_results.clear(large, 4, 10_000), [])
+        with patch.dict(os.environ, {"ATLAS_OWNED_VLLM_CONTEXT": "32768"}):
+            self.assertEqual(tool_results.room("strict"), 8192)
+        for wrong in ("-1", "1000001"):
+            with patch.dict(os.environ, {"ATLAS_CONTEXT_RESULT_TOKENS": wrong}):
+                with self.assertRaises(ValueError):
+                    tool_results.room()
+
     def test_reference_validation_unicode_ranges_and_config(self) -> None:
         identifier = str(uuid4()) + ":" + str(uuid4())
         self.assertEqual(
@@ -158,7 +180,10 @@ class ProjectResultTests(conversations.ProjectConversationTests):
         self.storage_capacity()
         self.assertEqual(self.begin().status_code, 201)
         bodies = [self.result_body() for _ in range(5)]
-        with patch.dict(os.environ, {"ATLAS_CONTEXT_KEEP_RESULTS": "4"}):
+        with patch.dict(
+            os.environ,
+            {"ATLAS_CONTEXT_KEEP_RESULTS": "4", "ATLAS_CONTEXT_RESULT_TOKENS": "9000"},
+        ):
             for body in bodies:
                 reply = self.broker("result-put", body, key=body["id"])
                 self.assertEqual(reply.status_code, 200, reply.text)
