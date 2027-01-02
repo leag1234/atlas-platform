@@ -202,7 +202,7 @@ def material(scope: Scope, job: dict[str, Any]) -> dict[str, Any] | None:
             version_id=file["versions"][-1]["version_id"],
             size_bytes=file["versions"][-1]["size_bytes"],
         )
-        for file in delivered(scope, conversation)
+        for file in delivered(scope, conversation, every=True)
         if file["versions"]
         and file["versions"][-1]["kept"]
         # What says what is expected is not what was made.

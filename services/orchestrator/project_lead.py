@@ -20,6 +20,13 @@ log = logging.getLogger(__name__)
 
 FILE_BYTES = 16 * 1024 * 1024
 READS = 4
+# The bytes held for one review. What does not fit is named to it: left out
+# without a word, a file reads as one that was never delivered.
+HELD_BYTES = 192 * 1024 * 1024
+NOT_READ = (
+    "\n\nDelivered too, and not opened here because of their size (never a "
+    "missing file): {names}"
+)
 
 
 async def files_of(job: dict[str, Any]) -> list[Delivered]:
@@ -35,7 +42,19 @@ async def files_of(job: dict[str, Any]) -> list[Delivered]:
             )
         return Delivered(file["name"], bytes(content))
 
-    return list(await asyncio.gather(*(one(file) for file in job["files"])))
+    return list(await asyncio.gather(*(one(file) for file in held(job)[0])))
+
+
+def held(job: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
+    """The files opened for the review, and the names of those that are not."""
+    opened, left, size = [], [], 0
+    for file in job["files"]:
+        if size + file["size_bytes"] > HELD_BYTES:
+            left.append(str(file["name"]))
+            continue
+        size += file["size_bytes"]
+        opened.append(file)
+    return opened, left
 
 
 def scratch(job: dict[str, Any]) -> Any:
@@ -81,8 +100,9 @@ async def look(job: dict[str, Any]) -> tuple[critic.Report | None, str, Decimal]
             caller.second_profile or caller.judge_profile,
             caller.judge_profile,
         )
+        left = held(job)[1]
         report = await critic.review(
-            job["request"],
+            job["request"] + (NOT_READ.format(names=", ".join(left)) if left else ""),
             await files_of(job),
             caller,
             instruments,
