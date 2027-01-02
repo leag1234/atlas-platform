@@ -578,6 +578,22 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((kept["what"], kept["seen"]), ("Wrong total", "= 5"))
         lead.Point.model_validate(kept)
 
+    async def test_a_review_without_its_report_is_made_once_more(self) -> None:
+        for given, made, completed in (
+            ([critic.Report(), self.report], 2, True),
+            ([critic.Report()] * 3, 2, False),
+        ):
+            with (
+                self.subTest(completed=completed),
+                patch.object(runner, "files_of", AsyncMock(return_value=[])),
+                patch.object(critic, "review", AsyncMock(side_effect=given)) as read,
+            ):
+                report, reason, _ = await runner.look(self.job)
+                assert report is not None
+                self.assertEqual(report.completed, completed)
+                self.assertEqual(reason, "" if completed else "unfinished")
+                self.assertEqual(read.await_count, made)
+
     async def test_a_private_project_sends_nothing_out(self) -> None:
         with (
             patch.object(runner, "files_of", AsyncMock()) as files,
