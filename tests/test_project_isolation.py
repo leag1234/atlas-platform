@@ -30,6 +30,7 @@ from psycopg.types.json import Jsonb
 
 from packages.ports import atlas_ports
 from services.retrieval.api import app
+from services.retrieval import project_store
 from services.retrieval.project_identity import Identity, ProjectError, sign
 from services.retrieval.project_install import install, provision
 from services.retrieval.project_policy import intersect
@@ -39,6 +40,15 @@ from services.retrieval.projects import Projects
 from disposable_containers import owner_labels, reap_orphans
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def wait_for_indexing() -> None:
+    """Drain submitted ingestion work and join every worker before fixtures close."""
+    with project_store._ingestion_lock:
+        executor = project_store._ingestion_executor
+        project_store._ingestion_executor = None
+    if executor is not None:
+        executor.shutdown(wait=True)
 
 
 class ProjectIsolationTests(unittest.TestCase):
@@ -142,6 +152,7 @@ class ProjectIsolationTests(unittest.TestCase):
         ).SchemaValidator(cls.contract)
 
     def setUp(self) -> None:
+        self.addCleanup(wait_for_indexing)
         for cached in (store(self.app_dsn),):
             cached.pool.close()
         store.cache_clear()
@@ -240,6 +251,10 @@ class ProjectIsolationTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200, response.text)
         self.addCleanup(store(self.app_dsn).pool.close)
 
+    def tearDown(self) -> None:
+        wait_for_indexing()
+        super().tearDown()
+
     def prefix(self, org: str | None = None) -> str:
         return f"/api/atlas/orgs/{org or self.org}/projects"
 
@@ -289,7 +304,9 @@ class ProjectIsolationTests(unittest.TestCase):
             headers["If-Match"] = f'"{match}"'
         if by_hand:
             headers["X-Atlas-By-Hand"] = "1"
-        return self.client.request(method, path, json=data, headers=headers)
+        response = self.client.request(method, path, json=data, headers=headers)
+        wait_for_indexing()
+        return response
 
     def error(self, response: Any, status: int, code: str) -> None:
         self.assertEqual(response.status_code, status, response.text)

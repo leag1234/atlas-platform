@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import io
+import httpx
+import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 import unittest
 from typing import Any
 from unittest.mock import patch
@@ -19,13 +23,14 @@ from reportlab.pdfgen.canvas import Canvas
 from packages.attachment_reader import MAX_BYTES
 from services.retrieval.project_extraction import bounded_extract, extract
 
-from services.retrieval.project_scoped_api import store
+from services.retrieval.project_scoped_api import dispatch, store
 from services.retrieval.project_files import ProjectFiles
 from services.retrieval.project_documents import ScopedProjectDocuments
 from services.retrieval.search import Gateway
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_project_files import ProjectFilesTests
+from test_project_files import ProjectFilesTests, indexing_outcome
+from test_project_isolation import wait_for_indexing
 
 
 def fixtures() -> dict[str, bytes]:
@@ -205,6 +210,188 @@ class LocatedExtractionTests(unittest.TestCase):
 
 
 class ScopedIngestionTests(ProjectFilesTests):
+    def test_writes_return_while_embedding_is_blocked(self) -> None:
+        for caller in ("http", "dispatch", "scope"):
+            folder = self.folder(name=caller)
+            started, release = Event(), Event()
+            content = b"The workshop keeps seventeen spare bearings."
+
+            def embed(texts: list[str], kind: str) -> tuple[list[list[float]], str]:
+                started.set()
+                release.wait()
+                return [[0.4, 0.6] for _ in texts], "synthetic-index-revision"
+
+            def write() -> dict[str, Any]:
+                if caller == "scope":
+                    with store(self.app_dsn).scope(
+                        self.identity("editor"), self.org, self.project
+                    ) as scope:
+                        files = ProjectFiles(scope)
+                        file = files.create_file(
+                            folder["id"], "bearings.txt", content, 0
+                        )
+                        job = files.job("ingestion", [file["version_id"]])
+                        ScopedProjectDocuments(files).ingest(file, content, job)
+                    return file
+                request = httpx.Request(
+                    "POST",
+                    "http://testserver"
+                    + self.project_path()
+                    + "/files?folder_id="
+                    + folder["id"],
+                    headers=self.headers(),
+                    files={"file": ("bearings.txt", content)},
+                    data=dict(path="bearings.txt", expected_parent_revision="0"),
+                )
+                if caller == "http":
+                    response = self.client.send(request)
+                    self.assertEqual(response.status_code, 201, response.text)
+                    result = response.json()
+                else:
+                    status, result = dispatch(
+                        self.identity("editor"),
+                        "POST",
+                        str(request.url).removeprefix("http://testserver/api/atlas/"),
+                        request.read(),
+                        dict(request.headers),
+                    )
+                    self.assertEqual(status, 201)
+                return dict(result["file"])
+
+            with (
+                self.subTest(caller=caller),
+                patch.dict(
+                    os.environ, {"ATLAS_GATEWAY_URL": "http://embedding.invalid"}
+                ),
+                patch.object(Gateway, "embed", side_effect=embed),
+                ThreadPoolExecutor(max_workers=1) as writer,
+            ):
+                pending = writer.submit(write)
+                try:
+                    file = pending.result(timeout=10)
+                    self.assertTrue(started.wait(timeout=10))
+                    self.assertFalse(release.is_set())
+                    self.assertEqual(file["index_status"], "pending")
+                finally:
+                    release.set()
+                    # Join the writer before draining even if a synchronous write timed out.
+                    try:
+                        pending.result(timeout=10)
+                    finally:
+                        wait_for_indexing()
+            with store(self.app_dsn).scope(
+                self.identity("editor"), self.org, self.project
+            ) as scope:
+                files = ProjectFiles(scope)
+                version = files.get("version", file["version_id"])
+                self.assertEqual(version["index_status"], "ready")
+                derived = ScopedProjectDocuments(files).derived(version["id"])
+                assert derived is not None
+                self.assertEqual(len(derived["vectors"]), len(derived["chunks"]))
+                self.assertEqual(
+                    files.get("job", derived["job_id"])["status"], "completed"
+                )
+
+    def test_upload_dispatch_finishes_ingestion_after_commit(self) -> None:
+        folder = self.folder()
+        for revision, unavailable in enumerate((False, True)):
+            name = f"inventory-{revision}.txt"
+            content = f"Shelf {revision}: twelve boxes.".encode()
+            request = httpx.Request(
+                "POST",
+                self.project_path() + "/files?folder_id=" + folder["id"],
+                headers=self.headers(),
+                files={"file": (name, content)},
+                data=dict(path=name, expected_parent_revision=str(revision)),
+            )
+            with (
+                self.subTest(unavailable=unavailable),
+                indexing_outcome(self, name, unavailable),
+            ):
+                status, result = dispatch(
+                    self.identity("editor"),
+                    "POST",
+                    str(request.url).removeprefix("/api/atlas/"),
+                    request.read(),
+                    dict(request.headers),
+                )
+                self.assertEqual(status, 201)
+            saved = self.request(
+                "GET",
+                self.project_path() + "/files/" + result["file"]["id"] + "/content",
+                "viewer",
+            )
+            self.assertEqual(saved.content, content)
+
+        with patch("services.retrieval.project_index.index_upload") as indexing:
+            with self.assertRaisesRegex(ValueError, "cancel synthetic write"):
+                with store(self.app_dsn).scope(
+                    self.identity("editor"), self.org, self.project
+                ) as scope:
+                    files = ProjectFiles(scope)
+                    file = files.create_file(
+                        folder["id"], "discarded.txt", b"Do not index.", 2
+                    )
+                    job = files.job("ingestion", [file["version_id"]])
+                    ScopedProjectDocuments(files).ingest(file, b"Do not index.", job)
+                    raise ValueError("cancel synthetic write")
+            indexing.assert_not_called()
+        listing = self.request("GET", self.project_path() + "/files", "viewer").json()[
+            "items"
+        ]
+        self.assertNotIn("discarded.txt", [f["relative_path"] for f in listing])
+
+    def test_post_commit_index_error_keeps_upload_successful(self) -> None:
+        folder = self.folder()
+        with (
+            patch(
+                "services.retrieval.project_index.index_upload",
+                side_effect=RuntimeError("synthetic index failure"),
+            ),
+            self.assertLogs(level="WARNING") as logs,
+        ):
+            reply = self.upload(folder, b"Nine spare wheels.", "wheels.txt")
+        self.assertEqual(reply.status_code, 201, reply.text)
+        self.assertTrue(
+            any("project_index_unavailable" in line for line in logs.output)
+        )
+        path = self.project_path() + "/files/" + reply.json()["file"]["id"] + "/content"
+        self.assertEqual(
+            self.request("GET", path, "viewer").content, b"Nine spare wheels."
+        )
+
+    def test_posted_version_dispatch_finishes_ingestion_after_commit(self) -> None:
+        file = self.uploaded(self.folder(), b"First stock count.", "counts.txt")
+        path = self.project_path() + "/files/" + file["id"]
+        for unavailable in (False, True):
+            file = self.request("GET", path, "editor").json()
+            content = f"Stock count: {34 if unavailable else 21}.".encode()
+            approval = self.approved(
+                "overwrite", ProjectFiles.overwrite_effects(file, content)
+            )
+            request = httpx.Request(
+                "POST",
+                path + "/versions",
+                headers=self.headers(revision=file["revision"]),
+                files={"file": ("counts.txt", content)},
+                data=dict(base_version=file["version_id"], approval_id=approval),
+            )
+            with (
+                self.subTest(unavailable=unavailable),
+                indexing_outcome(self, "counts.txt", unavailable),
+            ):
+                status, _ = dispatch(
+                    self.identity("editor"),
+                    "POST",
+                    str(request.url).removeprefix("/api/atlas/"),
+                    request.read(),
+                    dict(request.headers),
+                )
+                self.assertEqual(status, 201)
+            self.assertEqual(
+                self.request("GET", path + "/content", "viewer").content, content
+            )
+
     def test_binary_upload_extraction_embeddings_and_ledger(self) -> None:
         import os
 

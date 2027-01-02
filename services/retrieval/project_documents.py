@@ -198,6 +198,8 @@ class ScopedProjectDocuments:
             status="running" if chunks else "completed", progress=0.5 if chunks else 1
         )
         files.save(job)
+        if chunks:
+            files.scope.pending_ingestions.append((file["id"], file["version_id"]))
         if not chunks:
             files.db.execute(
                 "UPDATE atlas_projects.resources SET expires_at=%s WHERE org_id=%s AND project_id=%s AND id=%s",

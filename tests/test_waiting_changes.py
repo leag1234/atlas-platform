@@ -31,6 +31,7 @@ from services.retrieval.project_work_contract import validate
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_file_versions import FileVersionsTests
 import own_tests
+from test_project_files import indexing_outcome
 
 TIDES = "port,height\nCalder,4.1\n"
 LATER = "port,height\nCalder,4.3\nWren,3.9\n"
@@ -160,6 +161,18 @@ class WaitingChangesTests(FileVersionsTests):
         self.assertEqual(clean["open_checks"], [])
 
     # ---- accepted --------------------------------------------------------------------
+
+    def test_person_approval_finishes_ingestion_after_commit(self) -> None:
+        for unavailable in (False, True):
+            content = f"part,count\nwasher,{17 if unavailable else 29}\n"
+            (item,) = self.proposed(tides_csv=content)
+            with (
+                self.subTest(unavailable=unavailable),
+                indexing_outcome(self, "tides.csv", unavailable),
+            ):
+                reply = self.answer(item)
+                self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertEqual(self.stored("tides.csv")[-1], content.encode())
 
     def test_accepted_after_the_turn_and_a_restart_of_the_service(self) -> None:
         before = self.reserved()

@@ -897,22 +897,6 @@ def render_on_request(identity: Identity, deliverable_id: str) -> bytes | None:
     )
 
 
-def index_created_upload(identity: Identity, file_id: str, version_id: str) -> None:
-    from services.retrieval.project_index import index_upload
-
-    try:
-        index_upload(
-            store(os.environ.get("ATLAS_PROJECT_DSN", "")),
-            identity,
-            file_id,
-            version_id,
-        )
-    except (ProjectError, psycopg.Error, OSError, ValueError):
-        # The upload is already durable. Restrictions/revocation prevent further
-        # processing; never turn a committed upload into an ambiguous retry.
-        logging.getLogger(__name__).warning("project_index_unavailable")
-
-
 @router.api_route(
     "/api/atlas/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"]
 )
@@ -965,22 +949,6 @@ async def projects(request: Request, path: str) -> Response:
 
                 status, result = 200, (200, page, preview_headers(page))
         upload_task = None
-        if request.method == "POST" and status == 201 and isinstance(result, dict):
-            value = result.get("file")
-            if isinstance(value, dict) and "job_id" in result:
-                upload_task = BackgroundTask(
-                    index_created_upload,
-                    replace(identity, project=parse_path(path)[1]),
-                    value["id"],
-                    value["version_id"],
-                )
-            elif path.endswith("/versions") and "file_id" in result:
-                upload_task = BackgroundTask(
-                    index_created_upload,
-                    replace(identity, project=parse_path(path)[1]),
-                    result["file_id"],
-                    result["id"],
-                )
         if (
             request.method in {"POST", "PATCH"}
             and isinstance(result, dict)

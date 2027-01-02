@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import shutil
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any, Iterator
 from pathlib import Path
@@ -20,6 +23,33 @@ from services.retrieval.project_identity import Identity, ProjectError
 from services.retrieval.project_policy import intersect, quota
 
 DB = psycopg.Connection[dict[str, Any]]
+_ingestion_lock = threading.Lock()
+_ingestion_executor: ThreadPoolExecutor | None = None
+
+
+def _index_ingestion(
+    repository: ScopedProjects, identity: Identity, file_id: str, version_id: str
+) -> None:
+    try:
+        from services.retrieval.project_index import index_upload
+
+        index_upload(repository, identity, file_id, version_id)
+    except Exception:  # Background failures cannot invalidate a committed write.
+        logging.getLogger(__name__).warning("project_index_unavailable")
+
+
+def _submit_ingestion(
+    repository: ScopedProjects, identity: Identity, file_id: str, version_id: str
+) -> None:
+    global _ingestion_executor
+    with _ingestion_lock:
+        if _ingestion_executor is None:
+            _ingestion_executor = ThreadPoolExecutor(
+                max_workers=2, thread_name_prefix="project-ingestion"
+            )
+        _ingestion_executor.submit(
+            _index_ingestion, repository, identity, file_id, version_id
+        )
 
 
 def entity(member: str, org: str, identifier: str | None = None) -> dict[str, Any]:
@@ -164,6 +194,18 @@ class ScopedProjects:
         # Committed: what the transaction let go of leaves the disk.
         for path in scope.discarded_files:
             path.unlink(missing_ok=True)
+        # The connection context has committed and released its lock. Every
+        # ingestion producer, including non-HTTP callers, shares this boundary.
+        for file_id, version_id in scope.pending_ingestions:
+            try:
+                _submit_ingestion(
+                    self,
+                    replace(identity, project=scope.project_id),
+                    file_id,
+                    version_id,
+                )
+            except Exception:  # A committed write must never become a retry.
+                logging.getLogger(__name__).warning("project_index_unavailable")
 
 
 class Scope:
@@ -181,6 +223,7 @@ class Scope:
         self.role = ""
         self.rollback_files: list[Path] = []
         self.discarded_files: list[Path] = []
+        self.pending_ingestions: list[tuple[str, str]] = []
 
     @property
     def project_id(self) -> str:

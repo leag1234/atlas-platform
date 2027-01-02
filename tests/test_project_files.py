@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
+from collections.abc import Iterator
 import hashlib
 import json
 import os
@@ -28,9 +30,62 @@ from services.retrieval.project_files import (
 from services.retrieval.project_identity import ProjectError, sign
 from services.retrieval.project_scoped_api import projects, store
 from services.retrieval.project_store import Scope
+from services.retrieval.search import Gateway
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_project_isolation import ProjectIsolationTests, ROOT
+from test_project_isolation import ProjectIsolationTests, ROOT, wait_for_indexing
+
+
+@contextmanager
+def indexing_outcome(
+    self: ProjectIsolationTests, name: str, unavailable: bool
+) -> Iterator[None]:
+    committed: list[str] = []
+
+    def embed(texts: list[str], kind: str) -> tuple[list[list[float]], str]:
+        # A separate connection must see the version before any model call.
+        with psycopg.connect(self.admin_dsn) as db:
+            row = db.execute(
+                "SELECT v.data FROM atlas_projects.resources f "
+                "JOIN atlas_projects.resources v ON v.id=(f.data->>'version_id')::uuid "
+                "WHERE f.project_id=%s AND f.kind='file' AND f.data->>'relative_path'=%s",
+                (self.project, name),
+            ).fetchone()
+        self.assertIsNotNone(row)
+        assert row is not None
+        committed.append(row[0]["id"])
+        self.assertEqual(row[0]["index_status"], "pending")
+        if unavailable:
+            raise OSError("synthetic gateway unavailable")
+        return [[0.25, 0.75] for _ in texts], "synthetic-index-revision"
+
+    with (
+        patch.dict(os.environ, {"ATLAS_GATEWAY_URL": "http://embedding.invalid"}),
+        patch.object(Gateway, "embed", side_effect=embed) as embedding,
+    ):
+        try:
+            yield
+        finally:
+            wait_for_indexing()
+    with store(self.app_dsn).scope(
+        self.identity("editor"), self.org, self.project
+    ) as scope:
+        files = ProjectFiles(scope)
+        (file,) = (f for f in files.listing("file") if f["relative_path"] == name)
+        version = files.get("version", file["version_id"])
+        derived = ScopedProjectDocuments(files).derived(version["id"])
+        assert derived is not None
+        job = files.get("job", derived["job_id"])
+        self.assertEqual(job["status"], "failed" if unavailable else "completed")
+        self.assertEqual(job["progress"], 1)
+        self.assertEqual(version["index_status"], "failed" if unavailable else "ready")
+        self.assertEqual(file["index_status"], version["index_status"])
+        self.assertEqual(
+            len(derived["vectors"]), 0 if unavailable else len(derived["chunks"])
+        )
+        self.assertTrue(files.blob_path(file["id"], version["id"]).is_file())
+        self.assertEqual(committed, [version["id"]])
+    embedding.assert_called_once()
 
 
 class ProjectFilesTests(ProjectIsolationTests):
@@ -271,7 +326,7 @@ class ProjectFilesTests(ProjectIsolationTests):
         role: str = "editor",
     ) -> Any:
         # Deliberately send file bytes before all metadata parts.
-        return self.client.post(
+        response = self.client.post(
             self.project_path() + "/files?folder_id=" + folder["id"],
             headers=self.headers(role),
             files=[
@@ -280,6 +335,8 @@ class ProjectFilesTests(ProjectIsolationTests):
                 ("expected_parent_revision", (None, str(revision))),
             ],
         )
+        wait_for_indexing()
+        return response
 
     def uploaded(
         self,
