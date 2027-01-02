@@ -863,6 +863,16 @@ class JudgementTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("798:", part)
         self.assertIn("(end of the file)", end)
 
+    async def test_several_parts_are_read_in_one_round(self) -> None:
+        name = "garden/beds.py"
+        parts: Any = [
+            {"file": name, "from": 1, "to": 2},
+            {"file": name, "find": "water_beds"},
+        ]
+        (both,) = await self.read(parts)
+        self.assertIn("\n1: def bed_1():", both)
+        self.assertIn("\n801: def water_beds(rain):", both)
+
     async def test_a_read_outside_the_file_is_said(self) -> None:
         name = "garden/beds.py"
         past, turned, wrong, nowhere = await self.read(

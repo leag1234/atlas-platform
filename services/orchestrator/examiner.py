@@ -232,7 +232,9 @@ a real browser, test runs). Read it in full before anything else. Then you work 
    changed, field values, stored data), then the visible text, the field values and the stored data after the last
    step, with page errors and dialogs. Stored data survives a reload step. Use the fields, texts and controls listed
    in the observation; hold takes milliseconds, drag takes points in percent of the element, and the value of a click
-   answers what the page then asks in a dialog (false cancels; OK without one).
+   answers what the page then asks in a dialog (false cancels; OK without one). A file field is set too, hidden or
+   not: its value is the name of a file the page saved earlier in these same steps, or any name with the text of the
+   file in "content". To check that a saved file loads again: change something, save, reload, set the file field.
 {"look": {"file": "<delivered file>", "page": 1, "question": "..."}}  a vision model looks at one delivered image, or
    at one rendered page of a delivered document, deck, workbook or PDF ("page" counts from 1), and answers a precise
    question. One aspect per question.
@@ -244,7 +246,8 @@ a real browser, test runs). Read it in full before anything else. Then you work 
 READ_ACTION = """{"read": {"file": "<delivered text or source file>", "from": 120, "to": 240}}  returns these lines (counted from 1) of
    a delivered text or source file that the observation shows only in part, with their numbers.
    {"read": {"file": "...", "find": "<exact text>"}} returns the lines that hold this text, to know where to read. Use
-   it when a check depends on a part of such a file that is not shown. It never opens a web page, a workbook, a
+   it when a check depends on a part of such a file that is not shown. "read" also takes a list of up to 4 of these,
+   answered in the same round. It never opens a web page, a workbook, a
    document or an image: these are judged by using them, with the actions above.
 """
 _GRADE_VERDICTS = """{"verdicts": [{"id": "C1", "status": "proven|failed|not_proven", "evidence": "..."}], "summary": "..."}  ends.
@@ -310,8 +313,13 @@ PROVIDED_NOTE = (
 MAX_PROVIDED_NAMES = 40
 NAME_CHARACTERS = 200
 NOTHING_DELIVERED = "nothing was delivered"
+# The parts of text files one round reads, and the text of a file the judge
+# writes to give it to a page (an older save).
+READS_AT_ONCE = 4
+GIVEN_FILE = 20_000
 NOT_UNDERSTOOD = (
-    "[reply not understood: send one JSON object with what_if, app, look or verdicts]"
+    "[reply not understood: send one JSON object with what_if, app, look, read or "
+    "verdicts]"
 )
 # Said once to a judge whose conclusion leaves checks without a verdict.
 MISSING_VERDICTS = (
@@ -1317,13 +1325,14 @@ async def _app(
         value = item.get("value")
         if isinstance(value, (list, dict)):
             return '[a step "value" is one number, text, true, false or null]'
-        steps.append(
-            {
-                "action": item["action"],
-                "target": str(item.get("target") or "")[:300],
-                "value": value,
-            }
-        )
+        step = {
+            "action": item["action"],
+            "target": str(item.get("target") or "")[:300],
+            "value": value,
+        }
+        if isinstance(text := item.get("content"), str):
+            step["content"] = text[:GIVEN_FILE]
+        steps.append(step)
     try:
         async with asyncio.timeout(seconds):
             outcome = await instruments.app(
@@ -1377,6 +1386,14 @@ async def _read(
     return await asyncio.to_thread(
         read_text, file.name, file.content, bounds[0], bounds[1], found
     )
+
+
+async def _reads(
+    actions: Sequence[dict[str, Any]], files: Sequence[Delivered], versions: Any
+) -> str:
+    """What each part asked for returns, one after the other."""
+    shown = [await _read(action, files, versions) for action in actions]
+    return "\n\n".join(shown)
 
 
 def _picture(raw: bytes) -> tuple[bytes, str]:
@@ -1640,6 +1657,11 @@ async def judge(
             break
         called = time.monotonic() - asked
         step = json_object(reply) or {}
+        # Several parts asked for at once: one round reads them all.
+        more: list[dict[str, Any]] = []
+        if isinstance(asks := step.get("read"), list):
+            parts = [ask for ask in asks if isinstance(ask, dict)][:READS_AT_ONCE]
+            step["read"], more = (parts[0], parts[1:]) if parts else (None, [])
         conversation.append({"role": "assistant", "content": reply})
         # In the last call an action is not run: only its verdicts count.
         acts = not last and any(isinstance(step.get(key), dict) for key in ACTIONS)
@@ -1710,8 +1732,13 @@ async def judge(
             )
             done.append(Round({"look": step["look"]}, output))
         elif isinstance(step.get("read"), dict):
-            output = await _read(step["read"], files, versions)
-            done.append(Round({"read": step["read"]}, output))
+            output = await _reads([step["read"], *more], files, versions)
+            done.append(
+                Round(
+                    {"read": [step["read"], *more]} if more else {"read": step["read"]},
+                    output,
+                )
+            )
         else:
             output = NOT_UNDERSTOOD
             done.append(Round({"invalid": reply[:300]}, output))
@@ -1719,7 +1746,8 @@ async def judge(
         conversation.append(
             {
                 "role": "user",
-                "content": _bounded(output) + _rounds_left(after(index)),
+                "content": _bounded(output, OUTPUT_CHARACTERS * (1 + len(more)))
+                + _rounds_left(after(index)),
             }
         )
     if not concluded and not stopped:

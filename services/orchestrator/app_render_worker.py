@@ -14,6 +14,7 @@ is aborted and recorded. Nothing reaches the network.
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import json
 import mimetypes
@@ -758,11 +759,19 @@ TYPED_CHARACTERS = 200
 
 
 def chosen_file(
-    value: Any, beside: dict[str, tuple[str, bytes]], saved: list[tuple[int, Any]]
+    value: Any,
+    beside: dict[str, tuple[str, bytes]],
+    saved: list[tuple[int, Any]],
+    text: Any = None,
 ) -> dict[str, Any]:
-    """The file a person picks: one the page gave them to download, the last of
-    that name (the last of all without a name), or one that lies beside it."""
+    """The file a person picks: one written for the trial when its text is given
+    (an older save, a damaged file), one the page gave them to download, the last
+    of that name (the last of all without a name), or one that lies beside it."""
     wanted = str(value or "")
+    if isinstance(text, str):
+        name = os.path.basename(wanted) or "file.txt"
+        kind = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        return {"name": name, "mimeType": kind, "buffer": text.encode()}
     for _, file in reversed(saved):
         if wanted in ("", file.suggested_filename):
             name = file.suggested_filename
@@ -772,7 +781,11 @@ def chosen_file(
     else:
         if wanted not in beside:
             known = [file.suggested_filename for _, file in saved] + sorted(beside)
-            raise LookupError("no_such_file: " + short(", ".join(known) or "none"))
+            raise LookupError(
+                "no_such_file: each trial starts from a fresh page, so save the file "
+                "earlier in these steps, or give its content; known now: "
+                + short(", ".join(known) or "none")
+            )
         name, content = os.path.basename(wanted), beside[wanted][1]
     kind = mimetypes.guess_type(name)[0] or "application/octet-stream"
     return {"name": name, "mimeType": kind, "buffer": content}
@@ -1211,7 +1224,12 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
                         shown = use_set(
                             locator,
                             value,
-                            lambda wanted: chosen_file(wanted, beside, saved),
+                            functools.partial(
+                                chosen_file,
+                                beside=beside,
+                                saved=saved,
+                                text=step.get("content"),
+                            ),
                         )
                         if shown is not None:
                             entry["field_shows"] = shown[:200]

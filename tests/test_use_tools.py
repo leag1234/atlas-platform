@@ -434,7 +434,9 @@ class ExecuteTests(Case):
         assert used.await_args is not None
         document, steps, read, _ = used.await_args.args
         self.assertEqual(document, page)
-        self.assertEqual(steps, [{"action": "reload", "target": "", "value": None}])
+        self.assertEqual(
+            steps, [{"action": "reload", "target": "", "value": None, "content": None}]
+        )
         self.assertEqual(read, ["storage"])
 
     def test_use_app_takes_html_only(self) -> None:
@@ -796,6 +798,12 @@ document.getElementById('open').onchange = async (event) => {
             dict(action="set", target="Open", value="trays.json"),
             dict(action="set", target="Open", value="old/first.json"),
             dict(action="set", target="Open", value="absent.json"),
+            dict(
+                action="set",
+                target="#open",
+                value="2019.json",
+                content="Sage, version 1",
+            ),
         ]
         result = await app_render.use(
             page.encode(),
@@ -803,7 +811,7 @@ document.getElementById('open').onchange = async (event) => {
             [*use_tools.READ_ALL],
             beside={"old/first.json": b"Mint"},
         )
-        typed, label, _, again, earlier, absent = result["steps"][1:]
+        typed, label, _, again, earlier, absent, written = result["steps"][1:]
         # The 7 became 30 before the 5 came.
         self.assertEqual(typed["field_shows"], "305")
         self.assertNotIn("field_shows", label)
@@ -811,6 +819,7 @@ document.getElementById('open').onchange = async (event) => {
         self.assertIn("first.json: Mint", earlier["state"]["text"])
         self.assertFalse(absent["ok"])
         self.assertIn("trays.json", absent["error"])
+        self.assertIn("2019.json: Sage, version 1", written["state"]["text"])
         told = describe_app("trays.html", result, asked=steps)
         self.assertIn("the field shows '305'", told)
 
