@@ -452,6 +452,51 @@ class InstrumentTests(unittest.IsolatedAsyncioTestCase):
         await instruments.close()
         self.assertEqual(own.cleaned, 1)
 
+    async def test_a_command_runs_in_a_new_copy_of_the_files_each_time(self) -> None:
+        ended = {"output": "lent\n", "exit_code": 0, "timed_out": False}
+        own = FakeWorkspace(run_command=[ended, ended, {"error": "no_shell"}])
+        turn = FakeWorkspace()
+        instruments = examiner_turn.ProductInstruments(turn, scratch=lambda: own)
+        instruments.hold([examiner.Delivered("desk/app.py", b"print('lent')")])
+        for _ in range(2):
+            outcome = await instruments.run("python3 desk/app.py", 20)
+            self.assertEqual(outcome["output"], "lent\n")
+        # Placed once, never in the turn's workspace, and used in a folder of its own.
+        self.assertEqual((own.prepared, len(own.written), turn.asked), (1, 1, []))
+        first, second = (asked["command"] for _, asked in own.asked)
+        self.assertNotEqual(first, second)
+        self.assertTrue(first.endswith("\npython3 desk/app.py"))
+        with self.assertRaises(examiner.Unavailable):
+            await instruments.run("python3 desk/app.py", 20)
+        await instruments.close()
+        self.assertEqual(own.cleaned, 1)
+
+    def test_what_a_command_leaves_in_the_background_ends_with_it(self) -> None:
+        import subprocess
+        import time
+
+        started = time.monotonic()
+        ended = subprocess.run(
+            [
+                "sh",
+                "-c",
+                examiner_turn.ENDS_WITH_IT + "\nsleep 30 &\necho lent; exit 4",
+            ],
+            capture_output=True,
+            start_new_session=True,
+            timeout=20,
+        )
+        self.assertEqual((ended.returncode, ended.stdout), (4, b"lent\n"))
+        self.assertLess(time.monotonic() - started, 10)
+
+    def test_the_files_keep_their_names_and_a_script_can_be_started(self) -> None:
+        import tarfile
+
+        files = {"desk/start.sh": b"#!/bin/sh\n", "desk/app.py": b"print(1)"}
+        with tarfile.open(fileobj=io.BytesIO(examiner_turn.packed(files))) as tar:
+            modes = {item.name: item.mode for item in tar}
+        self.assertEqual(modes, {"desk/start.sh": 0o755, "desk/app.py": 0o644})
+
     async def test_during_a_turn_a_what_if_starts_no_second_workspace(self) -> None:
         from services.orchestrator import use_evidence
 

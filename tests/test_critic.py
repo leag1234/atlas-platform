@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import unittest
 from decimal import Decimal
 from typing import Any
@@ -100,6 +101,12 @@ class Browser:
             "dialogs": [],
             "picture": "QUJD" if picture else "",
         }
+
+    async def run(self, command: str, seconds: float) -> dict[str, Any]:
+        self.calls.append(([command], False))
+        if command == "broken":
+            raise RuntimeError("no container")
+        return {"output": f"{command}: lent twice\n", "exit_code": 3}
 
     async def tests(self, names: Any, seconds: float) -> None:
         return None
@@ -212,6 +219,41 @@ class CriticTests(unittest.TestCase):
             [len(steps) for steps, _ in browser.calls if steps], [10, 20, 30, 10]
         )
         self.assertTrue(any("opened as new" in text for text in model.sent))
+
+    def test_a_program_is_run_and_what_it_prints_proves_the_defect(self) -> None:
+        lends = {"run": {"command": "python3 desk.py lend", "seconds": 5}}
+        stands = {"finding": "stands", "shown": "python3 desk.py lend: lent twice"}
+        model = Model(
+            [{"works": [], "disappoints": [defect("One tool is lent twice")]}],
+            {"One tool is lent twice": [lends, stands]},
+        )
+        browser = Browser()
+        (point,) = review(model, browser).defects
+        self.assertEqual(point.finding, "stands")
+        self.assertIn(
+            "[exit code 3]\npython3 desk.py lend: lent twice",
+            "".join(model.sent),
+        )
+        # The same command says later whether it was corrected.
+        self.assertEqual(json.loads(point.replay), lends)
+
+    def test_a_program_is_not_opened_as_a_page(self) -> None:
+        program = examiner.Delivered("desk.py", b"print('Lend')")
+        reader = critic.Session(
+            [program],
+            Model([], {}),
+            Browser(),  # type: ignore[arg-type]
+            examiner.Usage(),
+            time.monotonic() + 60,
+            False,
+        )
+        steps = [{"action": "click", "target": "Lend"}]
+        said = asyncio.run(reader.act({"app": {"file": "desk.py", "steps": steps}}))
+        self.assertIn("use it with run", said)
+        for asked in ({}, {"command": " "}, {"command": 4}):
+            self.assertIn("needs a command", asyncio.run(reader.act({"run": asked})))
+        said = asyncio.run(reader.act({"run": {"command": "broken"}}))
+        self.assertIn("the computer", said)
 
     def test_known_points_are_tried_again_without_a_new_look(self) -> None:
         first = critic.Defect(
