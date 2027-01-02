@@ -21,6 +21,7 @@ import os
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -532,9 +533,15 @@ def use_locator(page: Any, target: str, action: str) -> tuple[Any, str]:
         yield "text_partial", lambda: page.get_by_text(target)
 
     def ways() -> Any:
-        yield "selector", lambda: page.locator(target)
-        for group in (typing, pressing) if action == "set" else (pressing, typing):
-            yield from group()
+        selector = ("selector", lambda: page.locator(target))
+        groups = (typing, pressing) if action == "set" else (pressing, typing)
+        named = [way for group in groups for way in group()]
+        if not target.isalpha():
+            return [selector, *named]
+        # One word alone is a name before it is a tag: a field called Label, a
+        # button called Menu were looked for among the tags of the page.
+        whole = [way for way in named if not way[0].endswith("_partial")]
+        return [*whole, selector, *(way for way in named if way not in whole)]
 
     for how, make in ways():
         try:
@@ -745,9 +752,41 @@ def step_text_limit(use: dict[str, Any]) -> int:
     return min(USE_FINAL_TEXT, max(USE_STEP_TEXT, asked))
 
 
-def use_set(locator: Any, value: Any) -> None:
+# A value no longer than this is typed, one key after the other; a longer one
+# arrives at once, as a paste does.
+TYPED_CHARACTERS = 200
+
+
+def chosen_file(
+    value: Any, beside: dict[str, tuple[str, bytes]], saved: list[tuple[int, Any]]
+) -> dict[str, Any]:
+    """The file a person picks: one the page gave them to download, the last of
+    that name (the last of all without a name), or one that lies beside it."""
+    wanted = str(value or "")
+    for _, file in reversed(saved):
+        if wanted in ("", file.suggested_filename):
+            name = file.suggested_filename
+            with open(file.path(), "rb") as held:
+                content = held.read()
+            break
+    else:
+        if wanted not in beside:
+            known = [file.suggested_filename for _, file in saved] + sorted(beside)
+            raise LookupError("no_such_file: " + short(", ".join(known) or "none"))
+        name, content = os.path.basename(wanted), beside[wanted][1]
+    kind = mimetypes.guess_type(name)[0] or "application/octet-stream"
+    return {"name": name, "mimeType": kind, "buffer": content}
+
+
+def use_set(
+    locator: Any, value: Any, files: Callable[[Any], dict[str, Any]] | None = None
+) -> str | None:
+    """Give a field its value as a person does. Returns what the field shows
+    when that is something else."""
     tag, kind, editable = locator.evaluate(DESCRIBE)
-    if tag == "select":
+    if kind == "file" and files is not None:
+        locator.set_input_files(files(value), timeout=2000)
+    elif tag == "select":
         try:
             locator.select_option(label=str(value), timeout=2000)
         except Exception:  # noqa: BLE001 - not a label: try the option value
@@ -763,11 +802,23 @@ def use_set(locator: Any, value: Any) -> None:
         "month",
         "week",
     ):
-        locator.fill("" if value is None else str(value), timeout=2000)
+        text = "" if value is None else str(value)
+        typed = tag != "textarea" and not editable
+        if typed and 0 < len(text) <= TYPED_CHARACTERS:
+            # Filled in one go, a field that corrects itself at each key looked
+            # right in every trial, and nobody could type a tempo of 90 in it.
+            locator.focus(timeout=2000)
+            locator.select_text(timeout=2000)
+            locator.press_sequentially(text, timeout=5000)
+        else:
+            locator.fill(text, timeout=2000)
         # A person leaves the field: the page's change handlers run.
         locator.dispatch_event("change")
+        if typed and (shown := locator.input_value(timeout=1000)) != text:
+            return str(shown)
     else:
         locator.evaluate(SET_ANY, "" if value is None else value)
+    return None
 
 
 def unpack(
@@ -1143,7 +1194,13 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
                     elif action == "set":
                         if locator is None:
                             raise LookupError("set_needs_a_target")
-                        use_set(locator, value)
+                        shown = use_set(
+                            locator,
+                            value,
+                            lambda wanted: chosen_file(wanted, beside, saved),
+                        )
+                        if shown is not None:
+                            entry["field_shows"] = shown[:200]
                     elif action in {"hold", "drag"}:
                         if locator is None:
                             raise LookupError(action + "_needs_a_target")
