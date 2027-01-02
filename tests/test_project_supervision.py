@@ -254,6 +254,8 @@ class SupervisionTests(ProjectConversationTests):
         self.ended()
         with patch.object(supervision, "DAY_EUR", supervision.EVENT_EUR / 2):
             self.assertEqual(self.tick(LATER), [])
+        # Put off, not forgotten.
+        self.assertEqual(len(self.tick(LATER)), 1)
 
     def test_a_question_for_the_person_is_told(self) -> None:
         self.switch()

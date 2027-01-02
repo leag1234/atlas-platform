@@ -48,6 +48,10 @@ REQUEST_CHARACTERS = 12_000
 ASKED = 40
 
 
+# Why a review is refused that no wait will allow (the runner's own word).
+NEVER = "privacy_level"
+
+
 def enabled() -> bool:
     return os.environ.get("ATLAS_SUPERVISOR_LEADS") == "1"
 

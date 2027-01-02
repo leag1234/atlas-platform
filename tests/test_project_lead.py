@@ -29,7 +29,9 @@ from services.retrieval import project_supervision as supervision
 from services.retrieval import project_versions
 from services.retrieval.project_activity import clock
 from services.retrieval.project_files import ProjectFiles
+from services.retrieval.project_identity import ProjectError
 from services.retrieval.project_scoped_api import store
+from services.retrieval.project_work import empty_usage
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import own_tests
@@ -240,8 +242,95 @@ class LedProjectTests(SupervisionTests):
         again = self.reviewed()
         self.assertEqual(again["job"], "review")
         self.assertEqual(self.tick(LATER, started=True), [again])
-        self.assertEqual(self.reviewed(point())["job"], "turn")
-        self.assertEqual(self.tick(started=True), [])
+        turn = self.reviewed(point())
+        self.assertEqual(turn["job"], "turn")
+        # A turn that was lost before it began, too.
+        (again,) = self.tick(started=True)
+        self.assertEqual((again["kind"], again["text"]), ("correct", turn["text"]))
+
+    def refused(self, turn: dict[str, Any], reason: str = "user_day") -> None:
+        response = self.private(
+            "failed",
+            dict(
+                conversation_id=self.conversation,
+                turn_id=turn["turn_id"],
+                reason=reason,
+            ),
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+
+    def test_what_a_ceiling_refused_starts_again_by_itself(self) -> None:
+        self.led()
+        self.ended()
+        self.tick(LATER)
+        self.judged("done")
+        turn = self.reviewed(point())
+        self.assertEqual(turn["kind"], "correct")
+        self.refused(turn)
+        told = ("tell", "later")
+        self.assertEqual(self.journal()[0], told)
+        # Before its time, not even a restart gives it again.
+        self.assertEqual(self.tick(supervision.WAIT / 2, started=True), [])
+        after = supervision.WAIT * 1.5
+        (again,) = self.tick(after)
+        self.assertEqual((again["kind"], again["text"]), ("correct", turn["text"]))
+        self.assertNotEqual(again["turn_id"], turn["turn_id"])
+        # Refused again and again: longer waits, and the person is not told again.
+        self.refused(again)
+        self.assertEqual(self.tick(after), [])
+        late = supervision.LONGEST_WAIT * 1.1
+        for _ in range(6):
+            (again,) = self.tick(late)
+            self.assertEqual(again["text"], turn["text"])
+            self.refused(again)
+        self.assertEqual(self.journal().count(told), 1)
+        (last,) = self.tick(late)
+        # It starts: what was put off is over, and nothing was forgotten.
+        self.turn_id = last["turn_id"]
+        self.ended()
+        self.assertEqual([job["job"] for job in self.tick(late * 2)], ["judge"])
+        job = self.judged("done")
+        self.assertEqual([item["what"] for item in job["known"]], [point()["what"]])
+
+    def test_a_review_refused_at_no_cost_is_made_later(self) -> None:
+        self.led()
+        self.ended()
+        self.tick(LATER)
+        job = self.judged("done")
+        put_off = dict(completed=False, reason="user_day", cost_eur=0)
+        self.assertEqual(self.reviewed(**put_off), {})
+        self.assertEqual(self.journal()[0], ("tell", "later"))
+        self.assertEqual(self.tick(supervision.WAIT / 2), [])
+        self.assertEqual(self.tick(supervision.WAIT * 1.5), [job])
+        # One that was paid for, or that no wait will allow, is told.
+        for changes in (dict(cost_eur=0.3), dict(reason=lead.NEVER)):
+            self.assertEqual(self.reviewed(**(put_off | changes)), {})
+            self.assertEqual(self.journal()[0], ("tell", "unread"))
+            self.assertEqual(self.tick(timedelta(days=1)), [])
+
+    def test_a_day_s_ceiling_met_by_a_turn_puts_the_work_off(self) -> None:
+        self.led()
+        after, whole = timedelta(0), self.finish_body
+        free = patch.object(
+            self, "finish_body", lambda: dict(whole(), usage=empty_usage())
+        )
+        free.start()
+        self.addCleanup(free.stop)
+        full = ProjectError(
+            429,
+            "quota_exceeded",
+            measurements=[dict(measured=20, limit=20, unit="EUR")],
+        )
+        for _ in range(supervision.RELAUNCHES):
+            self.ended(full)
+            (job,) = self.tick(after)
+            self.turn_id = job["turn_id"]
+            after += supervision.HOLD + timedelta(seconds=1)
+        self.ended(full)
+        self.assertEqual(self.tick(after), [])
+        self.assertEqual(self.journal()[0], ("tell", "later"))
+        (job,) = self.tick(after + supervision.WAIT * 1.5)
+        self.assertEqual(job["kind"], "relaunch")
 
     def scoped(self) -> Any:
         return store(self.app_dsn).scope(
