@@ -8,6 +8,7 @@ Application DSN uses the non-owner atlas_project_app role, never the operator.
 """
 
 import argparse
+from copy import deepcopy
 from contextlib import closing
 import json
 import os
@@ -18,6 +19,7 @@ from uuid import uuid4
 
 import psycopg
 from psycopg.types.json import Jsonb
+from pydantic import ValidationError
 
 from services.retrieval.project_policy import Policy, quota
 from services.retrieval.project_store import entity
@@ -95,16 +97,83 @@ def allow_forge_connector(dsn: str, connector_id: str) -> None:
             )
 
 
-def set_turn_cost(dsn: str, eur: float) -> tuple[float, int]:
-    """Operator only: what one Work turn may spend, on the installation and on
-    the organizations that follow it. Returns the previous limit and how many
-    organizations changed.
+# What an operator may change on a running installation: where each limit is held.
+CEILINGS = {
+    "turn": ("per_turn", "cost_eur"),
+    "daily": ("daily_model_eur",),
+    "monthly": ("monthly_model_eur",),
+    "command": ("per_turn", "command_seconds"),
+}
 
-    The limit is held in three places and the lowest wins: this ceiling, each
-    organization's policy (a copy made at its creation) and ATLAS_CODE_COST_EUR.
-    An organization whose own limit differs from the installation's chose it:
-    it is left alone. Repeatable: the same value again changes nothing.
+
+def set_turn_cost(dsn: str, eur: float) -> tuple[float, int]:
+    """Compatibility entry point for the operator's per-turn spending ceiling."""
+    return set_ceilings(dsn, turn_eur=eur)["turn"]
+
+
+def set_ceilings(
+    dsn: str,
+    *,
+    turn_eur: float | None = None,
+    daily_eur: float | None = None,
+    monthly_eur: float | None = None,
+    command_seconds: float | None = None,
+) -> dict[str, tuple[float, int]]:
+    """Atomically update explicit ceilings and the organizations following them:
+    what the models may spend, and how long one command may last.
+
+    Return each requested amount's previous value and number of followers changed.
+    Equality with the previous installation value identifies followers separately
+    for each amount; independently chosen values remain unchanged. Repeating the
+    same values writes nothing. Effective policy and runtime limits still apply.
     """
+    requested = {
+        name: eur
+        for name, eur in (
+            ("turn", turn_eur),
+            ("daily", daily_eur),
+            ("monthly", monthly_eur),
+            ("command", command_seconds),
+        )
+        if eur is not None
+    }
+    if not requested:
+        raise ValueError("Supply at least one ceiling")
+
+    def amount(policy: dict[str, Any], name: str) -> float:
+        held = policy["quotas"]
+        for key in CEILINGS[name]:
+            held = held[key]
+        return float(held)
+
+    def limited(policy: dict[str, Any], values: dict[str, float]) -> dict[str, Any]:
+        changed = deepcopy(policy)
+        for name, value in values.items():
+            held = changed["quotas"]
+            *way, last = CEILINGS[name]
+            for key in way:
+                held = held[key]
+            held[last] = value
+        try:
+            Policy.model_validate(changed)
+        except ValidationError:
+            # Policy validation may contain unrelated identifiers in its input.
+            raise ValueError(
+                "Invalid limits: use finite, nonnegative amounts within policy bounds"
+            ) from None
+        turn, daily, monthly = (
+            amount(changed, name) for name in ("turn", "daily", "monthly")
+        )
+        if daily > monthly:
+            raise ValueError(
+                f"daily_model_eur ({daily:g}) must not exceed monthly_model_eur ({monthly:g})"
+            )
+        if turn > daily:
+            raise ValueError(
+                f"per-turn cost_eur ({turn:g}) must not exceed daily_model_eur ({daily:g})"
+            )
+        return changed
+
     with psycopg.connect(dsn) as db:
         operator = db.execute(
             "SELECT rolsuper FROM pg_roles WHERE rolname=current_user"
@@ -116,35 +185,44 @@ def set_turn_cost(dsn: str, eur: float) -> tuple[float, int]:
         ).fetchone()
         if row is None:
             raise ValueError("Project installation is required")
-
-        def limited(policy: dict[str, Any]) -> dict[str, Any]:
-            turn = {**policy["quotas"]["per_turn"], "cost_eur": eur}
-            changed = {**policy, "quotas": {**policy["quotas"], "per_turn": turn}}
-            Policy.model_validate(changed)
-            return changed
-
-        previous = float(row[2]["quotas"]["per_turn"]["cost_eur"])
-        if previous == eur:
-            return previous, 0
-        changed = 0
-        for org, policy in db.execute(
-            "SELECT org_id,policy FROM atlas_projects.organizations FOR UPDATE"
-        ).fetchall():
-            if float(policy["quotas"]["per_turn"]["cost_eur"]) == previous:
+        ceiling = limited(row[2], requested)
+        previous = {name: amount(row[2], name) for name in requested}
+        changes = {
+            name: eur for name, eur in requested.items() if eur != previous[name]
+        }
+        counts = dict.fromkeys(requested, 0)
+        if changes:
+            updates = []
+            for org, policy in db.execute(
+                "SELECT org_id,policy FROM atlas_projects.organizations FOR UPDATE"
+            ).fetchall():
+                following = {
+                    name: eur
+                    for name, eur in changes.items()
+                    if amount(policy, name) == previous[name]
+                }
+                if following:
+                    updates.append((org, limited(policy, following)))
+                    for name in following:
+                        counts[name] += 1
+            # Validate every follower before the first write, not just before commit.
+            for org, policy in updates:
                 db.execute(
                     "UPDATE atlas_projects.organizations SET policy=%s,revision=revision+1 WHERE org_id=%s",
-                    (Jsonb(limited(policy)), org),
+                    (Jsonb(policy), org),
                 )
-                changed += 1
-        db.execute(
-            "UPDATE atlas_projects.installation SET ceilings=%s",
-            (Jsonb(limited(row[2])),),
-        )
-        db.execute(
-            "INSERT INTO atlas_projects.audit(org_id,id,member_id,project_id,kind) VALUES(%s,%s,%s,NULL,'installation_turn_cost_changed')",
-            (row[0], str(uuid4()), row[1]),
-        )
-    return previous, changed
+            db.execute(
+                "UPDATE atlas_projects.installation SET ceilings=%s", (Jsonb(ceiling),)
+            )
+            for name in changes:
+                kind = f"installation_{name}_ceiling_changed"
+                if name == "turn":
+                    kind = "installation_turn_cost_changed"
+                db.execute(
+                    "INSERT INTO atlas_projects.audit(org_id,id,member_id,project_id,kind) VALUES(%s,%s,%s,NULL,%s)",
+                    (row[0], str(uuid4()), row[1], kind),
+                )
+    return {name: (previous[name], counts[name]) for name in requested}
 
 
 def upgrade_work(dsn: str) -> None:
@@ -285,7 +363,18 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--upgrade-work", action="store_true")
     parser.add_argument("--allow-forge-connector")
-    parser.add_argument("--turn-cost-eur", type=float)
+    parser.add_argument(
+        "--turn-cost-eur", type=float, help="Set the per-turn model ceiling in EUR"
+    )
+    parser.add_argument(
+        "--daily-model-eur", type=float, help="Set the daily model ceiling in EUR"
+    )
+    parser.add_argument(
+        "--monthly-model-eur", type=float, help="Set the monthly model ceiling in EUR"
+    )
+    parser.add_argument(
+        "--command-seconds", type=int, help="Set how long one command may last"
+    )
     parser.add_argument("--name")
     parser.add_argument("--admin-subject")
     parser.add_argument("--policy", type=Path)
@@ -296,11 +385,37 @@ def main() -> None:
             os.environ["ATLAS_RETRIEVAL_DSN"], args.allow_forge_connector
         )
         return
-    if args.turn_cost_eur is not None:
-        previous, changed = set_turn_cost(
-            os.environ["ATLAS_RETRIEVAL_DSN"], args.turn_cost_eur
+    requested = {
+        name: eur
+        for name, eur in (
+            ("turn", args.turn_cost_eur),
+            ("daily", args.daily_model_eur),
+            ("monthly", args.monthly_model_eur),
+            ("command", args.command_seconds),
         )
-        print(json.dumps({"previous_eur": previous, "organizations_changed": changed}))
+        if eur is not None
+    }
+    if requested:
+        try:
+            changes = set_ceilings(
+                os.environ["ATLAS_RETRIEVAL_DSN"],
+                turn_eur=args.turn_cost_eur,
+                daily_eur=args.daily_model_eur,
+                monthly_eur=args.monthly_model_eur,
+                command_seconds=args.command_seconds,
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
+        result = {
+            name: {
+                "previous_" + CEILINGS[name][-1].rpartition("_")[2]: previous,
+                "new_" + CEILINGS[name][-1].rpartition("_")[2]: requested[name],
+                "organizations_changed": changed,
+            }
+            for name, (previous, changed) in changes.items()
+        }
+        # Preserve the original turn-only output fields for existing scripts.
+        print(json.dumps(result["turn"] if set(result) == {"turn"} else result))
         return
     if args.upgrade_work:
         upgrade_work(os.environ["ATLAS_RETRIEVAL_DSN"])
