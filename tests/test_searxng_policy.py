@@ -81,7 +81,10 @@ class SearxngPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.seen.append(dict(request.query))
         engine = request.query["engines"]
         self.started.append(engine)
-        self.starts.append((engine, time.monotonic()))
+        # When the call left, not when it arrived: a first connection that took
+        # 90 ms to set up made the next gap look too short on a slow runner.
+        sent = self.state.circuits[f"http://127.0.0.1:{self.port}:{engine}"]
+        self.starts.append((engine, sent.last_start))
         self.active += 1
         self.peak = max(self.peak, self.active)
         try:
@@ -185,8 +188,7 @@ class SearxngPolicyTests(unittest.IsolatedAsyncioTestCase):
             spacing = 0.2 if engine == "wikipedia" or engine in engines[:2] else 1.0
             times = [moment for name, moment in self.starts if name == engine]
             gaps = [later - earlier for earlier, later in zip(times, times[1:])]
-            # Arrival times at the server carry connection setup jitter.
-            self.assertTrue(all(gap >= spacing - 0.05 for gap in gaps), (engine, gaps))
+            self.assertTrue(all(gap >= spacing - 0.01 for gap in gaps), (engine, gaps))
 
     async def test_concurrent_searches_queue_for_slots_instead_of_failing(
         self,
