@@ -793,6 +793,12 @@ def describe_app(
         f"{(outcome.get('blocked_requests') or [])[:5]}; dialogs: "
         f"{[_asked(d) for d in outcome.get('dialogs') or []][:5]}"
     )
+    if isinstance(disk := outcome.get("opened_by_double_click"), dict):
+        tail += (
+            f"; OPENED BY DOUBLE-CLICK on the file, not from a server: "
+            f"{disk.get('controls')} controls shown, refused by the browser: "
+            f"{[str(e)[:160] for e in disk.get('errors') or []][:3]}"
+        )
     given = [
         f"{file.get('name')} ({file.get('size_bytes', file.get('error'))} bytes, "
         f"step {file.get('step')})"
