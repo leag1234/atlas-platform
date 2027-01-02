@@ -435,7 +435,16 @@ class ExecuteTests(Case):
         document, steps, read, _ = used.await_args.args
         self.assertEqual(document, page)
         self.assertEqual(
-            steps, [{"action": "reload", "target": "", "value": None, "content": None}]
+            steps,
+            [
+                {
+                    "action": "reload",
+                    "target": "",
+                    "value": None,
+                    "content": None,
+                    "times": 1,
+                }
+            ],
         )
         self.assertEqual(read, ["storage"])
 
@@ -822,6 +831,40 @@ document.getElementById('open').onchange = async (event) => {
         self.assertIn("2019.json: Sage, version 1", written["state"]["text"])
         told = describe_app("trays.html", result, asked=steps)
         self.assertIn("the field shows '305'", told)
+
+    async def test_a_limit_is_passed_and_an_export_is_read(self) -> None:
+        from services.orchestrator.examiner_observe import describe_app
+
+        page = """<!DOCTYPE html><title>Ferry seats</title>
+<button id="seat">Seat</button><button id="list">List</button>
+<button id="photo">Photo</button><p id="sold">0 sold of 24</p><script>
+let sold = 0;
+const give = (name, parts) => { const link = document.createElement('a');
+  link.download = name; link.href = URL.createObjectURL(new Blob(parts)); link.click(); };
+document.getElementById('seat').onclick = () => {
+  sold += 1; document.getElementById('sold').textContent = sold + ' sold of 24'; };
+document.getElementById('list').onclick = () => give('crossing.csv', ['seat;price\\n'
+  + Array.from({length: sold * 20}, (_, n) => n + ';7.50').join('\\n') + '\\nlast line']);
+document.getElementById('photo').onclick = () =>
+  give('deck.bin', [new Uint8Array([255, 216, 0, 200])]);
+</script>"""
+        steps: list[dict[str, Any]] = [
+            dict(action="click", target="Seat", value=None, times=30),
+            dict(action="click", target="List", value=None),
+            dict(action="click", target="Photo", value=None),
+        ]
+        result = await app_render.use(page.encode(), steps, [*use_tools.READ_ALL])
+        listed, photo = result["downloads"]
+        self.assertTrue(listed["text"].startswith("seat;price\n0;7.50"))
+        self.assertTrue(listed["text"].endswith("last line"))
+        self.assertIn("characters not shown", listed["text"])
+        self.assertEqual(photo["size_bytes"], 4)
+        self.assertNotIn("text", photo)
+        told = describe_app("ferry.html", result, asked=steps)
+        self.assertIn("(30 times)", told)
+        self.assertIn("30 sold of 24", told)
+        self.assertIn("WHAT crossing.csv SAYS:\nseat;price", told)
+        self.assertIn("last line", told)
 
     async def test_a_page_that_only_works_from_a_server_is_told(self) -> None:
         from services.orchestrator.examiner_observe import describe_app

@@ -232,7 +232,8 @@ a real browser, test runs). Read it in full before anything else. Then you work 
    changed, field values, stored data), then the visible text, the field values and the stored data after the last
    step, with page errors and dialogs. Stored data survives a reload step. Use the fields, texts and controls listed
    in the observation; hold takes milliseconds, drag takes points in percent of the element, and the value of a click
-   answers what the page then asks in a dialog (false cancels; OK without one). A file field is set too, hidden or
+   answers what the page then asks in a dialog (false cancels; OK without one). "times": 30 on a click or a key does it
+   30 times in one step, to go past a limit. What a text file given to download says is shown. A file field is set too, hidden or
    not: its value is the name of a file the page saved earlier in these same steps, or any name with the text of the
    file in "content". To check that a saved file loads again: change something, save, reload, set the file field.
 {"look": {"file": "<delivered file>", "page": 1, "question": "..."}}  a vision model looks at one delivered image, or
@@ -317,6 +318,8 @@ NOTHING_DELIVERED = "nothing was delivered"
 # writes to give it to a page (an older save).
 READS_AT_ONCE = 4
 GIVEN_FILE = 20_000
+# A click or a key repeated in one step, at most.
+GIVEN_TIMES = 100
 NOT_UNDERSTOOD = (
     "[reply not understood: send one JSON object with what_if, app, look, read or "
     "verdicts]"
@@ -1332,6 +1335,8 @@ async def _app(
         }
         if isinstance(text := item.get("content"), str):
             step["content"] = text[:GIVEN_FILE]
+        if isinstance(times := item.get("times"), int):
+            step["times"] = max(1, min(GIVEN_TIMES, times))
         steps.append(step)
     try:
         async with asyncio.timeout(seconds):
