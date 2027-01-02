@@ -1,6 +1,6 @@
 # 38. The harness: what it is, its strategy and its limits
 
-Status: describes `main` as of 2026-12-27. Switch values are the code defaults and the
+Status: describes `main` as of 2027-01-02. Switch values are the code defaults and the
 settings shared by staging and production in `infra/instances/common.env`; a value set
 only in `staging.env` is marked as a staging trial. When this page and the code disagree,
 the code is right and this page is out of date.
@@ -77,8 +77,8 @@ Know-how learnt from a defect is written as text the model reads, not as code. B
 skills live in `skills/<name>/SKILL.md` (front matter: `name`, `runs`, `description`;
 then the procedure). The router may name a skill for a turn, and a Work turn can load one
 with the `load_skill` tool (`services/orchestrator/skill_tools.py`). Skills are switched
-by `ATLAS_SKILLS_ENABLED` (code default off); it is set to `1` in `staging.env` only, so
-skills are a staging trial and are not offered in production.
+by `ATLAS_SKILLS_ENABLED` (code default off); it is set to `1` in
+`common.env`, so skills are offered on staging and in production.
 
 ### 2.3 Check the delivered result, by structure
 
@@ -402,43 +402,86 @@ and the value on hosted instances, and its bound.
 - **Where.** `packages/session_context.py`, `packages/session_state.py`,
   `packages/chat_context.py`, `services/orchestrator/context_trim.py`.
 
-### 3.19 Examiner (shadow mode)
+### 3.19 Examiner
 
 - **What.** A delivered result is presumed not done until proven. An exam is written from
   the person's own messages, before and without seeing the work, and audited against
-  their words by a second model. When the work has ended, code describes every delivered
-  file without judging it (the observation: every cell of a workbook with its formula and
-  the result the office engine recomputes, each slide of a deck, the paragraphs, tables
-  and rendered pages of a document, what a web page shows in the browser, the size and
-  colours of an image, the run of a code tree's tests). A model of another family than
-  the one that did the work judges each check of the exam on that observation; it may use
-  the files by structured actions only (a workbook what-if, steps on a web page, a look
-  at one picture or rendered page) and answers `proven`, `failed` or `not_proven` with
-  its evidence. Every failure is read again by a second reader (confirmed, overturned or
-  unclear). A check that could not run is `not_proven`, never `proven`: a failed call, an
-  instrument that is not available, a privacy level that leaves no independent model.
+  their words by a second model. Code then describes every delivered file without judging
+  it (the observation: every cell of a workbook with its formula and the result the office
+  engine recomputes, each slide of a deck, the paragraphs, tables and rendered pages of a
+  document, what a web page shows in the browser, the size and colours of an image, the
+  run of a code tree's tests). A model of another family than the one that did the work
+  judges each check of the exam on that observation; it may use the files by structured
+  actions only (a workbook what-if, steps on a web page, a look at one picture or rendered
+  page) and answers `proven`, `failed` or `not_proven` with its evidence. Every failure is
+  read again by a second reader (confirmed, overturned or unclear). A check that could not
+  run is `not_proven`, never `proven`.
   Overall: `failed` when a critical check failed or nothing was delivered although a file
   was asked, `partial` when a secondary check failed or a critical one is not proven,
   `proven` otherwise; `not_proven` when nothing could be established and
   `not_applicable` when no file was asked or delivered.
-- **Shadow mode.** The examiner records and changes nothing: no refusal, no note, no
-  status. The exam is written while the workspace is prepared; the observation is made
-  before the workspace goes, within `ATLAS_EXAMINER_OBSERVE_SECONDS` (default 20) and the
-  turn's own time; the judgement runs after the turn in a task of its own. One `examiner`
-  event with counts and codes goes to the journal (never a word of the person or of the
-  files); the full result is kept by Work session and turn under
-  `$ATLAS_DATA_DIR/examiner` for 30 days (`examiner_store.results()`).
+- **It decides the turn** (`govern`, both hosted instances). The writer receives the exam
+  as its definition of done. The files are examined before the final answer; a failure
+  goes back with what was expected and what was observed, as long as the turn can pay a
+  repair, another examination and the reply. Repairs stop when a round proves nothing
+  more, when a check was already sent back the allowed number of times, or when they have
+  taken their share of the turn. The best examined version is the one delivered. The reply
+  is written from the evidence, and code adds the checks that failed or could not be
+  verified. Whatever exists is delivered with its real state; only a turn that leaves
+  nothing usable ends failed.
+- **When it stands aside.** With no independent model at the turn's privacy level, or when
+  it could not judge, the checks of 3.10 and the following sections work as before.
 - **Where.** `services/orchestrator/examiner.py` (the logic, usable offline on a folder
-  of files and a list of messages with any implementation of its two interfaces),
-  `examiner_observe.py`, `examiner_turn.py` (the turn, the gateway calls, the product's
-  instruments), `examiner_store.py`.
-- **Switches.** `ATLAS_EXAMINER` (`shadow`; default `off`: nothing runs; `shadow` in
-  `staging.env` only). The reading profiles are the roles `examiner` and
+  of files and a list of messages), `examiner_observe.py`, `examiner_turn.py` (the turn,
+  the gateway calls, the instruments), `examiner_govern.py` (repairs, best version, reply,
+  state), `examiner_store.py` (results kept 30 days under `$ATLAS_DATA_DIR/examiner`).
+- **Switches.** `ATLAS_EXAMINER` (`govern` in `common.env`; `shadow` records and changes
+  nothing; default `off`). The reading profiles are the roles `examiner` and
   `examiner_second` of `picture_roles` in `services/model-gateway/routing.yaml`;
   `ATLAS_EXAMINER_PROFILE` and `ATLAS_EXAMINER_SECOND_PROFILE` name others.
-- **Not covered yet.** App and drawing turns answered in the chat (`app_turn.py`), chat
-  answers without a file, and the written reply itself (checks about the answer are kept
-  in the exam and not judged).
+- **Not covered yet.** App and drawing turns answered in the chat (`app_turn.py`) and chat
+  answers without a file.
+
+### 3.20 Permanent supervisor and projects led to their end (trial)
+
+- **Why.** One turn has limits; a project does not. Work that needs many turns was held in
+  one turn's plan and forgotten with it, and the person had to come back to ask for the
+  rest.
+- **The supervisor.** A plain program, one per person, over the projects they chose. It
+  reads what is already stored and calls no model while nothing moves. It can start an
+  interrupted turn again, answer a question the person's own words already settle, or tell
+  the person. It asks a model one bounded question per finished turn: how did it end? It
+  approves nothing outside the project and raises no ceiling.
+- **The specification.** In a project led to its end, the author first publishes a file the
+  person can read and change: the goal, what is expected, the decisions taken, what is
+  still open, and the stages as a task list. Every turn reads it as it stands. A stage is
+  ticked only when someone who did not make it has tried it; a tick written by the author
+  counts for nothing.
+- **The review.** After a turn that delivered files, five roles that are not the author
+  look at the product: one uses it as the person would; one reads the source and lists
+  what will go wrong; two readers sort the reports against what earlier reviews already
+  asked for; another tries to show that each report is wrong, by using the product; a
+  witness without the source says whether what was done shows what is reported. Only what
+  stands is sent to the author, with what was expected and the cause. What showed a defect
+  is done again on the corrected files.
+- **The end.** Two fresh reviews in a row that prove nothing important (one for a stage
+  that has another after it), two corrections in a row that solve nothing, or the amount
+  spent. The person is told which, with what is left. There is no limit of time, steps or
+  turns.
+- **Rights.** New versions of the project's own files are applied without a card, since
+  every version is kept. A deletion, a command on a machine, a repository and a connector
+  keep their approval.
+- **Where.** `services/retrieval/project_supervision.py`, `project_activity.py`,
+  `project_lead.py` (what a review leads to), `project_stages.py` (the specification);
+  `services/orchestrator/project_supervisor.py`, `project_lead.py`, `critic.py`.
+- **Switches.** `ATLAS_SUPERVISOR` and `ATLAS_SUPERVISOR_LEADS` (both off by default and
+  set in no shared settings file: trial instance only), `ATLAS_LEAD_EUR` (default 10: what
+  the turns and the reviews may cost together since the person's own last message).
+- **Known limits.** A review costs 0.4 to 1.3 EUR on a one-page app, about as much as the
+  correction it leads to. Reviews do not find everything at once, so corrections come in
+  several rounds. Remarks on how a product looks cannot be refuted by using it and do not
+  converge. A project kept on owned servers only is not reviewed, for lack of a second
+  model.
 
 ## 4. How it is measured
 
@@ -494,11 +537,12 @@ for more than it does.
 - **One revision per answer.** Each check gets one bounded revision (or the small number
   stated in section 3). What is still wrong after it is delivered.
 - **Ceilings per turn.** A Work turn stops at 40 tool calls, 41 model calls, 1200 s (or
-  the session ceiling) and 1 EUR on hosted instances; a chat turn reserves 0.10 EUR
+  the session ceiling) and 1.50 EUR on hosted instances; a chat turn reserves 0.10 EUR
   (0.30 EUR with attachments) against the person's budget (`chat_api.py`), and monthly
   caps apply per person and per instance (`ATLAS_USER_MONTHLY_EUR`,
   `ATLAS_GLOBAL_MONTHLY_EUR`). A large task can reach these limits; the turn then closes
-  with an explanation, and the file may not be delivered.
+  with an explanation, and delivers what it made with its real state. Calls made at the
+  same time count one by one towards the 40.
 - **Latency.** Checks, refusals and repairs add time to Work turns: a refused file costs
   another writing call and another publication. The router adds a bounded call to every
   chat turn.
@@ -512,7 +556,7 @@ for more than it does.
 - **Switches that exist but are off.** `ATLAS_USE_GATE`, `ATLAS_GROUNDING`,
   `ATLAS_UNSOURCED_DETAILS`, `ATLAS_SOURCE_FAITHFULNESS`, `ATLAS_DOCUMENT_WORK`,
   `ATLAS_CHAT_STATE`, `ATLAS_CHAT_RECALL` are off on hosted instances;
-  `ATLAS_SKILLS_ENABLED` and `ATLAS_CHAT_CONTEXT` are on in staging only. Their code is
+  `ATLAS_CHAT_CONTEXT` is on in staging only. Their code is
   documented here and in its modules so that it is not mistaken for active behaviour.
 
 ## 6. Where to look
@@ -529,6 +573,8 @@ for more than it does.
 | Checks on files | `services/orchestrator/deliverable_check.py`, `expectations.py` | [31-expectations-ledger.md](31-expectations-ledger.md) |
 | Checks on answers | `services/orchestrator/constraints/`, `number_provenance.py`, `answer_numbers.py`, `handoff_review.py`, `invisible_review.py` | [33-request-constraints.md](33-request-constraints.md) |
 | Use instruments | `services/orchestrator/use_tools.py`, `use_evidence.py` | |
+| Examiner | `services/orchestrator/examiner.py`, `examiner_turn.py`, `examiner_govern.py` | |
+| Supervisor and led projects | `services/retrieval/project_supervision.py`, `project_lead.py`, `project_stages.py`, `services/orchestrator/critic.py` | |
 | Context | `packages/session_context.py`, `packages/chat_context.py`, `services/orchestrator/context_trim.py` | [36-context-management.md](36-context-management.md) |
 | Skills | `skills/*/SKILL.md`, `services/orchestrator/skill_tools.py` | |
 | Switches | `infra/instances/common.env`, `staging.env`, `production.env`, `services/orchestrator/experiments.py` | |
