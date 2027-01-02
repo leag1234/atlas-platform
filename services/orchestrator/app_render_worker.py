@@ -19,6 +19,7 @@ import json
 import mimetypes
 import os
 import sys
+import tempfile
 import time
 from contextlib import suppress
 from typing import Any
@@ -785,6 +786,52 @@ def unpack(
     return document, files
 
 
+def from_disk(
+    browser: Any, document: bytes, beside: dict[str, tuple[str, bytes]], load_ms: int
+) -> dict[str, Any]:
+    """The page opened from its folder, as a double-click on the file does.
+
+    Served from an address, a page may load what a browser refuses to a file
+    (a module, a fetched data file): it worked in every trial and stayed empty
+    at the person's. Returns what the browser reported and the number of
+    controls the page shows.
+    """
+    reported: list[str] = []
+
+    def note(text: object) -> None:
+        line = short(text)
+        if line not in reported and len(reported) < 5:
+            reported.append(line)
+
+    with tempfile.TemporaryDirectory() as folder:
+        root = os.path.realpath(folder)
+        for name, content in {"app.html": ("", document), **beside}.items():
+            place = os.path.realpath(os.path.join(root, name))
+            if not place.startswith(root + os.sep):
+                continue
+            os.makedirs(os.path.dirname(place), exist_ok=True)
+            with open(place, "wb") as file:
+                file.write(content[1])
+        context = browser.new_context(viewport={"width": 1024, "height": 768})
+        try:
+            page = context.new_page()
+            page.on("pageerror", note)
+            page.on(
+                "console",
+                lambda line: note(line.text) if line.type == "error" else None,
+            )
+            page.on("dialog", lambda opened: opened.accept())
+            page.goto("file://" + root + "/app.html", timeout=load_ms)
+            page.wait_for_timeout(USE_SETTLE_MS)
+            shown = page.evaluate(CONTROLS, CONTROL_LIMITS)
+            return {
+                "controls": len(shown["list"]),
+                "errors": [line.replace(root, "") for line in reported],
+            }
+        finally:
+            context.close()
+
+
 def seen(locator: Any) -> bool:
     try:
         return bool(locator.is_visible())
@@ -1034,9 +1081,18 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
             loaded = False
             errors.append({"step": 0, "message": "not_loaded: " + short(error)})
         emit({"stage": "loaded"})
+        first = observe()
         reports: list[dict[str, Any]] = [
-            {"step": 0, "action": "open", "ok": loaded, "state": observe()}
+            {"step": 0, "action": "open", "ok": loaded, "state": first}
         ]
+        # Only what differs is told: an error the trial shows too is there.
+        disk: dict[str, Any] = {}
+        if loaded and beside:
+            with suppress(Error, OSError):
+                disk = from_disk(browser, document, beside, load_ms)
+                known = {item["message"] for item in errors}
+                known |= {line["text"] for line in console_lines}
+                disk["errors"] = [e for e in disk["errors"] if e not in known]
         for number, step in enumerate(steps, 1):
             at["step"] = number
             action = str(step.get("action") or "")
@@ -1132,6 +1188,8 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
         "downloads": downloads,
         "ms": int((time.monotonic() - started) * 1000),
     }
+    if disk.get("errors"):
+        result["opened_by_double_click"] = disk
     if "console" in read:
         result["console"] = console_lines
     if picture:

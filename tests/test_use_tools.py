@@ -762,6 +762,36 @@ class AppSteps(unittest.IsolatedAsyncioTestCase):
         plain = await app_render.use(SKETCH.encode(), steps[:1], read)
         self.assertNotIn("drawn", plain["steps"][1]["state"])
 
+    async def test_a_page_that_only_works_from_a_server_is_told(self) -> None:
+        from services.orchestrator.examiner_observe import describe_app
+
+        page = (
+            "<!DOCTYPE html><title>Shelf</title><p>Shelf</p>"
+            '<script {kind} src="parts/list.js"></script>'
+        )
+        script = (
+            b"const b = document.createElement('button');"
+            b"b.textContent = 'Add a book'; document.body.append(b);"
+        )
+        told = {}
+        for kind in ('type="module"', "defer"):
+            result = await app_render.use(
+                page.replace("{kind}", kind).encode(),
+                [dict(action="click", target="Add a book", value=None)],
+                [*use_tools.READ_ALL],
+                beside={"parts/list.js": script},
+            )
+            self.assertTrue(result["steps"][1]["ok"])
+            told[kind] = result
+        alone = told['type="module"']["opened_by_double_click"]
+        self.assertEqual(alone["controls"], 0)
+        self.assertIn("parts/list.js", alone["errors"][0])
+        self.assertIn(
+            "OPENED BY DOUBLE-CLICK",
+            describe_app("shelf.html", told['type="module"'], asked=[]),
+        )
+        self.assertNotIn("opened_by_double_click", told["defer"])
+
     async def test_controls_without_a_label_are_named_and_used(self) -> None:
         steps = [
             {"action": action, "target": target, "value": value}
