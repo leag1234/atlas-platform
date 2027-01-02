@@ -141,6 +141,7 @@ from packages import privacy
 from services.orchestrator import examiner, examiner_store
 from services.orchestrator import refused_files as refusing
 from services.orchestrator.examiner import (
+    AS_IT_IS,
     REFUSED,
     Delivered,
     Exam,
@@ -162,6 +163,7 @@ from services.orchestrator.examiner_turn import (
     changed_versions,
     current,
     governing,
+    held_files,
     log_event,
     refused_files,
 )
@@ -1075,6 +1077,8 @@ class Governed(Examination):
         files.extend(changed_versions(self.collector, named, self.turn))
         named = {file.name for file in files}
         files.extend(refused_files(self.collector, named, self.turn))
+        named = {file.name for file in files}
+        files.extend(held_files(self.collector, named, self.turn))
         return files
 
     async def files_now(self, tools: Any) -> list[Delivered]:
@@ -2048,7 +2052,7 @@ class Governed(Examination):
         if not self.available or not files or cost_left < MIN_EXAMINE_EUR:
             return
         asks = getattr(tools, "approvals_unattended", False) is not True and any(
-            file.state for file in received(files)
+            file.state not in {"", AS_IT_IS} for file in received(files)
         )
         seconds -= min(REPLY_SECONDS, seconds / 3) + (
             min(APPROVAL_SECONDS, seconds * APPROVAL_SHARE) if asks else 0.0
@@ -2312,7 +2316,8 @@ class Governed(Examination):
         return [
             file
             for file in received(best.files)
-            if (
+            if file.state != AS_IT_IS
+            and (
                 now[file.name] != file.content
                 if file.name in now
                 else hashlib.sha256(file.content).hexdigest() not in held

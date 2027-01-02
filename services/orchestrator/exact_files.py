@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 from pathlib import PurePosixPath
 import time
 from typing import Any
@@ -31,6 +32,7 @@ from typing import Any
 from packages import file_archive
 from services.orchestrator import file_versions, use_evidence
 
+log = logging.getLogger(__name__)
 ARCHIVE = ".zip"
 MAX_FILES = 200
 NAMES_SAID = 40
@@ -56,7 +58,9 @@ UNKNOWN = (
 SEVERAL = "ambiguous_project_file: {name} names several files: {names}. Give one path."
 GIVEN = (
     "Nothing was published: the project already holds this exactly as it is. The answer "
-    "is given the link to its current version by the application; do not write it again."
+    "is given the link to its current version by the application; do not write it again. "
+    "When nothing else is asked, the work is done: write the answer, and say that "
+    "nothing had to change."
 )
 FROM_WORKSPACE = (
     "The archive holds each file byte for byte under its path; these come from the "
@@ -171,8 +175,14 @@ def _one(name: str, files: dict[str, dict[str, Any]]) -> dict[str, Any]:
     )
 
 
-def _give(tools: Any, files: list[dict[str, Any]]) -> dict[str, Any]:
-    """Link files as they are: the answer names each once (file_states.lines)."""
+async def _give(
+    tools: Any, files: list[dict[str, Any]], deadline: float
+) -> dict[str, Any]:
+    """Link files as they are: the answer names each once (file_states.lines),
+    and who examines the turn reads them like what it delivers."""
+    from services.orchestrator import examiner_turn
+    from services.retrieval.project_identity import ProjectError
+
     given = getattr(tools, "given_files", None)
     if not isinstance(given, list):
         given = tools.given_files = []
@@ -182,8 +192,16 @@ def _give(tools: Any, files: list[dict[str, Any]]) -> dict[str, Any]:
             file_id=str(file["file_id"]),
             file_version_id=str(file["version_id"]),
         )
-        if entry not in given:
-            given.append(entry)
+        if entry in given:
+            continue
+        given.append(entry)
+        if examiner_turn.current.get() is not None:
+            try:
+                raw = await _bytes(tools, file, deadline)
+            except (ProjectError, TimeoutError, OSError) as error:
+                log.warning("given_file_unread error=%s", type(error).__name__)
+            else:
+                examiner_turn.held(entry["path"], raw)
     return dict(
         given=[str(file["relative_path"]) for file in files],
         note=GIVEN,
@@ -256,7 +274,9 @@ async def _publish_written(
     ]
     if len(results) == 1 and not held:
         return results[0]
-    return dict(published=results, **(_give(tools, held) if held else {}))
+    return dict(
+        published=results, **(await _give(tools, held, deadline) if held else {})
+    )
 
 
 async def _archive(tools: Any, files: list[dict[str, Any]], deadline: float) -> bytes:
@@ -305,7 +325,7 @@ async def publish(tools: Any, value: dict[str, Any], timeout: float) -> dict[str
         if written and (ready or path.suffix.lower() != ARCHIVE):
             return await _publish_written(tools, files, deadline)
         if path.suffix.lower() != ARCHIVE:
-            return _give(tools, files)
+            return await _give(tools, files, deadline)
         path = documents.deliverable_path(str(path))
         raw = await _archive(tools, files, deadline)
     if len(raw) > UPLOAD_CEILING:
@@ -318,7 +338,7 @@ async def publish(tools: Any, value: dict[str, Any], timeout: float) -> dict[str
     same = existing.get(f"{folder['id']}/{path}")
     if same is not None and same.get("sha256") == document.sha256:
         # The same files asked again: the archive is already there.
-        return _give(tools, [same])
+        return await _give(tools, [same], deadline)
     delivery = await documents.deliver(
         tools, document, path, folder, existing, "created", [], deadline
     )

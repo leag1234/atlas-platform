@@ -289,6 +289,24 @@ class CurrentVersionTests(FileVersionsTests):
         self.assertIn("deliverable", mine, mine)
         self.assertIn("unknown_project_file", theirs["error"])
 
+    def test_a_file_given_as_it_is_reaches_who_examines_the_turn(self) -> None:
+        from services.orchestrator import examiner_turn
+
+        self.four()
+        collector = examiner_turn.Collector()
+        token = examiner_turn.current.set(collector)
+        try:
+            _, (reply,) = self.turn_of(self.first, self.given("x.md", "tides.csv"))
+        finally:
+            examiner_turn.current.reset(token)
+        self.assertEqual(reply["given"], ["tides.csv"])
+        self.assertIn("the work is done", reply["note"])
+        self.assertEqual(collector.held, {"tides.csv": TIDES.encode()})
+        (held,) = examiner_turn.held_files(collector, set(), 2)
+        self.assertEqual((held.name, held.state), ("tides.csv", "as_it_is"))
+        # Changed since in the same turn: its new version is the one read.
+        self.assertEqual(examiner_turn.held_files(collector, {"tides.csv"}, 2), [])
+
     def test_a_file_the_turn_wrote_is_given_by_its_path(self) -> None:
         """No archive is asked for: the person gets the file itself."""
         page = "<!DOCTYPE html><html lang='en'><body><p>Moorings</p></body></html>\n"

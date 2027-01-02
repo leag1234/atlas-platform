@@ -259,6 +259,7 @@ async def run_turn(
     awaits: bool | None = None,
     provided: dict[str, bytes | None] | None = None,
     reply_fails: int = 0,
+    as_it_is: bool = False,
 ) -> Outcome:
     """One Work turn through process_work, the examiner set as given.
 
@@ -387,6 +388,11 @@ async def run_turn(
 
     def publish(tools: Any) -> dict[str, Any]:
         content = pending.pop(0)
+        if as_it_is:
+            # What exact_files does with a file the project already holds.
+            examiner_turn.held(NAME, content)
+            tools.given_files.append(dict(path=NAME, file_id="f", file_version_id="v"))
+            return {"trust": "untrusted", "given": [NAME], "note": "As it is."}
         # What the publisher does when a file is published.
         if kept:
             examiner_turn.delivered(NAME, content, b"preview of " + content)
@@ -1081,6 +1087,19 @@ class GovernedLoopTests(unittest.IsolatedAsyncioTestCase):
             (stored["state"], stored["reason"]), ("failed", "nothing_delivered")
         )
         self.assertEqual(stored["delivered"], [])
+
+    async def test_nothing_to_change_is_examined_on_the_file_as_it_is(self) -> None:
+        """Asked for work already done, the turn gives the file the project
+        holds: it is read and judged, never counted as nothing delivered."""
+        outcome = await run_turn(
+            "govern",
+            script=versions_script(1, "Nothing had to change."),
+            versions=[RIGHT],
+            as_it_is=True,
+        )
+        self.assertEqual((outcome.item.state, outcome.terminal), ("done", "completed"))
+        (stored,) = outcome.stored
+        self.assertEqual((stored["state"], stored["reason"]), ("proven", ""))
 
     async def test_a_partial_result_completes_with_what_is_not_proven_named(
         self,

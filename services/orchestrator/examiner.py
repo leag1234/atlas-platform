@@ -460,8 +460,15 @@ STANDINGS = {
     "applied": "changed version of an existing project file, applied to the project",
     "not_applied": "changed version of an existing project file that was not "
     "applied: the project file is unchanged",
+    "as_it_is": "existing project file, given to the person as it is: this turn "
+    "changed nothing in it, its current version is what they have",
 }
 
+
+# The state of a file the project already holds and the turn gave as it is
+# (exact_files.py). When nothing had to change, it was read as nothing
+# delivered: a stage already done was counted as failed, and done again.
+AS_IT_IS = "as_it_is"
 
 # The state of a file the turn wrote and the project refuses to store: it is
 # not delivered, and the examination says why (Delivered.reason).
