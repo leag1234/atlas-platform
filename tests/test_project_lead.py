@@ -26,6 +26,7 @@ from services.orchestrator import project_supervisor as supervisor
 from services.retrieval import project_lead as lead
 from services.retrieval import project_stages as stages
 from services.retrieval import project_supervision as supervision
+from services.retrieval import project_versions
 from services.retrieval.project_activity import clock
 from services.retrieval.project_files import ProjectFiles
 from services.retrieval.project_scoped_api import store
@@ -478,6 +479,36 @@ class MaterialTests(WaitingChangesTests):
         self.assertEqual(len(self.stored("tides.csv")), 2)
         self.assertEqual(self.one(item).json()["state"], "allowed")
 
+    def test_a_review_reads_every_delivered_file(self) -> None:
+        # Cut to the twelve latest, a complete project was sent back for the
+        # files the review had not been given.
+        names = [f"card-{number:02}.txt" for number in range(20)]
+        for name in names:
+            self.written(name, name)
+        with psycopg.connect(self.admin_dsn) as db:
+            db.execute(
+                "UPDATE atlas_projects.resources SET private=%s WHERE kind='turn' AND id=%s",
+                (Jsonb(dict(request=dict(model=PROFILES[0]))), self.turn_id),
+            )
+        job = dict(
+            conversation_id=self.first["conversation"],
+            turn_id=self.turn_id,
+            own=[],
+            held=[],
+        )
+        with store(self.app_dsn).scope(
+            self.identity("editor"), self.org, self.project
+        ) as scope:
+            with (
+                patch.object(lead, "grant"),
+                patch.object(ProjectFiles, "listing", lambda *_: []),
+            ):
+                read = lead.material(scope, job)
+            turn = project_versions.delivered(scope, self.first["conversation"])
+        assert read is not None
+        self.assertLessEqual(set(names), {file["name"] for file in read["files"]})
+        self.assertEqual(len(turn), project_versions.FILES)
+
 
 class RunnerTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
@@ -511,6 +542,23 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             ],
             completed=True,
         )
+
+    async def test_a_file_too_large_to_open_is_named_never_missing(self) -> None:
+        self.job["files"] = [
+            dict(name="a.txt", size_bytes=3),
+            dict(name="film.bin", size_bytes=runner.HELD_BYTES),
+            dict(name="b.txt", size_bytes=3),
+        ]
+        opened, left = runner.held(self.job)
+        self.assertEqual([file["name"] for file in opened], ["a.txt", "b.txt"])
+        self.assertEqual(left, ["film.bin"])
+        with (
+            patch.object(runner, "files_of", AsyncMock(return_value=[])),
+            patch.object(critic, "review", AsyncMock(return_value=self.report)) as read,
+        ):
+            await runner.look(self.job)
+        assert read.await_args is not None
+        self.assertIn("film.bin", read.await_args.args[0])
 
     async def test_only_what_stands_is_recorded_until_a_turn_is_due(self) -> None:
         jobs = [dict(self.job), dict(job="turn")]

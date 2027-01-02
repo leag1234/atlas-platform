@@ -101,13 +101,17 @@ def placed(files: ProjectFiles, items: list[dict[str, Any]]) -> list[dict[str, A
     return found
 
 
-def delivered(scope: Scope, conversation: str) -> list[dict[str, Any]]:
+def delivered(
+    scope: Scope, conversation: str, every: bool = False
+) -> list[dict[str, Any]]:
     """The files this conversation delivered or changed, the most recent
     first, each with its versions, oldest first, and what was proposed over it
-    here and never applied. A failure costs the turn this list, nothing else."""
+    here and never applied. A failure costs the turn this list, nothing else.
+    every: all of them, for who judges what was delivered, where a file left
+    out reads as a file that is missing."""
     try:
         with scope.db.transaction():
-            return _Versions(scope, conversation).files_delivered()
+            return _Versions(scope, conversation).files_delivered(every)
     except Exception as error:  # noqa: BLE001 - the turn works without the list
         log.warning(
             json.dumps({"event": "file_versions_unread", "error": type(error).__name__})
@@ -124,7 +128,7 @@ class _Versions:
     def rows(self, query: str, *values: Any) -> list[dict[str, Any]]:
         return list(self.scope.db.execute(query, (*self.key, *values)).fetchall())
 
-    def files_delivered(self) -> list[dict[str, Any]]:
+    def files_delivered(self, every: bool = False) -> list[dict[str, Any]]:
         sessions = [
             str(row["id"])
             for row in self.rows(
@@ -173,7 +177,7 @@ class _Versions:
         found: list[dict[str, Any]] = []
         size = 0
         for identifier in sorted(touched, key=lambda i: touched[i], reverse=True):
-            if len(found) == FILES:
+            if len(found) == FILES and not every:
                 break
             try:
                 file = self.file(identifier, set(sessions), turns)
@@ -183,7 +187,7 @@ class _Versions:
                     raise
                 continue
             size += len(json.dumps(file).encode())
-            if size > ANSWER_BYTES:
+            if size > ANSWER_BYTES and not every:
                 break
             found.append(file)
         return found
