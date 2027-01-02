@@ -17,13 +17,15 @@ from services.orchestrator.code_tools import wait_for_approval
 from services.orchestrator.work_save import (
     archive_files,
     base_workspace_paths,
+    changed,
     enabled,
-    parse_patch,
     save_modified_files,
     save_new_files,
     save_turn_files,
     skip_reason,
 )
+
+from patch_changes import listed
 
 PATCH = """diff --git a/folder-a/new.py b/folder-a/new.py
 new file mode 100644
@@ -90,7 +92,7 @@ class FakeWorkspace:
         self.invocations.append((action, args))
         if action == "export":
             return {
-                "patch": self.patch,
+                "changes": listed(self.patch),
                 "archive": make_archive(self.files),
             }
         raise AssertionError(action)
@@ -209,13 +211,13 @@ class ParsePatchTests(unittest.TestCase):
             "index 1111111..2222222 100644\n--- a/folder-a/data.csv\n"
             "+++ b/folder-a/data.csv\nGIT binary patch\n"
         )
-        new, modified, binary = parse_patch(patch)
+        new, modified, binary = changed({"changes": listed(patch)})
         self.assertEqual(new, ["folder-a/chart.png"])
         self.assertEqual(modified, ["folder-a/data.csv"])
         self.assertEqual(binary, {"folder-a/chart.png", "folder-a/data.csv"})
 
     def test_new_modified_and_binary(self) -> None:
-        new, modified, binary = parse_patch(PATCH)
+        new, modified, binary = changed({"changes": listed(PATCH)})
         self.assertEqual(
             new,
             [
@@ -469,7 +471,7 @@ class SaveNewFilesTests(unittest.IsolatedAsyncioTestCase):
             "diff --git a/repo b/repo\nnew file mode 160000\n"
             "--- /dev/null\n+++ b/repo\n@@ -0,0 +1 @@\n+Subproject commit abc\n"
         )
-        new, _, _ = parse_patch(patch)
+        new, _, _ = changed({"changes": listed(patch)})
         self.assertEqual(new, ["repo/"])
 
     async def test_base_file_new_mode_is_not_saved(self) -> None:
@@ -932,7 +934,7 @@ class FreshRevisionAndRefusalTests(unittest.IsolatedAsyncioTestCase):
                 self, action: str, args: Any, timeout: float
             ) -> dict[str, Any]:
                 return {
-                    "patch": patch,
+                    "changes": listed(patch),
                     "archive": b64.b64encode(raw.getvalue()).decode(),
                 }
 

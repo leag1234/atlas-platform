@@ -31,6 +31,7 @@ from services.orchestrator.chat_schema import ChatRequest
 from services.orchestrator.code_tools import CodeTools, WorkTools, declarations
 from services.orchestrator.code_verification import annotate, explicit_tests
 from services.orchestrator.document_stream import DocumentWriter
+from services.orchestrator.work_save import SOURCES
 from services.orchestrator.code_workspace import (
     Audit,
     Workspace,
@@ -1007,7 +1008,7 @@ async def process_code(request: ChatRequest, item: Interaction) -> None:
                 item.erreurs.append(result.reason)
             exported = await workspace.invoke(
                 "export",
-                {"baseline": metadata["baseline"]},
+                {"baseline": metadata["baseline"], **SOURCES},
                 min(60, max(0.1, limits.wall_clock - (time.monotonic() - started))),
             )
             if exported.get("error"):
@@ -1017,7 +1018,10 @@ async def process_code(request: ChatRequest, item: Interaction) -> None:
                 await terminal.initialize()
                 for filename, content in (
                     ("workspace.tar.gz", base64.b64decode(exported["archive"])),
-                    ("changes.patch", exported["patch"].encode()),
+                    (
+                        "changes.patch",
+                        exported["patch"].encode("utf-8", "surrogateescape"),
+                    ),
                 ):
                     path = await terminal.upload_generated(
                         filename, content or b"\n", 30, max_bytes=220 * 1024 * 1024

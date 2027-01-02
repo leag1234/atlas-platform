@@ -107,6 +107,9 @@ def git(root: Path, *args: str, raw: bool = False) -> str:
         capture_output=True,
         timeout=30,
         text=True,
+        # A file in an older encoding keeps its exact bytes: refused, it lost the
+        # whole work of the turn (2027-01-02).
+        errors="surrogateescape",
     )
     if result.returncode:
         raise ValueError("workspace_git_operation_failed")
@@ -129,6 +132,59 @@ def installed(root: Path, names: set[str]) -> set[str]:
         if ".git" in directories:
             directories.remove(".git")
     return found
+
+
+def followed(root: Path, baseline: str, path: str) -> bool:
+    """Whether the workspace started with files in this folder."""
+    listed = git(root, "ls-tree", "-r", "-z", baseline, "--", path)
+    return any(
+        entry and not entry.startswith("160000 ") for entry in listed.split("\0")
+    )
+
+
+def repositories(root: Path, baseline: str) -> set[str]:
+    """The folders that are Git repositories of their own, outermost only, save
+    those whose files the workspace started with. Git says nothing of what is in
+    one, and refuses a whole listing for one without a commit or for a folder named
+    inside it."""
+    found = set()
+    for parent, directories, files in os.walk(root, followlinks=False):
+        here = Path(parent)
+        if here != root and ".git" in {*directories, *files}:
+            name = str(here.relative_to(root))
+            if not followed(root, baseline, name):
+                found.add(name)
+                directories.clear()
+        if ".git" in directories:
+            directories.remove(".git")
+    return found
+
+
+def changes(root: Path, baseline: str, scope: list[str]) -> list[dict[str, Any]]:
+    """Every file added, changed or removed since the baseline: named by Git itself,
+    one field each. Read from the text of a diff, a name with a space or an accent
+    was not recognised, and its file was never saved (2027-01-02)."""
+
+    def fields(form: str) -> list[str]:
+        return git(
+            root,
+            "diff",
+            form,
+            "--no-renames",
+            "--no-ext-diff",
+            "-z",
+            baseline,
+            "--",
+            *scope,
+            raw=True,
+        ).split("\0")
+
+    listed, counted = fields("--name-status"), fields("--numstat")
+    binary = {line[4:] for line in counted if line.startswith("-\t-\t")}
+    return [
+        {"path": path, "status": status, "binary": path in binary}
+        for status, path in zip(listed[::2], listed[1::2])
+    ]
 
 
 def existing(root: Path, name: str) -> Path:
@@ -231,7 +287,6 @@ def command(root: Path, text: str, timeout: float, memory_mb: int) -> dict[str, 
                 for key, value in os.environ.items()
                 if key
                 in {
-                    "PIP_USER",
                     "PIP_CACHE_DIR",
                     "npm_config_prefix",
                     "npm_config_cache",
@@ -499,7 +554,11 @@ def perform(root: Path, action: str, args: dict[str, Any]) -> dict[str, Any]:
         # writes some) refused the whole export, and the work was lost.
         saves = "without" in args
         left = installed(root, set(args.get("without") or ())) if saves else set()
-        scope = [".", *(f":(exclude,literal){path}" for path in sorted(left))]
+        if args.get("tracked") is True:
+            # A repository may hold a folder of this name itself: it stays.
+            left = {path for path in left if not followed(root, baseline, path)}
+        own = repositories(root, baseline)
+        scope = [".", *(f":(exclude,literal){path}" for path in sorted(left | own))]
         git(root, "add", "--force", "-N", "--all", "--", *scope)
         patch = git(
             root,
@@ -529,9 +588,12 @@ def perform(root: Path, action: str, args: dict[str, Any]) -> dict[str, Any]:
                     path = Path(parent) / name
                     mode = path.lstat().st_mode
                     if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
-                        if saves:
+                        if saves and args.get("tracked") is not True:
                             continue
-                        raise ValueError("export_links_or_special_files_rejected")
+                        raise ValueError(
+                            "export_links_or_special_files_rejected: "
+                            + str(path.relative_to(root))[:200]
+                        )
                     size += path.stat().st_size if path.is_file() else 0
                     count += 1
                     if size > MAX_BYTES or count > MAX_FILES:
@@ -544,6 +606,11 @@ def perform(root: Path, action: str, args: dict[str, Any]) -> dict[str, Any]:
         return {
             "archive": base64.b64encode(archive_bytes.getvalue()).decode(),
             "patch": patch or "\n",
+            "changes": changes(root, baseline, scope)
+            + [
+                {"path": path + "/", "status": "A", "binary": False}
+                for path in sorted(own)
+            ],
         }
     raise ValueError("unknown_code_tool")
 

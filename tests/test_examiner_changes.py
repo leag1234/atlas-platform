@@ -48,6 +48,7 @@ from services.orchestrator.loop import (
 from services.orchestrator.terminal_client import ProjectPublisher, VerifiedDocument
 from services.retrieval.project_files import stored_preview
 from services.retrieval.project_identity import ProjectError
+from patch_changes import listed
 import proposals_double
 
 ORG = "123e4567-e89b-12d3-a456-426614174000"
@@ -313,7 +314,10 @@ def space(world: World) -> Any:
 
     async def invoke(action: str, *arguments: Any) -> dict[str, Any]:
         if action == "export":
-            return {"patch": world.patch(), "archive": archive(world.workspace)}
+            return {
+                "changes": listed(world.patch()),
+                "archive": archive(world.workspace),
+            }
         if action == "read_file_bytes":
             content = world.workspace[arguments[0]["path"]]
             return {"content": base64.b64encode(content).decode()}

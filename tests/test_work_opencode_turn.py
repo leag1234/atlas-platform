@@ -271,7 +271,7 @@ class EmitChangesTests(unittest.IsolatedAsyncioTestCase):
             async def invoke(
                 self, action: str, args: dict[str, Any], timeout: float
             ) -> dict[str, Any]:
-                assert action == "export" and args == {"baseline": "a" * 40}
+                assert action == "export" and args["baseline"] == "a" * 40
                 return {"patch": "diff --git a/x.py b/x.py\n", "archive": ""}
 
         class Tools:

@@ -36,11 +36,10 @@ import io
 import json
 import logging
 import os
-import re
 import tarfile
 import time
 import tomllib
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple
 from uuid import uuid4
@@ -81,6 +80,11 @@ SKIP_PARTS = {
     ".mypy_cache",
     ".ruff_cache",
 }
+# The folders tools fill for themselves. What is published, built elsewhere or
+# handed over goes without them, save one the project itself holds: a link in an
+# installed package refused the whole export (2027-01-02).
+INSTALLED = sorted(SKIP_PARTS - {".git"})
+SOURCES: dict[str, Any] = {"without": INSTALLED, "tracked": True}
 SKIP_SUFFIXES = {".pyc", ".pyo"}
 
 
@@ -88,34 +92,20 @@ def enabled() -> bool:
     return os.environ.get("ATLAS_WORK_SAVE") == "1"
 
 
-def parse_patch(patch: str) -> tuple[list[str], list[str], set[str]]:
-    """Split a git patch into (new paths, modified paths, binary paths)."""
+def changed(exported: Mapping[str, Any]) -> tuple[list[str], list[str], set[str]]:
+    """What the workspace export lists: (new paths, modified paths, binary paths).
+
+    A git repository created inside the workspace ("make a local git repo") is one
+    new entry ending with "/": its files were never saved (staging 2026-11-13), they
+    are expanded from the export archive by nested_repository_files."""
     new: list[str] = []
     modified: list[str] = []
     binary: set[str] = set()
-    for chunk in re.split(r"(?m)^(?=diff --git )", patch):
-        if not chunk.startswith("diff --git "):
-            continue
-        header = chunk.split("\n", 1)[0]
-        match = re.match(r"diff --git a/(\S+) b/(\S+)", header)
-        if not match:
-            continue
-        target = match.group(2)
-        is_binary = "GIT binary patch" in chunk
-        if "new file mode 160000" in chunk:
-            # A git repository created inside the workspace ("make a local git
-            # repo") shows as one gitlink entry, not as its files: its files
-            # were never saved (staging 2026-11-13). They are expanded from
-            # the export archive by nested_repository_files.
-            new.append(target + "/")
-        elif "new file mode" in chunk:
-            new.append(target)
-            if is_binary:
-                binary.add(target)
-        elif target != "/dev/null":
-            modified.append(target)
-            if is_binary:
-                binary.add(target)
+    for change in exported.get("changes") or []:
+        path = str(change["path"])
+        (new if change["status"] == "A" else modified).append(path)
+        if change["binary"]:
+            binary.add(path)
     return new, modified, binary
 
 
@@ -666,14 +656,14 @@ async def _export_and_save_new_files(
     exported = await workspace.invoke(
         "export",
         # A repository's own metadata tells a clone (nested_repository_files).
-        {"baseline": baseline, "without": sorted(SKIP_PARTS - {".git"})},
+        {"baseline": baseline, "without": INSTALLED},
         60,
     )
     if exported.get("error"):
         report["error"] = str(exported["error"])
         return report, {}
     bases = base_workspace_paths(base)
-    new_paths, modified, binary = parse_patch(str(exported.get("patch") or ""))
+    new_paths, modified, binary = changed(exported)
     contents = archive_files(base64.b64decode(exported["archive"], validate=True))
     new_paths = nested_repository_files(new_paths, contents)
     start = workspace_copies.start_state(workspace)
@@ -738,6 +728,12 @@ async def _export_and_save_new_files(
     copies_delivered = only_picture_copies(tools, new_paths, report["modified"])
     kept_by_tools = tool_directories(contents)
     for path in new_paths:
+        if any(ord(mark) < 32 or "\ud800" <= mark <= "\udfff" for mark in path):
+            # Written in an older encoding, or with a line break: no project file
+            # can be named so.
+            shown = path.encode("utf-8", "replace").decode()
+            report["skipped"].append({"path": shown, "reason": "name"})
+            continue
         if use_evidence.harness_file(path):
             # What the instruments wrote while the agent used a file (pages
             # drawn, for example): the harness's, never a project file.

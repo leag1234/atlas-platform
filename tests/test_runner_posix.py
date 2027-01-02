@@ -92,6 +92,18 @@ class PosixRunnerTests(unittest.TestCase):
             self.assertEqual(remote_process.process_identity(123), "7.000001")
         run.assert_not_called()
 
+    def test_space_is_the_limit_whatever_the_number_of_files(self) -> None:
+        with tempfile.TemporaryDirectory(dir="BRAIN") as directory:
+            root = Path(directory)
+            for folder in range(3):
+                (root / str(folder)).mkdir()
+                for number in range(7000):
+                    (root / str(folder) / str(number)).touch()
+            (root / "data").write_bytes(b"x" * 100)
+            (root / "link").symlink_to("data")
+            self.assertFalse(remote_process.over(root, 100))
+            self.assertTrue(remote_process.over(root, 99))
+
     def test_cancel_never_signals_missing_or_reused_pid(self) -> None:
         with tempfile.TemporaryDirectory(dir="BRAIN") as directory:
             root = Path(directory) / "workspace"
