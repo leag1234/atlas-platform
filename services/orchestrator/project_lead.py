@@ -97,12 +97,10 @@ async def look(job: dict[str, Any]) -> tuple[critic.Report | None, str, Decimal]
             for point in job["known"]
         ]
         caller = GatewayCaller(job["model"])
-        # Of the two readers that did not write, the exacting one: the other took
-        # what it was told for proven (four models compared, 2026-12-31).
-        caller.judge_profile, caller.second_profile = (
-            caller.second_profile or caller.judge_profile,
-            caller.judge_profile,
-        )
+        # The examiner's own judge reads and tries; the other reader is the second
+        # witness of each proof. The other way round, a program's review cost 2.14 EUR
+        # for 7 defects shown, against 0.32 and 0.37 EUR for 9 and 6, and a page's 1.08
+        # against 0.27 EUR: each trial reads the whole source again (2027-01-02).
         left = held(job)[1]
         files = await files_of(job)
         instruments.hold(files)

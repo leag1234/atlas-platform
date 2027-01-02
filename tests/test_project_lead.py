@@ -20,7 +20,7 @@ from psycopg.types.json import Jsonb
 
 from packages import privacy
 from packages.profiles import PROFILES
-from services.orchestrator import critic, examiner
+from services.orchestrator import critic, examiner, examiner_turn
 from services.orchestrator import project_lead as runner
 from services.orchestrator import project_supervisor as supervisor
 from services.retrieval import project_lead as lead
@@ -668,6 +668,21 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         files.assert_not_awaited()
         read.assert_not_awaited()
         self.assertEqual(privacy.current(), privacy.STANDARD)
+
+    async def test_the_examiner_s_judge_reads_and_another_model_is_its_witness(
+        self,
+    ) -> None:
+        with (
+            patch.object(runner, "files_of", AsyncMock(return_value=[])),
+            patch.object(critic, "review", AsyncMock(return_value=self.report)) as read,
+        ):
+            await runner.look(self.job)
+        assert read.await_args is not None
+        caller = read.await_args.args[2]
+        self.assertEqual(
+            (caller.judge_profile, caller.second_profile),
+            examiner_turn.independent_profiles(PROFILES[0]),
+        )
 
     async def test_what_fails_is_said_and_the_known_points_are_sent(self) -> None:
         known = [lead.Point.model_validate(point()).model_dump()]
