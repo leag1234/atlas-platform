@@ -1,6 +1,7 @@
 """Standard-library worker sent over stdin/argv to a credential-free container."""
 
 import base64
+import codecs
 import difflib
 import io
 import json
@@ -258,11 +259,34 @@ def workspace_digest(root: Path) -> str:
     return digest.hexdigest()
 
 
+def both_ends(head: bytes, tail: bytes, total: int, cap: int) -> str:
+    """A text of total bytes in cap bytes at most, from its first and last cap bytes:
+    what a long output says first and what it ends with, where a build or a test run
+    names its error. Cut at a line's end where one is near."""
+    if total <= cap:
+        return head.decode("utf-8", "replace")
+    mark = "\n[... {} bytes left out here ...]\n"
+    room = cap - len(mark.format(total))
+    if room < 2:
+        return tail[len(tail) - cap :].decode("utf-8", "replace")
+    half, near = room // 2, room // 8
+    first, last = head[:half], tail[len(tail) - (room - half) :]
+    first = first[: first.rfind(b"\n", half - near) + 1] or first
+    last = last[last.find(b"\n", 0, near) + 1 :]
+    # A character cut in two is left out whole, on both sides.
+    last = last.lstrip(bytes(range(0x80, 0xC0)))
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    shown = decoder.decode(first)
+    kept = len(first) - len(decoder.getstate()[0]) + len(last)
+    return shown + mark.format(total - kept) + last.decode("utf-8", "replace")
+
+
 def command(root: Path, text: str, timeout: float, memory_mb: int) -> dict[str, object]:
     before = workspace_digest(root)
     started = time.monotonic()
-    output = bytearray()
-    truncated = False
+    # Only the two ends are kept while it runs: a command may write for minutes.
+    head, tail = bytearray(), bytearray()
+    total = 0
     timed_out = False
 
     def limits() -> None:
@@ -315,9 +339,10 @@ def command(root: Path, text: str, timeout: float, memory_mb: int) -> dict[str, 
                     if not chunk:
                         selector.unregister(key.fd)
                         continue
-                    remaining = OUTPUT_CAP - len(output)
-                    output.extend(chunk[:remaining])
-                    truncated |= len(chunk) > remaining
+                    total += len(chunk)
+                    head.extend(chunk[: OUTPUT_CAP - len(head)])
+                    tail.extend(chunk)
+                    del tail[: max(0, len(tail) - OUTPUT_CAP)]
         finally:
             # Kill descendants as well, even after a shell exits successfully.
             try:
@@ -329,8 +354,8 @@ def command(root: Path, text: str, timeout: float, memory_mb: int) -> dict[str, 
     return {
         "workspace_changed": before != workspace_digest(root),
         "exit_code": process.returncode,
-        "output": output.decode("utf-8", "replace"),
-        "truncated": truncated,
+        "output": both_ends(bytes(head), bytes(tail), total, OUTPUT_CAP),
+        "truncated": total > OUTPUT_CAP,
         "timed_out": timed_out,
         "elapsed_seconds": round(time.monotonic() - started, 3),
         "timeout_seconds": timeout,
@@ -542,7 +567,8 @@ def perform(root: Path, action: str, args: dict[str, Any]) -> dict[str, Any]:
         return command(
             root,
             args["command"],
-            min(120, max(0.01, float(args.get("timeout_seconds", 30)))),
+            # No ceiling here: the caller knows the time its turn has left.
+            max(0.01, float(args.get("timeout_seconds", 30))),
             min(512, max(32, int(args.get("memory_mb", 512)))),
         )
     if action == "export":

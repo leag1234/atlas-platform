@@ -7585,7 +7585,7 @@ components:
         command_seconds:
           type: integer
           minimum: 1
-          maximum: 120
+          maximum: 1200
         command_memory_bytes:
           type: integer
           minimum: 1

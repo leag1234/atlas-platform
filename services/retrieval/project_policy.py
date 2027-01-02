@@ -38,7 +38,7 @@ class WorkLimits(Closed):
     archive_entries: int = Field(ge=1, le=20000)
     text_tool_bytes: int = Field(ge=1, le=262144)
     command_output_bytes: int = Field(ge=1, le=32768)
-    command_seconds: int = Field(ge=1, le=120)
+    command_seconds: int = Field(ge=1, le=1200)
     command_memory_bytes: int = Field(ge=1, le=536870912)
 
 
