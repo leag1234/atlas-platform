@@ -372,6 +372,19 @@ class CriticTests(unittest.TestCase):
         model = Model([use("Beds"), {"disappoints": []}], {}, "none")
         self.assertFalse(review(model, Browser()).completed)
 
+    def test_a_critic_without_rounds_is_asked_again_for_its_report(self) -> None:
+        look = {"app": {"file": "garden.html", "steps": []}, "trying": "one more"}
+        end = {"works": ["planting"], "disappoints": [], "level": "fair"}
+        # Its six rounds, then one action too many before the report.
+        model, browser = Model([look] * 7 + [end], {}), Browser()
+        report = review(model, browser)
+        self.assertTrue(report.completed)
+        self.assertEqual(report.works, ["planting"])
+        self.assertIn(critic.NOT_A_REPORT, model.sent)
+        # That last action was not run, and it is not asked for ever.
+        self.assertEqual(sum(picture for _, picture in browser.calls), 6)
+        self.assertFalse(review(Model([look] * 9, {}), Browser()).completed)
+
     def test_a_critic_that_cannot_finish_says_nothing_of_the_product(self) -> None:
         class Silent(Model):
             async def complete(self, *_: Any, **__: Any) -> examiner.Reply:

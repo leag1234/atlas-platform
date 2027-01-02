@@ -63,7 +63,8 @@ ACTIONS = """One action per reply, a JSON object:
 {"app": {"file": "<web page>", "fresh": false, "steps": [up to 10 steps]}}  uses a page in a real browser. A step is
    {"action": "click|hold|drag|set|key|reload|wait", "target": "<label or CSS selector, as listed>", "value": ...}.
    wait and hold take milliseconds; drag takes points in percent of the element, 20,80>70,10. The value of a click
-   answers what the page then asks in a dialog ("Ann"; false cancels; OK without one). The page stays open from
+   answers what the page then asks in a dialog ("Ann"; false cancels; OK without one). "set" on a file field takes the
+   name of a file the page saved, or any name with its text in "content". The page stays open from
    one series to the next; "fresh": true opens it as new. You get what each step changed, the sound it played (peak: 0
    is silence, over 1 is distorted), errors, files given, and what the screen looks like after the last step. A
    microphone and a camera are simulated; what the microphone hears is not played.
@@ -166,6 +167,12 @@ EYES = """This is the screen of a product someone just used. In at most 120 word
 empty, cramped, misaligned, unreadable or unfinished, and does it look like a professional product of its kind or like
 an exercise? Only what you see."""
 
+# How often a reader without rounds is asked again for its report.
+REPORT_ASKED = 2
+NOT_A_REPORT = (
+    "[this was not run: no round is left. Send your report now, from what you saw: "
+    '{"works": [...], "disappoints": [...], "level": "..."}]'
+)
 NOT_TRIED = "[nothing was tried yet: a finding needs a result. Try it first]"
 NOT_THE_SAME = (
     "[this does not show what is reported: {why} Do what the report describes, from "
@@ -317,6 +324,11 @@ class Session:
                 "value": None
                 if isinstance(step.get("value"), (list, dict))
                 else step.get("value"),
+                **(
+                    {"content": step["content"][: examiner.GIVEN_FILE]}
+                    if isinstance(step.get("content"), str)
+                    else {}
+                ),
             }
             for step in (given if isinstance(given, list) else [])
             if isinstance(step, dict)
@@ -447,7 +459,9 @@ async def criticise(
             f"{observation}\n[{rounds} rounds left]",
         },
     ]
-    for left in range(rounds, -1, -1):
+    # Its rounds used, a reader may still ask for one more action instead of
+    # reporting: everything it saw was lost, and the project stopped there.
+    for left in [*range(rounds, -1, -1), *[-1] * REPORT_ASKED]:
         value = await session.next(messages)
         if value is None:
             return Report()
@@ -461,8 +475,9 @@ async def criticise(
                 _words(value.get("level"), 400),
                 True,
             )
-        if not left:
-            break
+        if left <= 0:
+            messages.append({"role": "user", "content": NOT_A_REPORT})
+            continue
         result = await session.act(value)
         messages.append(
             {

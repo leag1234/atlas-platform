@@ -20,6 +20,9 @@ log = logging.getLogger(__name__)
 
 FILE_BYTES = 16 * 1024 * 1024
 READS = 4
+# A review that ends without its report says nothing of the work: it is made once
+# more before the project stops for it.
+LOOKS = 2
 # The bytes held for one review. What does not fit is named to it: left out
 # without a word, a file reads as one that was never delivered.
 HELD_BYTES = 192 * 1024 * 1024
@@ -103,15 +106,21 @@ async def look(job: dict[str, Any]) -> tuple[critic.Report | None, str, Decimal]
         left = held(job)[1]
         files = await files_of(job)
         instruments.hold(files)
-        report = await critic.review(
-            job["request"] + (NOT_READ.format(names=", ".join(left)) if left else ""),
-            files,
-            caller,
-            instruments,
-            usage,
-            known or None,
-            job.get("asked") or (),
-        )
+        request = job["request"]
+        if left:
+            request += NOT_READ.format(names=", ".join(left))
+        for _ in range(LOOKS):
+            report = await critic.review(
+                request,
+                files,
+                caller,
+                instruments,
+                usage,
+                known or None,
+                job.get("asked") or (),
+            )
+            if report.completed or usage.failed:
+                break
         failed = usage.failed[-1].cause if usage.failed else "unfinished"
         return report, "" if report.completed else failed, usage.cost_eur
     except Exception as error:  # noqa: BLE001 - said to the person, never raised
