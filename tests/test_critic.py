@@ -43,7 +43,9 @@ class Model:
         if messages[0]["content"] == critic.CRITIC:
             value = self.critic_says.pop(0)
         elif messages[0]["content"] == critic.SUSPECT:
-            value = {"suspects": self.suspects}
+            # What it lists first is its own way to the suspects, nothing more.
+            value = {"kept": [{"thing": "Water", "up": "none"}], "asked": []}
+            value["suspects"] = self.suspects
         elif messages[0]["content"] == critic.SORT:
             value = {"sorted": self.sorted.pop(0) if self.sorted else []}
         elif messages[0]["content"] == critic.UNDO:
