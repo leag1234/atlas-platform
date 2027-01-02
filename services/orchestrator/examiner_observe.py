@@ -862,6 +862,8 @@ def describe_app(
         )
         if step.get("off_screen"):
             result += OFF_SCREEN
+        if (shown := step.get("field_shows")) is not None:
+            result += f"; ONCE TYPED, the field shows {shown!r}"
         block = [f"step {step.get('step')}: {_clip(action, STEP_HEAD)}: {result}"]
         now = step.get("state")
         readable = isinstance(now, dict) and not now.get("error")

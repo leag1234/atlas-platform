@@ -606,6 +606,14 @@ class LocatorOrderTests(unittest.TestCase):
             ],
             "text_partial",
         )
+        # One word alone is a name before it is a tag of the page.
+        self.assertEqual(
+            app_render_worker.use_locator(both, "Label", "set")[1], "label"
+        )
+        tag = FakePage({"selector", "label_partial"})
+        self.assertEqual(
+            app_render_worker.use_locator(tag, "canvas", "click")[1], "selector"
+        )
         self.assertEqual(
             app_render_worker.use_locator(FakePage(set()), "x", "click"), (None, "")
         )
@@ -761,6 +769,50 @@ class AppSteps(unittest.IsolatedAsyncioTestCase):
         # The one who writes the page is not charged the time it takes.
         plain = await app_render.use(SKETCH.encode(), steps[:1], read)
         self.assertNotIn("drawn", plain["steps"][1]["state"])
+
+    async def test_a_field_is_typed_and_a_file_is_picked(self) -> None:
+        from services.orchestrator.examiner_observe import describe_app
+
+        page = """<!DOCTYPE html><title>Seed trays</title>
+<label>Rows <input id="rows" type="number" value="20"></label>
+<label>Label <input id="label"></label>
+<button id="keep">Keep</button><label>Open <input id="open" type="file"></label>
+<p id="told"></p><script>
+const rows = document.getElementById('rows'), told = document.getElementById('told');
+rows.oninput = () => { rows.value = Math.max(30, Number(rows.value)); };
+document.getElementById('keep').onclick = () => {
+  const link = document.createElement('a'); link.download = 'trays.json';
+  link.href = URL.createObjectURL(new Blob([document.getElementById('label').value]));
+  link.click();
+};
+document.getElementById('open').onchange = async (event) => {
+  const file = event.target.files[0]; told.textContent = file.name + ': ' + await file.text();
+};
+</script>"""
+        steps: list[dict[str, Any]] = [
+            dict(action="set", target="Rows", value=75),
+            dict(action="set", target="Label", value="Basil"),
+            dict(action="click", target="Keep", value=None),
+            dict(action="set", target="Open", value="trays.json"),
+            dict(action="set", target="Open", value="old/first.json"),
+            dict(action="set", target="Open", value="absent.json"),
+        ]
+        result = await app_render.use(
+            page.encode(),
+            steps,
+            [*use_tools.READ_ALL],
+            beside={"old/first.json": b"Mint"},
+        )
+        typed, label, _, again, earlier, absent = result["steps"][1:]
+        # The 7 became 30 before the 5 came.
+        self.assertEqual(typed["field_shows"], "305")
+        self.assertNotIn("field_shows", label)
+        self.assertIn("trays.json: Basil", again["state"]["text"])
+        self.assertIn("first.json: Mint", earlier["state"]["text"])
+        self.assertFalse(absent["ok"])
+        self.assertIn("trays.json", absent["error"])
+        told = describe_app("trays.html", result, asked=steps)
+        self.assertIn("the field shows '305'", told)
 
     async def test_a_page_that_only_works_from_a_server_is_told(self) -> None:
         from services.orchestrator.examiner_observe import describe_app
