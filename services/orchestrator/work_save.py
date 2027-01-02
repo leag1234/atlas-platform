@@ -302,6 +302,17 @@ def base_workspace_paths(base: Any) -> set[str]:
     return paths
 
 
+def base_places(base: Any) -> dict[str, str]:
+    """Where the session's base files lie in the workspace, by project path."""
+    places: dict[str, str] = {}
+    for entry in base or []:
+        if isinstance(entry, dict) and entry.get("folder_id"):
+            relative = str(entry.get("relative_path") or "")
+            if relative:
+                places.setdefault(relative, f"{entry['folder_id']}/{relative}")
+    return places
+
+
 async def project_file_paths(
     execution: Any, folder_id: str | None = None
 ) -> dict[str, dict[str, Any]]:

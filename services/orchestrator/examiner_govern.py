@@ -160,6 +160,7 @@ from services.orchestrator.examiner_turn import (
     Examination,
     ProductInstruments,
     budget,
+    base_places,
     changed_versions,
     current,
     governing,
@@ -876,6 +877,8 @@ class Governed(Examination):
         # Project files changed in the workspace, as read before the last
         # examination: their workspace path, by project path.
         self.places: dict[str, str] = {}
+        # The same for every file of the workspace, one already delivered too.
+        self.where: dict[str, str] = {}
         self.in_place: list[Delivered] = []
         self.fresh: set[str] = set()
         # The workspace could not be read: what it holds is not known.
@@ -1112,6 +1115,7 @@ class Governed(Examination):
         self.spent("workspace", time.monotonic() - started)
         for state, found in (("proposed", changes), ("", new)):
             for workspace_path, name, content in found:
+                self.where[name] = workspace_path
                 if name in named:
                     continue
                 named.add(name)
@@ -1734,6 +1738,7 @@ class Governed(Examination):
                         getattr(tools, "workspace", None),
                         verification=getattr(tools, "verification", None),
                     )
+                self.instruments.hold(files, {**base_places(tools), **self.where})
                 observing = time.monotonic()
                 bound = min(OBSERVE_SECONDS, seconds / 3)
                 # What the person provided is read beside the observation,
