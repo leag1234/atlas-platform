@@ -52,8 +52,10 @@ READERS = 3
 CRITIC_SECONDS = 600.0
 PROOF_SECONDS = 300.0
 RESULT_CHARACTERS = 9000
+# Of an action's time, what placing the files and the container itself take.
+RUN_ROOM = 10.0
 # What was done to show a defect, kept to be done again; longer, it is found anew.
-REPLAY_CHARACTERS = 1200
+REPLAY_CHARACTERS = 6000
 WITNESS_TOKENS = 3000
 READ_BY: tuple[examiner.Role, ...] = ("judge", "audit")
 SOURCE_CHARACTERS = 100_000
@@ -76,6 +78,12 @@ ACTIONS = """One action per reply, a JSON object:
    microphone and a camera are simulated; what the microphone hears is not played.
 {"what_if": {"file": "<workbook>", "set": [{"sheet": "...", "cell": "B2", "value": 1300}], "read": ["Sheet!B7"]}}
    changes a copy of a workbook, recalculates it and gives every result that changed.
+{"run": {"command": "<shell command>", "seconds": 60}}  runs a command on an isolated Linux computer without network, in a
+   folder that holds the delivered files, as new at each run: what is not a page (a program, a server, a command-line
+   tool, a script) is used this way. Nothing outlives the command, up to 80 seconds: to use a server, start it in the
+   background, wait until it answers, make the requests its people would (with their forms and their session, several
+   at once where several work together), print what came back and stop it, all in one command; a Python script given on its
+   standard input does it well. You get its output, the end of it when it is long, and its exit code.
 {"look": {"file": "<file>", "page": 1, "question": "..."}}  someone looks at a page or a picture and answers.
 {"read": {"file": "<text or source file>", "from": 1, "to": 80}}  reads a part of a text file."""
 
@@ -218,6 +226,10 @@ class Instruments(examiner.Instruments, Protocol):
         """examiner.Instruments.app; with picture, the screen after the last
         step too ("picture", a JPEG in base64)."""
 
+    async def run(self, command: str, seconds: float) -> dict[str, Any]:
+        """One shell command in a new copy of the delivered files, isolated and
+        without network: "output", "exit_code", "timed_out"."""
+
 
 @dataclass
 class Defect:
@@ -292,6 +304,9 @@ class Session:
         if isinstance(action := value.get("app"), dict):
             kind = "app"
             text = await self.app(action, seconds, most)
+        elif isinstance(action := value.get("run"), dict):
+            kind = "run"
+            text = await self.run(action, seconds)
         elif isinstance(action := value.get("what_if"), dict):
             kind = "what_if"
             text = await examiner._what_if(
@@ -312,7 +327,7 @@ class Session:
             kind = "read"
             text = await examiner._read(action, self.files)
         else:
-            return "[one action is expected: app, what_if, look or read]"
+            return "[one action is expected: app, run, what_if, look or read]"
         self.acted = True
         self.results += "\n" + text
         self.trail.append(({kind: action}, text))
@@ -332,11 +347,15 @@ class Session:
         return text if len(text) <= REPLAY_CHARACTERS else ""
 
     async def app(self, action: dict[str, Any], seconds: float, most: int) -> str:
-        from services.orchestrator.examiner_observe import describe_app
+        from services.orchestrator.examiner_observe import describe_app, kind_of
 
         file = examiner._find(self.files, action.get("file"))
         if file is None:
             return "[no such delivered file: name it as the observation does]"
+        if kind_of(file.name) != "web_page":
+            # Opened as a page, a program showed its own source, and its server
+            # was never used: nothing could be shown of it (2027-01-02).
+            return f"[{file.name} is not a page to open: use it with run]"
         given = action.get("steps")
         steps = [
             {
@@ -392,6 +411,32 @@ class Session:
         if self.eyes and isinstance(picture, str) and picture:
             text += await self.seen(picture)
         return text
+
+    async def run(self, action: dict[str, Any], seconds: float) -> str:
+        command = action.get("command")
+        if not isinstance(command, str) or not command.strip():
+            return "[run needs a command]"
+        asked = action.get("seconds")
+        allowed = max(1.0, seconds - RUN_ROOM)
+        if isinstance(asked, (int, float)) and not isinstance(asked, bool):
+            allowed = min(allowed, max(1.0, float(asked)))
+        try:
+            async with asyncio.timeout(seconds):
+                outcome = await self.instruments.run(command, allowed)
+        except Exception as error:  # noqa: BLE001 - said to the reader, never raised
+            return examiner._unavailable("the computer", error)
+        output = str(outcome.get("output") or "")
+        cut = len(output) - RESULT_CHARACTERS
+        ended = (
+            f"stopped after {allowed:.0f} s"
+            if outcome.get("timed_out")
+            else f"exit code {outcome.get('exit_code')}"
+        )
+        return (
+            f"[{ended}]\n"
+            + (f"[{cut} characters before this are not shown]\n" if cut > 0 else "")
+            + (output[-RESULT_CHARACTERS:] or "[it printed nothing]")
+        )
 
     async def seen(self, picture: str) -> str:
         content = [

@@ -69,7 +69,7 @@ class Point(BaseModel):
     about: Literal["use", "look", "missing"] = "use"
     finding: Literal["stands", "remark"] = "stands"
     # What showed it, to be done again on the corrected files (critic.Session).
-    replay: str = Field(default="", max_length=1200)
+    replay: str = Field(default="", max_length=6000)
 
     @property
     def matters(self) -> bool:

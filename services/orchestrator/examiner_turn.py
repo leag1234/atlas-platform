@@ -66,11 +66,13 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from decimal import ROUND_CEILING, Decimal
 import hashlib
+import io
 import itertools
 import json
 import logging
 import os
 from pathlib import Path, PurePosixPath
+import tarfile
 import time
 from typing import Any
 from uuid import uuid4
@@ -126,6 +128,9 @@ BUDGET_MAX_EUR = Decimal("0.10")
 BUDGET_FILES_MAX_EUR = Decimal("0.30")
 STANDING_FILES = 12
 COPY_FAILED = "ATLAS_EXAMINER_COPY_FAILED"
+# What a command left in the background ends with it: a server still open held the
+# answer back until the time limit, at each run.
+ENDS_WITH_IT = "trap 'code=$?; trap \"\" TERM; kill 0; exit $code' EXIT"
 # The files the person provided (the session's base files): how many are
 # looked up by name, how long that may take, how many requests at a time; and
 # for the few whose text the judge is shown, the bytes read of each and the
@@ -412,6 +417,19 @@ NEAR_BYTES = 8 * 1024 * 1024
 # ---- the instruments -------------------------------------------------------------
 
 
+def packed(files: Mapping[str, bytes]) -> bytes:
+    """The files under their own names, as one archive. A start script keeps the
+    right to be run: the person gives it on their own computer."""
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as tar:
+        for name, content in files.items():
+            entry = tarfile.TarInfo(name)
+            entry.size = len(content)
+            entry.mode = 0o755 if content.startswith(b"#!") else 0o644
+            tar.addfile(entry, io.BytesIO(content))
+    return archive.getvalue()
+
+
 class ProductInstruments:
     """examiner.Instruments on the product's own instruments.
 
@@ -434,6 +452,9 @@ class ProductInstruments:
         self.rendered: dict[str, Pages] = {}
         self.files: dict[str, bytes] = {}
         self.places: dict[str, str] = {}
+        # Whether the files are in the examiner's own workspace, for run.
+        self.given = False
+        self.placing = asyncio.Lock()
 
     def hold(
         self, files: Sequence[Delivered], places: Mapping[str, str] | None = None
@@ -441,6 +462,7 @@ class ProductInstruments:
         """The files examined together, and where the project's files lie in
         the workspace when that is not under their own name."""
         self.files = {file.name: file.content for file in files}
+        self.given = False
         self.places = dict(places or {})
 
     async def _beside(self, page: str, seconds: float) -> dict[str, bytes]:
@@ -498,7 +520,7 @@ class ProductInstruments:
                 log.warning(
                     "examiner_copies_not_removed error=%s", type(error).__name__
                 )
-        workspace, self.own = self.own, None
+        workspace, self.own, self.given = self.own, None, False
         if workspace is None:
             return
         try:
@@ -646,6 +668,33 @@ class ProductInstruments:
                 "unavailable": True,
             }
         return result
+
+    async def run(self, command: str, seconds: float) -> dict[str, Any]:
+        """One command in a new copy of the delivered files, in the examiner's own
+        workspace (never the turn's): "output", "exit_code", "timed_out". Each one
+        is a container of its own, so a server it starts ends with it."""
+        async with self.placing:
+            workspace = await self._own()
+            if not self.given:
+                await workspace.write_bytes(
+                    OWN_FOLDER + "/given.tar", packed(self.files), 60
+                )
+                self.given = True
+        place = f"{OWN_FOLDER}/run-{uuid4().hex}"
+        result = await workspace.invoke(
+            "run_command",
+            {
+                "command": f"{ENDS_WITH_IT}\nmkdir -p {place} && "
+                f"tar -xf {OWN_FOLDER}/given.tar -C {place} && cd {place}"
+                f" || exit 97\n{command}",
+                "timeout_seconds": seconds,
+                "memory_mb": 512,
+            },
+            seconds + 10,
+        )
+        if result.get("error"):
+            raise Unavailable(safe_code(str(result["error"]), "command_refused"))
+        return dict(result)
 
     async def tests(self, names: Sequence[str], seconds: float) -> TestRun | None:
         """The delivered tree's Python tests, run in a copy of the turn's
