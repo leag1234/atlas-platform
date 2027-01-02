@@ -7,6 +7,7 @@ import os
 from typing import Any
 
 from packages.context_usage import tokens
+from packages.profiles import owned_context
 
 PROTECTED = frozenset({"request_approval", "update_plan", "switch_tool_group"})
 MAX_CONTENT_BYTES = 1048576
@@ -20,6 +21,19 @@ def keep_results() -> int:
     return keep
 
 
+def room(privacy: str = "standard") -> int:
+    """The tokens of results a turn keeps in view. Counted in results alone, the
+    last four, a program of eight small files never fitted: each file read erased
+    another before it served, and a turn read them again until its step limit
+    without writing a line (2027-01-02). Half of the turns that use tools hold
+    less than 7,000 tokens of results in all. A project kept on the owned server
+    has the window its operator gave it: a quarter of it at most."""
+    size = int(os.environ.get("ATLAS_CONTEXT_RESULT_TOKENS", "32000"))
+    if not 0 <= size <= 1_000_000:
+        raise ValueError("ATLAS_CONTEXT_RESULT_TOKENS must be between 0 and 1000000")
+    return size if privacy == "standard" else min(size, owned_context() // 4)
+
+
 def summary(identifier: str, tool: str, content: str) -> str:
     # No extracted instructions or guessed semantics: an untrusted body remains
     # untrusted when reopened, and never becomes an instruction in its summary.
@@ -30,13 +44,24 @@ def full(identifier: str, content: str) -> str:
     return content + "\nStored result reference: " + identifier
 
 
-def clear(records: list[dict[str, Any]], keep: int) -> list[dict[str, Any]]:
+def clear(
+    records: list[dict[str, Any]], keep: int, size: int = 0
+) -> list[dict[str, Any]]:
+    """The results to replace by their reference: none while they fit in size
+    tokens together; past it, the oldest first, down to half of it, so that what
+    is sent before them stays the same for many calls. Never the last keep."""
     if type(keep) is not int or not 0 <= keep <= 100:
         raise ValueError("invalid_result_retention")
     eligible = [
         r for r in records if r["tool"] not in PROTECTED and not r.get("cleared")
     ]
-    selected = eligible[: max(0, len(eligible) - keep)]
+    weights = [tokens(full(r["id"], r["content"])) for r in eligible]
+    held, count = sum(weights), 0
+    if held > size:
+        while count < len(eligible) - keep and (not size or held > size // 2):
+            held -= weights[count]
+            count += 1
+    selected = eligible[:count]
     changes = []
     for record in selected:
         marker = summary(record["id"], record["tool"], record["content"])
