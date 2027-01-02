@@ -883,6 +883,20 @@ def from_disk(
             context.close()
 
 
+def from_disk_finding(shown: int, served: int) -> str:
+    """What the person meets, said so that it cannot pass for a success: the bare
+    counts were read six times in one examination as a page that works."""
+    less = (
+        f"it shows {shown} kinds of controls instead of the {served} of these trials"
+        if shown < served
+        else "the browser refuses files it loads"
+    )
+    return (
+        "DOUBLE-CLICKED BY THE PERSON, THE FILE DOES NOT GIVE THIS PAGE: " + less + ". "
+        "The trials above were served from an address, which the person does not have."
+    )
+
+
 def seen(locator: Any) -> bool:
     try:
         return bool(locator.is_visible())
@@ -1246,7 +1260,10 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
         "ms": int((time.monotonic() - started) * 1000),
     }
     if disk.get("errors"):
-        result["opened_by_double_click"] = disk
+        served = len((reports[0].get("state") or {}).get("controls") or [])
+        result["opened_by_double_click"] = dict(
+            disk, served=served, finding=from_disk_finding(disk["controls"], served)
+        )
     if "console" in read:
         result["console"] = console_lines
     if picture:

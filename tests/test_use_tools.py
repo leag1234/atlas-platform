@@ -839,7 +839,8 @@ document.getElementById('open').onchange = async (event) => {
         self.assertEqual(alone["controls"], 0)
         self.assertIn("parts/list.js", alone["errors"][0])
         self.assertIn(
-            "OPENED BY DOUBLE-CLICK",
+            "THE FILE DOES NOT GIVE THIS PAGE: it shows 0 kinds of controls instead "
+            "of the 1 of these trials",
             describe_app("shelf.html", told['type="module"'], asked=[]),
         )
         self.assertNotIn("opened_by_double_click", told["defer"])
