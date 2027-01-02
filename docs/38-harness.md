@@ -160,8 +160,10 @@ and the value on hosted instances, and its bound.
 - **Bounds.** Per Work turn: `ATLAS_CODE_MAX_STEPS` 40 tool calls,
   `ATLAS_CODE_MAX_MODEL_CALLS` 41 model calls, `ATLAS_CODE_WALL_SECONDS` 1200 s (a
   session ceiling may lower it), `ATLAS_CODE_COST_EUR` (code default 3, `1` in
-  `common.env`). A call repeated with the same result is stopped after 3 repetitions
-  (`closing.REPEAT_LIMIT`) and the same failure after 5 (`tool_failures.SAME_FAILURE_STOP`);
+  `common.env`). A command has 30 s unless it asks for more, up to what the turn has
+  left less the time to answer, or the organisation's `command_seconds` when that is
+  lower; of a long output its beginning and its end are kept. A call repeated with the
+  same result is stopped after 3 repetitions (`closing.REPEAT_LIMIT`) and the same failure after 5 (`tool_failures.SAME_FAILURE_STOP`);
   the turn then closes with an explanation instead of being cut.
 
 ### 3.3 Workspace sandbox
@@ -463,7 +465,12 @@ and the value on hosted instances, and its bound.
   asked for; another tries to show that each report is wrong, by using the product; a
   witness without the source says whether what was done shows what is reported. Only what
   stands is sent to the author, with what was expected and the cause. What showed a defect
-  is done again on the corrected files.
+  is done again on the corrected files. A program is started in a workspace of the
+  reviewer's own, without network; a review in which something could not be tried and
+  nothing was proven does not count as a clean one.
+- **After a restart.** A question or a review that was under way is written on the
+  conversation's record until its result comes back, and given again once the service is
+  back.
 - **The end.** Two fresh reviews in a row that prove nothing important (one for a stage
   that has another after it), two corrections in a row that solve nothing, or the amount
   spent. The person is told which, with what is left. There is no limit of time, steps or
@@ -476,9 +483,12 @@ and the value on hosted instances, and its bound.
   `services/orchestrator/project_supervisor.py`, `project_lead.py`, `critic.py`.
 - **Switches.** `ATLAS_SUPERVISOR` and `ATLAS_SUPERVISOR_LEADS` (both off by default and
   set in no shared settings file: trial instance only), `ATLAS_LEAD_EUR` (default 10: what
-  the turns and the reviews may cost together since the person's own last message).
-- **Known limits.** A review costs 0.4 to 1.3 EUR on a one-page app, about as much as the
-  correction it leads to. Reviews do not find everything at once, so corrections come in
+  the turns and the reviews may cost together since the person's own last message). The
+  organisation's daily and monthly model ceilings apply as well: the operator sets them
+  with `python3 -m services.retrieval.project_install --daily-model-eur`,
+  `--monthly-model-eur`, `--turn-cost-eur` and `--command-seconds`.
+- **Known limits.** A review costs about 0.3 EUR (measured on a one-page app and on a
+  program of several files) and takes about four minutes. Reviews do not find everything at once, so corrections come in
   several rounds. Remarks on how a product looks cannot be refuted by using it and do not
   converge. A project kept on owned servers only is not reviewed, for lack of a second
   model.
