@@ -434,7 +434,31 @@ class Groups(unittest.TestCase):
             tools = self.selection(group).groups[group]
             for name in (*use_evidence.USE_TOOLS, "run_command"):
                 self.assertIn(name, tools, group)
-        self.assertNotIn("use_file", self.selection("files").groups["files"])
+        files = self.selection("files").groups["files"]
+        self.assertLessEqual(set(use_evidence.USE_TOOLS), set(files))
+        self.assertNotIn("run_command", files)
+
+    def test_the_instruments_stay_offered_when_no_use_is_required(self) -> None:
+        with patch.dict(os.environ, {"ATLAS_USE_GATE": "0"}):
+            for group in (
+                "code",
+                "files",
+                "documents",
+                "spreadsheets",
+                "presentations",
+            ):
+                with self.subTest(group=group):
+                    selection = self.selection(group)
+                    self.assertEqual(selection.use_names, ())
+                    selection.reopen_enabled = True
+                    selection.memory_enabled = True
+                    selection.skills_enabled = True
+                    selection.schedules_enabled = True
+                    names = selection.names
+                    self.assertIn("use_app", names)
+                    self.assertIn("publish_document", names)
+                    self.assertLessEqual(len(names), 16)
+            self.assertNotIn("run_command", self.selection("documents").names)
 
     def test_the_use_tools_stay_declared_while_the_file_is_pending(self) -> None:
         selection = self.selection("documents")
