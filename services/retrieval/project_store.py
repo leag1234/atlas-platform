@@ -224,6 +224,8 @@ class Scope:
         self.rollback_files: list[Path] = []
         self.discarded_files: list[Path] = []
         self.pending_ingestions: list[tuple[str, str]] = []
+        # What a read in progress has already read and checked (ProjectFiles.reading).
+        self.seen: dict[tuple[Any, ...], Any] | None = None
 
     @property
     def project_id(self) -> str:

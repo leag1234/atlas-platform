@@ -15,6 +15,8 @@ import re
 import subprocess
 import sys
 import zipfile
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -290,8 +292,6 @@ class ProjectFiles:
         self.db = scope.db
         self.root = Path(os.environ.get("ATLAS_DATA_ROOT", "BRAIN/project-data"))
         self.publication_context: dict[str, str] = {}
-        # Folders already read by the listing in progress (see listing).
-        self.folders: dict[str, dict[str, Any] | ProjectError] | None = None
 
     def new(self, identifier: str | None = None) -> dict[str, Any]:
         return dict(
@@ -359,6 +359,8 @@ class ProjectFiles:
     def save(self, value: dict[str, Any], parent: str | None = None) -> None:
         value["revision"] += 1
         value["updated_at"] = timestamp()
+        if self.scope.seen is not None:
+            self.scope.seen.clear()
         self.db.execute(
             "UPDATE atlas_projects.resources SET data=%s,parent_id=coalesce(%s,parent_id) WHERE org_id=%s AND project_id=%s AND id=%s",
             (Jsonb(value), parent, self.org, self.project, value["id"]),
@@ -373,19 +375,47 @@ class ProjectFiles:
             raise ProjectError(404, "not_found")
         return row
 
+    @contextmanager
+    def reading(self) -> Iterator[None]:
+        """What is read and checked inside is read and checked once.
+
+        A published version is allowed only if the versions it was made from are,
+        and theirs, back to the first: every message of a project walked the whole
+        history of every file, again for each file that shared it. The organization
+        waits meanwhile, and past ten seconds its other turns were cut (2027-01-02,
+        a project of 39 files at its 11th turn). One transaction sees one state:
+        nothing read here can change under it, except what it saves itself.
+        """
+        outer = self.scope.seen
+        if outer is None:
+            self.scope.seen = {}
+        try:
+            yield
+        finally:
+            self.scope.seen = outer
+
+    def once(self, key: tuple[Any, ...], read: Callable[[], Any]) -> Any:
+        """The result, or the refusal, of a read already done in this reading."""
+        seen = self.scope.seen
+        if seen is None:
+            return read()
+        if key not in seen:
+            try:
+                seen[key] = read()
+            except ProjectError as exc:
+                seen[key] = exc
+        known = seen[key]
+        if isinstance(known, ProjectError):
+            raise known
+        return known
+
     def get(self, kind: str, identifier: str) -> dict[str, Any]:
-        if kind == "folder" and self.folders is not None:
-            known = self.folders.get(identifier)
-            if known is None:
-                try:
-                    known = self.checked(kind, self.row(kind, identifier))
-                except ProjectError as exc:
-                    known = exc
-                self.folders[identifier] = known
-            if isinstance(known, ProjectError):
-                raise known
-            return known
-        return self.checked(kind, self.row(kind, identifier))
+        return dict(
+            self.once(
+                (kind, str(identifier)),
+                lambda: self.checked(kind, self.row(kind, identifier)),
+            )
+        )
 
     def checked(self, kind: str, row: dict[str, Any]) -> dict[str, Any]:
         """The value of a resource row, or 404 when deleted, expired or past retention."""
@@ -440,8 +470,7 @@ class ProjectFiles:
             (self.org, self.project, kind, parent, parent),
         ).fetchall()
         result = []
-        outer, self.folders = self.folders, {} if self.folders is None else self.folders
-        try:
+        with self.reading():
             for row in rows:
                 try:
                     value = self.checked(kind, row)
@@ -455,8 +484,6 @@ class ProjectFiles:
                 except ProjectError as exc:
                     if exc.status not in (403, 404, 409):
                         raise
-        finally:
-            self.folders = outer
         return result
 
     def emit(
@@ -1277,6 +1304,16 @@ class ProjectFiles:
         *,
         model: bool = False,
         extraction: bool = False,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        with self.reading():
+            file, version = self.once(
+                ("allowed", str(file_id), str(version_id), model, extraction),
+                lambda: self._version(file_id, version_id, model, extraction),
+            )
+        return dict(file), dict(version)
+
+    def _version(
+        self, file_id: str, version_id: str | None, model: bool, extraction: bool
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         file = self.get("file", file_id)
         folder = self.get("folder", file["folder_id"])
