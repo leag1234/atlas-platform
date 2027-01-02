@@ -397,6 +397,15 @@ class CriticTests(unittest.TestCase):
             self.assertEqual((item.finding, item.cause), (finding, "x"))
             self.assertIn((["Gate", "Roses"], False), browser.calls)
             self.assertEqual(item.replay, found.replay)
+        # The same steps do not see the correction: a new look does, and is believed.
+        works = {"finding": "works", "shown": "+ Arch planted"}
+        model = Model(
+            [],
+            {"Roses": [use("Arch"), works]},
+            witness={"Roses": ["shown", "absent"]},
+        )
+        (item,) = review(model, Browser(), known=[found]).defects
+        self.assertEqual((item.finding, item.shown), ("works", "+ Arch planted"))
         # A control that changed its name is looked for.
         model = Model(
             [],
