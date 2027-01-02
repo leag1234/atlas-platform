@@ -18,6 +18,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from services.orchestrator.code_verification import Verification
+from services.orchestrator.code_worker import both_ends
 from services.orchestrator.code_workspace import Audit, Workspace, redact
 from services.orchestrator.loop import Call, Message, Reservation
 from services.orchestrator.stream_client import Sink
@@ -116,9 +117,18 @@ class Write(Arguments):
     content: str = Field(max_length=262144)
 
 
+# Around a command: what starting its container and reading the workspace before
+# and after it take, kept when it asks for all the time there is, or its result
+# would be lost with its container.
+COMMAND_MARGIN_SECONDS = 15.0
+# The longest its container may take beside it: a cold start on a loaded host can
+# exceed 30 s. Past it, the container is stuck, whatever time the turn has left.
+COMMAND_OVERHEAD_SECONDS = 120.0
+
+
 class Command(Arguments):
     command: str = Field(min_length=1, max_length=15000)
-    timeout_seconds: float = Field(default=30, gt=0, le=120)
+    timeout_seconds: float = Field(default=30, gt=0)
     # Compiling a standard library from source (go test on a cold cache) needs about
     # 320 MiB of data; the container memory limit stays the hard ceiling.
     memory_mb: int = Field(default=512, ge=32, le=512)
@@ -153,7 +163,7 @@ DESCRIPTIONS = {
     "search": "Search literal text recursively, returning bounded file:line matches.",
     "edit_file": "Replace old_text exactly once; fails if absent or ambiguous; an empty old_text creates a missing or empty file; returns unified diff.",
     "write_file": "Write a UTF-8 workspace file, at most 256 KiB; returns unified diff.",
-    "run_command": "Run a shell command in the workspace. Network access is disabled unless the owner enables filtered registry egress. Return exit code and bounded output. Run tests to verify your changes. Installed toolchains: "
+    "run_command": "Run a shell command in the workspace. Network access is disabled unless the owner enables filtered registry egress. Return the exit code and the output; of a long one, its beginning and its end. A command is stopped after 30 seconds unless timeout_seconds asks for more: a long build, install or test run may ask for as many minutes as it needs, within the time the turn has left. Run tests to verify your changes. Installed toolchains: "
     + TOOLCHAINS
     + "; standard-library programs and their tests build and run offline (for example go test ./..., node --test, npm test, python3 -m unittest). The first Go build of a session compiles the standard library: give it timeout_seconds 120.",
     "update_plan": "Replace the pinned task list with pending, in_progress, or completed items.",
@@ -303,6 +313,13 @@ class CodeTools:
     def estimate(self, call: Call) -> Reservation:
         return Reservation(0, Decimal(0))
 
+    def longest_command(self, left: float) -> tuple[float, str]:
+        """The seconds a command may have when its call has these left, and why."""
+        return (
+            max(0.01, left - min(COMMAND_MARGIN_SECONDS, left / 2)),
+            "the time left in this turn",
+        )
+
     async def execute(self, call: Call, timeout: float) -> Message:
         started = time.monotonic()
         args: dict[str, Any] = {}
@@ -350,11 +367,23 @@ class CodeTools:
                 )
                 result = {"decision": await gate.wait(args["action"], seconds, self)}
             else:
+                longest = None
                 if call.name == "run_command":
-                    args["timeout_seconds"] = min(
-                        args["timeout_seconds"], max(0.01, timeout - 2)
+                    longest = self.longest_command(timeout)
+                    asked = args["timeout_seconds"]
+                    args["timeout_seconds"] = min(asked, longest[0])
+                    timeout = min(
+                        timeout, args["timeout_seconds"] + COMMAND_OVERHEAD_SECONDS
                     )
+                    if asked <= longest[0]:
+                        longest = None
                 result = await self.workspace.invoke(call.name, args, timeout)
+                if longest is not None and result.get("timed_out"):
+                    # Or it is asked again for a time it cannot have.
+                    result["limit"] = (
+                        f"Stopped after {longest[0]:.0f} seconds, the longest a command"
+                        f" can have now: {longest[1]}. Asking for more changes nothing."
+                    )
             result = redact(result)
             if (
                 call.name == "run_command"
@@ -728,7 +757,12 @@ class WorkTools(CodeTools):
         if kind == "workspace":
             mapped["workspace"] = self.execution.session["environment"]
         if kind == "tool":
-            mapped["tool_result"] = json.dumps(output, ensure_ascii=False)[:16000]
+            # Shown to the person: a long result with its end too, where the error is.
+            shown = json.dumps(output, ensure_ascii=False)
+            if len(shown) > 16000:
+                raw = shown.encode("utf-8", "replace")
+                shown = both_ends(raw[:16000], raw[-16000:], len(raw), 16000)
+            mapped["tool_result"] = shown
         if kind == "limit" and {"measured", "limit", "unit"} <= output.keys():
             measured = measurement(output)
             if measured is not None:
@@ -791,6 +825,13 @@ class WorkTools(CodeTools):
         result = await self.execute_call(call, timeout)
         await use_evidence.observe(self, call.name, call.arguments, result)
         return result
+
+    def longest_command(self, left: float) -> tuple[float, str]:
+        ceiling = float(self.execution.session["effective_limits"]["command_seconds"])
+        return min(
+            super().longest_command(left),
+            (ceiling, "the limit set by the organisation"),
+        )
 
     async def execute_call(self, call: Call, timeout: float) -> Message:
         await self.execution.check()
@@ -1179,9 +1220,6 @@ class WorkTools(CodeTools):
                     "policy_denied",
                     "Command memory ceiling is below the worker minimum",
                 )
-            args["timeout_seconds"] = min(
-                args["timeout_seconds"], limits["command_seconds"]
-            )
             args["memory_mb"] = min(
                 args["memory_mb"], limits["command_memory_bytes"] // (1024 * 1024)
             )

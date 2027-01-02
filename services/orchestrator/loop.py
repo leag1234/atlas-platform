@@ -64,6 +64,19 @@ from services.guardrails.input_filter import validate_input
 # document takes about 25 s per picture (work_pictures.py), bounded by the
 # turn's own time.
 LONG_TOOL_SECONDS = {"make_pictures": 900.0}
+# Kept from what the turn has left when a command runs: its result is still to be
+# read and told. Saving the files has its own reserve (code_mode).
+AFTER_COMMAND_SECONDS = 60.0
+
+
+def tool_seconds(name: str, left: float, *, work: bool) -> float:
+    """How long a tool call may last, of the seconds the turn has left."""
+    if not work:
+        return min(15.0, left)
+    if name == "run_command":
+        # A build or a test run has no length of its own: the turn bounds it.
+        return left - min(AFTER_COMMAND_SECONDS, left / 2)
+    return min(LONG_TOOL_SECONDS.get(name, 125.0), left)
 
 
 def turn_time(tools: object, left: float, writing: float) -> None:
@@ -1625,11 +1638,8 @@ async def run(
                             if references is not None and call.name == "reopen_result"
                             else tools.execute(
                                 call,
-                                min(
-                                    (LONG_TOOL_SECONDS.get(call.name, 125))
-                                    if limits.code_mode
-                                    else 15,
-                                    remaining(),
+                                tool_seconds(
+                                    call.name, remaining(), work=limits.code_mode
                                 ),
                             )
                         ),
