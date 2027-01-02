@@ -78,6 +78,7 @@ from uuid import uuid4
 from packages import privacy
 from services.orchestrator import examiner, examiner_store
 from services.orchestrator.examiner import (
+    AS_IT_IS,
     REFUSED,
     Delivered,
     Exam,
@@ -733,6 +734,8 @@ class Collector:
     # The files the save could not store, by name: their bytes and why
     # (refused_files.py). One published since is delivered.
     refused: dict[str, tuple[bytes, str]] = field(default_factory=dict)
+    # The files the project already holds and the turn gave as they are.
+    held: dict[str, bytes] = field(default_factory=dict)
 
     def add(self, name: str, content: bytes, preview: Any = b"") -> None:
         self.refused.pop(name, None)
@@ -766,6 +769,28 @@ def refused(name: str, content: bytes, reason: str) -> None:
     collector = current.get()
     if collector is not None and name:
         collector.refused[name] = (content, reason)
+
+
+def held(name: str, content: bytes) -> None:
+    """A file the project already holds, given to the person as it is: read by
+    the examination when one runs on this turn."""
+    collector = current.get()
+    if collector is None or not name or name in collector.held:
+        return
+    if collector.size + len(content) > KEPT_BYTES:
+        collector.dropped += 1
+        return
+    collector.size += len(content)
+    collector.held[name] = content
+
+
+def held_files(collector: Collector, named: set[str], turn: int) -> list[Delivered]:
+    """The files given as they are, unless the turn changed them since."""
+    return [
+        Delivered(name, content, turn, AS_IT_IS)
+        for name, content in collector.held.items()
+        if name not in named
+    ]
 
 
 def refused_files(collector: Collector, named: set[str], turn: int) -> list[Delivered]:
@@ -1121,6 +1146,9 @@ class Examination:
         )
         files.extend(
             refused_files(self.collector, {file.name for file in files}, self.turn)
+        )
+        files.extend(
+            held_files(self.collector, {file.name for file in files}, self.turn)
         )
         self.files = files
         return files

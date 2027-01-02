@@ -1194,9 +1194,15 @@ class WorkTools(CodeTools):
             result = await refused_files.with_note(
                 self, call.name, call.arguments, result
             )
+        # A change is proposed to a forge only where the work has a repository:
+        # told to do so in a project that has none, a turn went in circles.
+        proposable = (
+            bool(self.execution.session.get("repository_id"))
+            and self.verification.status().status == "passed"
+        )
         if self.selection is not None:
-            self.selection.verified = self.verification.status().status == "passed"
-        if call.name == "run_command" and self.verification.status().status == "passed":
+            self.selection.verified = proposable
+        if call.name == "run_command" and proposable:
             result = dict(
                 result,
                 next_step="Tests passed. To publish, call forge_action with kind=publish_change for one approval and a Forgejo pull request. The scratch workspace has no Git remote or network credentials.",
