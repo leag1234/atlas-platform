@@ -795,8 +795,7 @@ def describe_app(
     )
     if isinstance(disk := outcome.get("opened_by_double_click"), dict):
         tail += (
-            f"; OPENED BY DOUBLE-CLICK on the file, not from a server: "
-            f"{disk.get('controls')} controls shown, refused by the browser: "
+            f"; {disk.get('finding')} Refused by the browser: "
             f"{[str(e)[:160] for e in disk.get('errors') or []][:3]}"
         )
     given = [
