@@ -345,7 +345,7 @@ class StreamDecoder:
         self.result = {
             "text": self.text,
             "calls": calls,
-            "usage": completion.usage.model_dump(),
+            "usage": completion.usage.model_dump(exclude_none=True),
         }
         if self.provider_id:
             self.result["provider_id"] = self.provider_id

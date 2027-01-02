@@ -1,6 +1,14 @@
 """Dependency-free validation shared by the gateway and installation probe."""
 
 
+def cached_tokens(usage: object) -> int:
+    """How much of the prompt the provider took from its cache, as it reports it
+    (prompt_tokens_details.cached_tokens); 0 when it says nothing usable."""
+    details = usage.get("prompt_tokens_details") if isinstance(usage, dict) else None
+    count = details.get("cached_tokens") if isinstance(details, dict) else None
+    return count if type(count) is int and count > 0 else 0
+
+
 def validate_usage(
     usage: dict[str, object], previous: dict[str, object] | None
 ) -> None:

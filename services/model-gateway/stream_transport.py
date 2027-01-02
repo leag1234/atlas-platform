@@ -18,6 +18,7 @@ from pydantic import ValidationError
 
 from agent_provider import AgentProvider, AgentRequest, Usage, classify
 from streaming import StreamDecoder
+from stream_usage import cached_tokens
 import owned_start
 import upstream
 from provider_refusal import classify_refusal, error_envelope
@@ -171,6 +172,7 @@ async def stream(
                                 model,
                                 usage["prompt_tokens"],
                                 usage["completion_tokens"],
+                                cached_tokens(usage),
                             )
                         )
                         logging.getLogger(__name__).info(
@@ -185,6 +187,7 @@ async def stream(
                                             model,
                                             usage["prompt_tokens"],
                                             usage["completion_tokens"],
+                                            cached_tokens(usage),
                                         )
                                     ),
                                     "reserved_unknown_eur": str(

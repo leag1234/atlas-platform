@@ -226,6 +226,66 @@ class ProfileTests(unittest.TestCase):
                 Limits(**limit_options)
 
 
+class CachedContextTests(unittest.IsolatedAsyncioTestCase):
+    """What a provider takes from its cache is billed at its own rate: a long
+    job that sends the same context again is not charged the full price."""
+
+    RATE = Decimal("0.01")
+
+    async def charged(self, details: object) -> tuple[Decimal, str]:
+        load = ServerlessPolicy.__init__
+
+        def priced(policy: ServerlessPolicy) -> None:
+            load(policy)
+            for price in policy.prices.values():
+                price["cached_input_eur_per_mtok"] = str(self.RATE)
+
+        async def provider(*_: object) -> AsyncGenerator[dict[str, object], None]:
+            answer = result("The answer.", 10)
+            usage = answer["result"]["usage"]  # type: ignore[index]
+            usage["prompt_tokens_details"] = details
+            yield answer
+
+        with (
+            patch.dict(os.environ, environment()),
+            patch("stream_transport.attempt", provider),
+            patch.object(ServerlessPolicy, "__init__", priced),
+        ):
+            gateway = AgentProvider()
+            events = [event async for event in stream_quality(gateway, request())]
+        answer = events[-1]["result"]
+        assert isinstance(answer, dict)
+        return Decimal(str(answer["cost_eur"])), str(answer["provider_model"])
+
+    async def test_the_cached_part_is_charged_at_its_own_rate(self) -> None:
+        full, model = await self.charged(None)
+        reduced, _ = await self.charged({"cached_tokens": 15})
+        with patch.dict(os.environ, environment()):
+            price = ServerlessPolicy().prices[model]
+        saved = Decimal(str(price["input_eur_per_mtok"])) - self.RATE
+        self.assertEqual(full - reduced, 15 * saved / 1_000_000)
+
+    async def test_an_unusable_count_charges_the_full_price(self) -> None:
+        full = await self.charged(None)
+        for details in ({}, {"cached_tokens": None}, {"cached_tokens": -4}, "none"):
+            with self.subTest(details=details):
+                self.assertEqual(await self.charged(details), full)
+
+    def test_more_than_the_prompt_or_no_published_rate_gives_nothing_away(self) -> None:
+        with patch.dict(os.environ, environment()):
+            policy = ServerlessPolicy()
+        self.assertEqual(
+            policy.cost("mistral-large-4", 20, 0, 900),
+            policy.cost("mistral-large-4", 20, 0, 20),
+        )
+        plain = next(
+            name
+            for name, price in policy.prices.items()
+            if "cached_input_eur_per_mtok" not in price
+        )
+        self.assertEqual(policy.cost(plain, 20, 5, 20), policy.cost(plain, 20, 5))
+
+
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_held_answer_uses_full_request_deadline(self) -> None:
         from quality import input_bound
