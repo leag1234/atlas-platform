@@ -19,7 +19,8 @@ from the request. The harness gives three things:
   once (use_not_shown), when the turn has time for the use; the uses found
   go to the checks of the file (current), which judge what was executed.
 
-ATLAS_USE_GATE=0 turns all of it off (the behaviour before it).
+ATLAS_USE_GATE=0 turns all of it off (the behaviour before it); the
+instruments themselves stay offered (work_tool_selection.py, ATLAS_USE_TOOLS).
 """
 
 from __future__ import annotations

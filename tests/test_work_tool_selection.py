@@ -144,8 +144,13 @@ class WorkSelectionTests(unittest.IsolatedAsyncioTestCase):
                 "error": "tool_not_selected",
                 "tool": "web_fetch",
                 "group": "files",
-                # The files group publishes what it writes (reach).
-                "declared_tools": [*GROUPS["files"], "publish_document"],
+                # The files group tries and publishes what it writes (reach).
+                "declared_tools": [
+                    *GROUPS["files"],
+                    "use_app",
+                    "publish_document",
+                    "use_file",
+                ],
                 "next_step": "web_fetch is not available in this turn. Use one of declared_tools.",
             },
         )

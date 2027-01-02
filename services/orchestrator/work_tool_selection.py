@@ -342,24 +342,30 @@ class WorkToolSelection:
         )
         from services.orchestrator import use_evidence
 
-        # A deliverable is used the way the person will before it is published
-        # (use_evidence.py): every group that makes files offers the
-        # instruments that use one and the commands, kept in the declarations
-        # while the file is pending (names).
+        # Every group that makes files offers the instruments that use one as
+        # the person will (a page in a real browser, a workbook recalculated).
+        # Where a deliverable has to be used before it is published
+        # (use_evidence.py), the commands too, and all of them are kept in the
+        # declarations while the file is pending (names). The switch of that
+        # rule once took the instruments away with it: of sixteen turns that
+        # wrote a page, none had a browser to try it in.
         self.use_names: tuple[str, ...] = ()
         if use_evidence.enabled():
             self.use_names = (*use_evidence.USE_TOOLS, "run_command")
-            for name in list(self.groups):
-                if self.builds_files(name):
-                    tools = self.groups[name]
-                    self.groups[name] = (
-                        *tools,
-                        *(
-                            tool
-                            for tool in self.use_names
-                            if tool not in tools and tool in self.catalog
-                        ),
-                    )
+        for name in list(self.groups):
+            tools = self.groups[name]
+            # Who writes a page tries it: the browser is one of their tools.
+            offered = self.use_names if self.builds_files(name) else ()
+            if "write_file" in tools and "use_app" not in offered:
+                offered = (*offered, "use_app")
+            self.groups[name] = (
+                *tools,
+                *(
+                    tool
+                    for tool in offered
+                    if tool not in tools and tool in self.catalog
+                ),
+            )
         for name in list(self.groups):
             if "write_file" not in self.groups[name]:
                 continue
@@ -368,6 +374,11 @@ class WorkToolSelection:
             self.reach(name, "publish_document")
             if pictures:
                 self.reach(name, "make_pictures")
+        for name in list(self.groups):
+            if "publish_document" in self.groups[name]:
+                for tool in use_evidence.USE_TOOLS:
+                    if tool in self.catalog:
+                        self.reach(name, tool)
         switch_schema = Switch.model_json_schema()
         switch_schema["properties"]["group"]["enum"] = [
             g for g in self.groups if g not in {"remote", "research"}
@@ -564,8 +575,9 @@ class WorkToolSelection:
         as the next call: work_delivery.next_call), and the focus. When the list
         does not fit, the tools offered for reach yield first (reach: kept as
         the focus, and a delivery tool while the file is pending), then the
-        extras (the last one first, a scheduled publication never), then
-        YIELD_FIRST, then the other group tools from the end of the group.
+        extras (the last one first, a scheduled publication never), then a
+        delivery tool offered for reach, then YIELD_FIRST, then the other group
+        tools from the end of the group.
         """
         reachable = getattr(self, "reachable", {}).get(group_name, set())
         kept = {
@@ -585,11 +597,12 @@ class WorkToolSelection:
             offered = [
                 name for name in selected if name in reachable and name not in kept
             ]
-            if offered:
-                # Declared again by a switch with it as focus (reach).
-                selected.remove(offered[-1])
-                continue
+            helping = [name for name in offered if name not in DELIVERY]
             yielding_extras = [name for name in extras if name != SCHEDULED_DELIVERY]
+            if offered and (helping or not yielding_extras):
+                # Declared again by a switch with it as focus (reach).
+                selected.remove((helping or offered)[-1])
+                continue
             if yielding_extras:
                 extras.remove(yielding_extras[-1])
                 continue
