@@ -18,7 +18,7 @@ from services.retrieval.project_identity import (
 )
 from services.retrieval.project_scoped_api import store
 from services.retrieval.project_lead import Reviewed
-from services.retrieval.project_supervision import Judged, Launched, Supervision
+from services.retrieval.project_supervision import Judged, Launched, Supervision, Tick
 
 router = APIRouter()
 # A review sends eight points of a few sentences each.
@@ -28,7 +28,12 @@ MAX_BYTES = 65536
 def run(operation: str, identity: Identity | None, raw: bytes) -> dict[str, Any]:
     repository = store(os.environ.get("ATLAS_PROJECT_DSN", ""))
     if operation == "tick":
-        return dict(jobs=project_supervision.tick(repository, int(time.time()) + 60))
+        asked = Tick.model_validate_json(raw or b"{}")
+        return dict(
+            jobs=project_supervision.tick(
+                repository, int(time.time()) + 60, asked.started
+            )
+        )
     if identity is None:
         raise ProjectError(401, "unauthenticated")
     if operation == "judged":

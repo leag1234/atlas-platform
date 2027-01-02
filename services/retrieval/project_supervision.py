@@ -399,8 +399,10 @@ class Supervision:
             locale=self.record["locale"],
         )
 
-    def sweep(self, now: datetime) -> list[dict[str, Any]]:
-        """One pass over the person's conversations: what needs a model or a turn."""
+    def sweep(self, now: datetime, started: bool = False) -> list[dict[str, Any]]:
+        """One pass over the person's conversations: what needs a model or a turn.
+        started: the service that does the jobs has just started, so that the ones
+        it was given before are lost; they are given again."""
         self.day(now)
         # Compared by value: the database does not keep the order of the keys.
         before = deepcopy(self.record)
@@ -421,6 +423,14 @@ class Supervision:
                 if ended and start and ended < start:
                     continue
             led = self.leads(row["project_id"])
+            due = kept.get("due")
+            if due and due["turn_id"] != row["turn_id"]:
+                kept.pop("due")
+            elif due and started and row["state"] != "running":
+                if due["job"] == "review" and led:
+                    jobs.append(self.look(row, kept))
+                    continue
+                kept["told"] = [key for key in kept["told"] if key != due.get("key")]
             step = decide(row, kept, now, led)
             if step is None:
                 continue
@@ -432,6 +442,7 @@ class Supervision:
                 kept["told"].append(step.key)
                 if Decimal(str(self.record["spent_eur"])) + EVENT_EUR > DAY_EUR:
                     continue
+                kept["due"] = dict(job="judge", turn_id=row["turn_id"], key=step.key)
                 jobs.append(
                     dict(
                         job="judge",
@@ -490,6 +501,7 @@ class Supervision:
         row = self.current(str(data.conversation_id), str(data.turn_id))
         kept = self.record["followed"].get(str(data.conversation_id))
         launched = None
+        self.done(kept, data.turn_id)
         if row is not None and kept is not None and row["state"] != "running":
             led = self.leads(row["project_id"])
             if led:
@@ -525,6 +537,8 @@ class Supervision:
         """There was nothing to use: work that stopped short starts again."""
         row = self.current(str(data.conversation_id), str(data.turn_id))
         kept = self.record["followed"].get(str(data.conversation_id))
+        if self.done(kept, data.turn_id):
+            self.save()
         if row is None or kept is None or data.verdict not in {"unfinished", "drift"}:
             return None
         launched = None
@@ -538,6 +552,7 @@ class Supervision:
     def look(self, row: dict[str, Any], kept: dict[str, Any]) -> dict[str, Any]:
         """A review of what the conversation delivered: the points still open are
         tried again, or the files are looked at as new."""
+        kept["due"] = dict(job="review", turn_id=row["turn_id"])
         return dict(
             job="review",
             project_id=row["project_id"],
@@ -556,10 +571,19 @@ class Supervision:
             budget_eur=float(project_lead.REVIEW_EUR),
         )
 
+    @staticmethod
+    def done(kept: dict[str, Any] | None, turn: UUID) -> bool:
+        """The job given for this turn came back; whether one was awaited."""
+        if kept is None or (kept.get("due") or {}).get("turn_id") != str(turn):
+            return False
+        del kept["due"]
+        return True
+
     def reviewed(self, data: project_lead.Reviewed) -> dict[str, Any] | None:
         """What a review leads to: a correction, another look, or the person."""
         row = self.current(str(data.conversation_id), str(data.turn_id))
         kept = self.record["followed"].get(str(data.conversation_id))
+        self.done(kept, data.turn_id)
         launched = None
         if (
             row is not None
@@ -740,7 +764,15 @@ def ready(
     return value and dict(value, subject=identity.subject, org_id=identity.org)
 
 
-def tick(repository: ScopedProjects, expires: int) -> list[dict[str, Any]]:
+class Tick(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # The first pass of a service that has just started.
+    started: bool = False
+
+
+def tick(
+    repository: ScopedProjects, expires: int, started: bool = False
+) -> list[dict[str, Any]]:
     """One minute's pass over everyone who switched the supervisor on."""
     jobs = []
     people = candidates(repository)
@@ -759,7 +791,7 @@ def tick(repository: ScopedProjects, expires: int) -> list[dict[str, Any]]:
             expires,
         )
         with repository.scope(identity, identity.org) as scope:
-            due = Supervision(scope).sweep(clock())
+            due = Supervision(scope).sweep(clock(), started)
         jobs += [value for job in due if (value := ready(repository, identity, job))]
     return jobs
 

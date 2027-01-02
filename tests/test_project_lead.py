@@ -228,6 +228,20 @@ class LedProjectTests(SupervisionTests):
         self.tick(LATER)
         self.assertEqual(self.judged("done")["asked"], made)
 
+    def test_a_review_cut_by_a_restart_is_made_again(self) -> None:
+        self.led()
+        self.ended()
+        self.tick(LATER)
+        job = self.judged("done")
+        self.assertEqual(self.tick(LATER), [])
+        self.assertEqual(self.tick(LATER, started=True), [job])
+        # The one that follows it too, until what it leads to is known.
+        again = self.reviewed()
+        self.assertEqual(again["job"], "review")
+        self.assertEqual(self.tick(LATER, started=True), [again])
+        self.assertEqual(self.reviewed(point())["job"], "turn")
+        self.assertEqual(self.tick(started=True), [])
+
     def scoped(self) -> Any:
         return store(self.app_dsn).scope(
             self.identity("viewer"), self.org, self.project
@@ -559,6 +573,21 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             await runner.look(self.job)
         assert read.await_args is not None
         self.assertIn("film.bin", read.await_args.args[0])
+
+    async def test_only_the_first_pass_says_the_service_started(self) -> None:
+        asked = AsyncMock(side_effect=[TimeoutError(), [], []])
+        pauses = [None, None, None, asyncio.CancelledError()]
+        with (
+            patch.object(supervisor, "tick", asked),
+            patch.object(supervisor, "stopped", return_value=False),
+            patch.object(asyncio, "sleep", AsyncMock(side_effect=pauses)),
+            self.assertRaises(asyncio.CancelledError),
+        ):
+            await supervisor.loop()
+        # A pass that failed gave nothing: the next one still says it.
+        self.assertEqual(
+            [call.args for call in asked.await_args_list], [(True,), (True,), (False,)]
+        )
 
     async def test_only_what_stands_is_recorded_until_a_turn_is_due(self) -> None:
         jobs = [dict(self.job), dict(job="turn")]
