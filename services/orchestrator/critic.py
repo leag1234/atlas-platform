@@ -255,6 +255,8 @@ class Report:
     level: str = ""
     # False when the critic could not finish: no defect means nothing then.
     completed: bool = False
+    # Why what serves to try the reports did not open, when one was left untried.
+    blind: str = ""
 
     def standing(self) -> list[Defect]:
         """What the author is sent, worst first."""
@@ -289,6 +291,13 @@ class Session:
         self.results = ""
         # What was done since the files were last opened as new, and what it gave.
         self.trail: list[tuple[dict[str, Any], str]] = []
+        # Why the last instrument asked for did not open; "" when it did.
+        self.blind = ""
+
+    def unopened(self, what: str, error: Exception) -> str:
+        if not isinstance(error, TimeoutError):  # A slow program is the work's.
+            self.blind = examiner.cause_of(error)
+        return examiner._unavailable(what, error)
 
     def forget(self) -> None:
         """As if nothing had been opened yet."""
@@ -301,6 +310,7 @@ class Session:
         """The result of the one action of a reply, or why there is none."""
         seconds = min(examiner.ACTION_SECONDS, max(1.0, self.left()))
         missing: list[str] = []
+        self.blind = ""
         if isinstance(action := value.get("app"), dict):
             kind = "app"
             text = await self.app(action, seconds, most)
@@ -328,6 +338,8 @@ class Session:
             text = await examiner._read(action, self.files)
         else:
             return "[one action is expected: app, run, what_if, look or read]"
+        if missing and not missing[-1].endswith("timeout"):
+            self.blind = missing[-1]
         self.acted = True
         self.results += "\n" + text
         self.trail.append(({kind: action}, text))
@@ -393,7 +405,7 @@ class Session:
                     file.name, file.content, before + steps, seconds, picture=self.eyes
                 )
         except Exception as error:  # noqa: BLE001 - said to the reader, never raised
-            return examiner._unavailable("the browser", error)
+            return self.unopened("the browser", error)
         if outcome.get("error"):
             return "[app answered an error: " + str(outcome["error"])[:300] + "]"
         self.done[file.name] = before + steps
@@ -424,7 +436,7 @@ class Session:
             async with asyncio.timeout(seconds):
                 outcome = await self.instruments.run(command, allowed)
         except Exception as error:  # noqa: BLE001 - said to the reader, never raised
-            return examiner._unavailable("the computer", error)
+            return self.unopened("the computer", error)
         output = str(outcome.get("output") or "")
         cut = len(output) - RESULT_CHARACTERS
         ended = (
@@ -923,13 +935,14 @@ async def review(
             # (0.10 EUR each, nine tenths of a review): it stays unproven.
             return
         async with slots:
-            await prove(
-                defect,
-                source,
-                observation.text(),
-                session(PROOF_SECONDS, False),
-                request,
-            )
+            reader = session(PROOF_SECONDS, False)
+            await prove(defect, source, observation.text(), reader, request)
+        if defect.finding == "unproven" and reader.blind:
+            report.blind = reader.blind
 
     await asyncio.gather(*(tried(defect) for defect in report.defects))
+    if report.blind and not any(item.finding == "stands" for item in report.defects):
+        # Nothing was proven because something could not be tried: a program whose
+        # defects stood was told ready (2027-01-02).
+        report.completed = False
     return report

@@ -64,7 +64,7 @@ def scratch(job: dict[str, Any]) -> Any:
     from services.orchestrator.code_workspace import Workspace
 
     workspace = Workspace(
-        "review-" + job["turn_id"],
+        str(uuid4()),
         org=job["org_id"],
         project=job["project_id"],
         workspace=str(uuid4()),
@@ -119,9 +119,12 @@ async def look(job: dict[str, Any]) -> tuple[critic.Report | None, str, Decimal]
                 known or None,
                 job.get("asked") or (),
             )
-            if report.completed or usage.failed:
+            # What does not open would not open either the next time.
+            if report.completed or usage.failed or report.blind:
                 break
-        failed = usage.failed[-1].cause if usage.failed else "unfinished"
+        failed = report.blind or (
+            usage.failed[-1].cause if usage.failed else "unfinished"
+        )
         return report, "" if report.completed else failed, usage.cost_eur
     except Exception as error:  # noqa: BLE001 - said to the person, never raised
         log.warning("project_review_failed error=%s", type(error).__name__)
