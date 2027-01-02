@@ -22,7 +22,8 @@ an empty first screen unseen). Five roles instead, none of them the author:
   reported broken three times on the strength of other keys (2027-01-01);
 - the author is then sent only what stands, with what was expected and the cause.
 
-What showed a defect is kept with it, and done again once it is said to be corrected.
+What showed a defect is kept with it, and done again once it is said to be corrected: it
+can show that the defect is gone, and someone looks anew before saying it is not.
 What earlier reviews had changed is a choice made: starting from nothing each time, a
 review asked for the opposite of the one before, and a project went round in circles. The
 reports are sorted against it before anyone tries them; what asks to undo it, what is
@@ -782,7 +783,10 @@ def told(defect: Defect) -> str:
 
 async def again(defect: Defect, session: Session, request: str) -> bool:
     """What showed the defect, done once more on the files as they are now; whether
-    that was enough to say."""
+    that was enough to say it is gone. When it seems to be there still, someone looks
+    anew and has the last word: what was done knew the product before its correction.
+    A button written otherwise was not seen by the action that had looked for it, and
+    a corrected program was declared stuck (2027-01-02)."""
     try:
         action = json.loads(defect.replay)
     except ValueError:
@@ -791,10 +795,13 @@ async def again(defect: Defect, session: Session, request: str) -> bool:
         return False
     text = await session.act(action, examiner.MAX_STEPS)
     seen = await witnessed(defect, session, request)
-    if seen is None or seen[0] == "other":
+    if seen is None or seen[0] != "absent":
         # A control may have changed its name: someone looks for it.
+        if seen is not None and seen[0] == "shown":
+            # It holds unless the new look finds that it works.
+            defect.finding, defect.shown = "stands", seen[1]
         return False
-    defect.finding = "stands" if seen[0] == "shown" else "works"
+    defect.finding = "works"
     defect.shown = seen[1] or _words(text, 400)
     return True
 
