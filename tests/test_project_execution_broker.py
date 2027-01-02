@@ -14,7 +14,10 @@ from services.retrieval.project_identity import ProjectError
 
 class ExecutionBrokerTests(TestCase):
     def broker(self) -> ExecutionBroker:
-        return ExecutionBroker("editor", "org", "project")
+        broker = ExecutionBroker("editor", "org", "project")
+        # One try here; what gets no answer is put again in test_work_lease.
+        broker.again_seconds = 0
+        return broker
 
     def test_begin_uses_sixty_second_timeout(self) -> None:
         with self.successful_session() as session_factory:

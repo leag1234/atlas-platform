@@ -1121,8 +1121,6 @@ class WorkExecution:
             cleanup_confirmed=False,
         )
         data.update(changes)
-        if operation == "check":
-            return dict(await work_lease.asked(self.broker.call, "turn", data))
         return dict(await self.broker.call("turn", data))
 
     async def check(self) -> None:
