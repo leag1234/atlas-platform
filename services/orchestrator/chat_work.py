@@ -16,6 +16,7 @@ import asyncio
 import re
 import logging
 import os
+from collections.abc import Sequence
 from typing import Any
 from uuid import uuid4
 
@@ -156,14 +157,15 @@ def work_gate_open() -> bool:
 
 
 def eligible(request: ChatRequest) -> bool:
-    """A plain chat turn that may reach Work: no project, no code mode, no attachment."""
+    """A plain chat turn that may reach Work: no project, no code mode."""
     if not chat_work_enabled() or not work_gate_open():
         return False
     if request.project_id is not None or request.org_id is not None:
         return False
     if request.code_mode or request.project_action != "chat":
         return False
-    if request.continuation or request.has_attachments:
+    # An upload known by its tag alone: Work has no bytes of it to start from.
+    if request.continuation or (request.has_attachments and not request.documents):
         return False
     # The interface sends its own tasks (title, tags, suggestions) through the
     # same endpoint, quoting the conversation: they are never the user's request.
@@ -205,6 +207,7 @@ async def _public(
     path: str,
     body: dict[str, Any] | None = None,
     revision: object = None,
+    form: tuple[bytes, str] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     from services.orchestrator.project_ui import bounded_json, broker_identity
 
@@ -215,10 +218,13 @@ async def _public(
         headers["Idempotency-Key"] = str(uuid4())
     if revision is not None:
         headers["If-Match"] = f'"{revision}"'
+    if form is not None:
+        headers["Content-Type"] = form[1]
     async with client.request(
         method,
         retrieval_url() + path,
         json=body,
+        data=None if form is None else form[0],
         headers=headers,
         allow_redirects=False,
     ) as reply:
@@ -308,7 +314,11 @@ async def _find_binding(
     session_id = binding.get("work_session_id")
     if not isinstance(session_id, str):
         return None
-    return {"conversation_id": str(bound["id"]), "work_session_id": session_id}
+    return {
+        "conversation_id": str(bound["id"]),
+        "work_session_id": session_id,
+        "revision": str(bound.get("revision", 0)),
+    }
 
 
 async def _bind_conversation(
@@ -360,6 +370,8 @@ async def _ensure_work_session(
     org: str,
     project: str,
     conversation_id: str,
+    folders: Sequence[str] = (),
+    files: Sequence[dict[str, str]] = (),
 ) -> str:
     status, session = await _public(
         client,
@@ -368,13 +380,34 @@ async def _ensure_work_session(
         f"/api/atlas/orgs/{org}/projects/{project}/work-sessions",
         {
             "conversation_id": conversation_id,
-            "folder_ids": [],
-            "base_versions": [],
+            "folder_ids": list(folders),
+            "base_versions": list(files),
         },
     )
     if status not in (200, 201) or not isinstance(session.get("id"), str):
         raise RuntimeError("work_session_unavailable")
     return str(session["id"])
+
+
+async def _session_holds(
+    client: aiohttp.ClientSession,
+    subject: str,
+    org: str,
+    project: str,
+    session: str,
+    files: Sequence[dict[str, str]],
+) -> bool:
+    """Whether this session started from each of these files, as they stand."""
+    status, value = await _public(
+        client,
+        subject,
+        "GET",
+        f"/api/atlas/orgs/{org}/projects/{project}/work-sessions/{session}",
+    )
+    held = value.get("base_file_versions") or [] if status == 200 else []
+    return {(file["file_id"], file["version_id"]) for file in files} <= {
+        (item["file_id"], item["version_id"]) for item in held
+    }
 
 
 _DELIVERED_KINDS = (
@@ -579,8 +612,14 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
         # The model decided (ATLAS_MODEL_ROUTER=1): a file, code to run or a
         # machine task goes to Work; a follow-up of another kind ("other") goes
         # back to a workspace this conversation already has; an answer, research,
-        # drawing or app stays in the chat.
-        reason = routed.kind if routed.work else None
+        # drawing or app stays in the chat. Made from attached files, an app or a
+        # drawing is Work's too: the chat reads what they say, it cannot use them.
+        reason = (
+            routed.kind
+            if routed.work
+            or (bool(request.documents) and routed.kind in {"app", "drawing"})
+            else None
+        )
         follow_up = reason is None and routed.follow_up and routed.kind == "other"
         # A changed file says which kind it was delivered as (see below).
         hint = routed.follow_up
@@ -659,18 +698,40 @@ async def _escalate(request: ChatRequest, item: Interaction) -> bool:
                 if chat_conversation_id
                 else None
             )
+            folders: list[str] = []
+            files: list[dict[str, str]] = []
+            revision: object
             if existing is not None:
-                bound_conversation, session_id = (
+                bound_conversation, session_id, revision = (
                     existing["conversation_id"],
                     existing["work_session_id"],
+                    existing.get("revision", 0),
                 )
             else:
                 title = " ".join(request.user_text.split())[:80] or "Chat"
                 bound_conversation, revision = await _create_conversation(
                     client, subject, org, project, title
                 )
+                session_id = ""
+            if request.documents:
+                from services.orchestrator import chat_files
+
+                folder, files = await chat_files.place(
+                    client,
+                    subject,
+                    f"/api/atlas/orgs/{org}/projects/{project}",
+                    bound_conversation,
+                    request.documents,
+                )
+                folders = [folder]
+                if session_id and not await _session_holds(
+                    client, subject, org, project, session_id, files
+                ):
+                    # A file joined later: the next turns start from it too.
+                    session_id = ""
+            if not session_id:
                 session_id = await _ensure_work_session(
-                    client, subject, org, project, bound_conversation
+                    client, subject, org, project, bound_conversation, folders, files
                 )
                 if chat_conversation_id:
                     await _bind_conversation(
