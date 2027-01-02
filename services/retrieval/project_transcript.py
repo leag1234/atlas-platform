@@ -442,6 +442,16 @@ class Transcript:
         selected: list[str],
         session: str | None = None,
     ) -> dict[str, Any]:
+        with self.files.reading():
+            return self._context(conversation, query, selected, session)
+
+    def _context(
+        self,
+        conversation: str,
+        query: str,
+        selected: list[str],
+        session: str | None,
+    ) -> dict[str, Any]:
         self.files.get("conversation", conversation)
         self.check_sources(selected)
         instructions_file = self.files.get(

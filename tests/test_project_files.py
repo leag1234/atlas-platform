@@ -252,7 +252,7 @@ class ProjectFilesTests(ProjectIsolationTests):
             folders = counted["n"]
             self.assertLessEqual(len(queries), 1 + folders)
             self.assertLess(len(queries), 10)
-            self.assertIsNone(files.folders)
+            self.assertIsNone(scope.seen)
             listed_queries = list(queries)
             # A folder read outside a listing is read again, never from memory.
             files.db = Counting()  # type: ignore[assignment]
@@ -262,6 +262,102 @@ class ProjectFilesTests(ProjectIsolationTests):
             finally:
                 files.db = database
             self.assertEqual(len(queries), len(listed_queries) + 2)
+
+    def test_a_long_history_is_checked_once(self) -> None:
+        """Each version is made from those before: every message walked the whole
+        history of each file again, and held the organization 17 s at the 11th turn
+        of a project of 39 files (2027-01-02)."""
+        turns, names = 9, 4
+        with store(self.app_dsn).scope(
+            self.identity("editor"), self.org, self.project
+        ) as scope:
+            files, documents = (
+                ProjectFiles(scope),
+                ScopedProjectDocuments(ProjectFiles(scope)),
+            )
+            folder = files.folder(
+                dict(name="Made", locality="server", model_use="allow")
+            )
+            private = files.folder(
+                dict(name="Kept", locality="server", model_use="deny")
+            )
+            common = dict(
+                mime="text/plain",
+                size_bytes=1,
+                sha256=None,
+                source_locator=None,
+                index_status="ready",
+                availability="available",
+            )
+            held = []
+            secret = self.made(files, private, "secret.txt", [], common)
+            for name in range(names + 1):
+                held.append(self.made(files, folder, f"part-{name}.txt", [], common))
+            # The last file is made from something no model may read.
+            self.made(files, folder, "part-4.txt", [secret], common, held[4][0])
+            for _ in range(turns):
+                before = [version for _, version in held[:names]]
+                for file, _ in held[:names]:
+                    version = self.made(files, folder, "", before, common, file)
+                    held[held.index((file, _))] = (file, version[1])
+            database, queries = files.db, []
+
+            class Counting:
+                def execute(self, query: Any, *args: Any, **kwargs: Any) -> Any:
+                    queries.append(str(query))
+                    return database.execute(query, *args, **kwargs)
+
+            documents.files.db = Counting()  # type: ignore[assignment]
+            read = [source["version_id"] for source in documents.sources()]
+            made = {version for _, version in held}
+            self.assertEqual(
+                sorted(v for v in read if v in made),
+                sorted(version for _, version in held[:names]),
+            )
+            # Each version and its deliverable, never once per path between them.
+            self.assertLess(len(queries), 6 * names * (turns + 1) + 40)
+            self.assertIsNone(scope.seen)
+
+    def made(
+        self,
+        files: ProjectFiles,
+        folder: dict[str, Any],
+        path: str,
+        sources: list[Any],
+        common: dict[str, Any],
+        file: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], str]:
+        """A published version made from others, and the text read from it."""
+        version, deliverable = files.new(), files.new()
+        if file is None:
+            file = dict(files.new(), **common, origin="work", folder_id=folder["id"])
+            file.update(
+                relative_path=path,
+                version_id=version["id"],
+                classification="internal",
+                locality="server",
+            )
+            files.put("file", file, folder["id"])
+        else:
+            file["version_id"] = version["id"]
+            files.save(file)
+        version.update(common, origin="work", file_id=file["id"])
+        files.put("version", version, file["id"])
+        deliverable.update(
+            file_version_id=version["id"],
+            size_bytes=1,
+            source_version_ids=[s if isinstance(s, str) else s[1] for s in sources],
+        )
+        files.put("deliverable", deliverable, version["id"])
+        chunk = dict(
+            file_id=file["id"],
+            version_id=version["id"],
+            chunk_id=version["id"],
+            locator=dict(kind="characters", start=0, end=1),
+            text="x",
+        )
+        files.put("derived", dict(files.new(), chunks=[chunk]), version["id"], "E")
+        return file, version["id"]
 
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory(dir=ROOT / "BRAIN")

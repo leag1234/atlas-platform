@@ -286,20 +286,23 @@ class ScopedProjectDocuments:
             "SELECT parent_id,data FROM atlas_projects.resources WHERE org_id=%s AND project_id=%s AND kind='derived' AND data->>'deleted_at' IS NULL",
             (files.org, files.project),
         ).fetchall()
-        for row in rows:
-            if row["data"].get("processor") == "typed-memory-1":
-                continue
-            try:
-                version = files.get("version", str(row["parent_id"]))
-                file, _ = files.version(
-                    version["file_id"], version["id"], model=True, extraction=True
-                )
-                self.authorize(file)
-                if file["version_id"] == version["id"]:
+        with files.reading():
+            for row in rows:
+                if row["data"].get("processor") == "typed-memory-1":
+                    continue
+                try:
+                    version = files.get("version", str(row["parent_id"]))
+                    file = files.get("file", version["file_id"])
+                    if file["version_id"] != version["id"]:
+                        continue  # Replaced: nobody reads it as a source.
+                    files.version(
+                        version["file_id"], version["id"], model=True, extraction=True
+                    )
+                    self.authorize(file)
                     result.extend(row["data"]["chunks"])
-            except ProjectError as exc:
-                if exc.status not in (403, 404, 409):
-                    raise
+                except ProjectError as exc:
+                    if exc.status not in (403, 404, 409):
+                        raise
         return result
 
     def resolve(self, key: str) -> dict[str, Any]:

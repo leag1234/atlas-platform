@@ -19,6 +19,7 @@ import yaml
 from packages import addressing
 from packages.ports import atlas_ports
 from services.orchestrator import (
+    work_lease,
     file_versions,
     file_states,
     kept_work,
@@ -1120,8 +1121,9 @@ class WorkExecution:
             cleanup_confirmed=False,
         )
         data.update(changes)
-        result = await self.broker.call("turn", data)
-        return dict(result)
+        if operation == "check":
+            return dict(await work_lease.asked(self.broker.call, "turn", data))
+        return dict(await self.broker.call("turn", data))
 
     async def check(self) -> None:
         from services.retrieval.project_identity import ProjectError
@@ -1483,15 +1485,8 @@ async def process_work(
     owner = asyncio.current_task()
     assert owner is not None
 
-    async def heartbeat() -> None:
-        try:
-            while True:
-                await asyncio.sleep(5)
-                await execution.turn("renew")
-        except (ProjectError, OSError, ValueError):
-            owner.cancel()
-
-    renewal = asyncio.create_task(heartbeat())
+    lease = work_lease.Renewal(execution)
+    renewal = asyncio.create_task(lease.keep(owner))
     try:
         async with asyncio.timeout(limits.wall_clock):
             # A first status is stored as soon as the turn holds its session,
@@ -2324,6 +2319,10 @@ async def process_work(
                 # after the turn.
                 await examination.observe(tools, left().wall_clock)
     except asyncio.CancelledError:
+        if lease.lost:
+            # Nobody stopped it: it failed, and may be started again.
+            owner.uncancel()
+            raise ProjectError(503, "dependency_unavailable") from None
         terminal = "cancelled"
         raise
     except ProjectError as exc:
