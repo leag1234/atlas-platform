@@ -41,7 +41,11 @@ class HetznerWorkCallsTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     result["usage"],
-                    {"prompt_tokens": 6440, "completion_tokens": 126},
+                    {
+                        "prompt_tokens": 6440,
+                        "completion_tokens": 126,
+                        "prompt_tokens_details": {"cached_tokens": 6288},
+                    },
                 )
 
 

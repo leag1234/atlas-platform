@@ -366,6 +366,7 @@ async def stream_quality(
     incoming = incoming_tokens(input_bytes, request.tools)
     spent = Decimal(0)
     prompt_tokens = completion_tokens = trace_tokens = answer_tokens = 0
+    cached = 0
     retry_completion_tokens = 0
     reasoning = ""
     estimated = retried = fallback = False
@@ -887,6 +888,7 @@ async def stream_quality(
                     model,
                     failed_usage.prompt_tokens,
                     failed_usage.completion_tokens,
+                    failed_usage.cached,
                 )
                 prompt_tokens += failed_usage.prompt_tokens
                 completion_tokens += failed_usage.completion_tokens
@@ -965,7 +967,10 @@ async def stream_quality(
             or usage.completion_tokens > current.max_tokens
         ):
             raise RuntimeError("provider_usage_exceeds_reservation")
-        spent += policy.cost(model, usage.prompt_tokens, usage.completion_tokens)
+        spent += policy.cost(
+            model, usage.prompt_tokens, usage.completion_tokens, usage.cached
+        )
+        cached += usage.cached
         prompt_tokens += usage.prompt_tokens
         completion_tokens += usage.completion_tokens
         trace = str(result.get("reasoning", ""))
@@ -1226,6 +1231,8 @@ async def stream_quality(
                     "answer_tokens": answer_tokens,
                     "token_split_estimated": estimated,
                     "cost_eur": str(spent),
+                    "prompt_tokens": prompt_tokens,
+                    "cached_tokens": cached,
                     "reasoning_retried": retried,
                     "fallback": fallback,
                 }

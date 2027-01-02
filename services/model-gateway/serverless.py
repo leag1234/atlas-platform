@@ -221,10 +221,19 @@ class ServerlessPolicy:
             )
         return efforts
 
-    def cost(self, model: str, incoming: int, outgoing: int) -> Decimal:
+    def cost(
+        self, model: str, incoming: int, outgoing: int, cached: int = 0
+    ) -> Decimal:
+        """cached: the part of incoming the provider reports taken from its cache,
+        billed at its own rate. Only for a measured answer: a reservation never
+        counts on the cache."""
         price = self.prices[model]
+        rate = Decimal(str(price["input_eur_per_mtok"]))
+        reduced = price.get("cached_input_eur_per_mtok")
+        cached = min(max(cached, 0), incoming) if reduced is not None else 0
         return (
-            incoming * Decimal(str(price["input_eur_per_mtok"]))
+            (incoming - cached) * rate
+            + cached * Decimal(str(reduced if reduced is not None else rate))
             + outgoing * Decimal(str(price["output_eur_per_mtok"]))
         ) / 1_000_000
 

@@ -21,8 +21,16 @@ from collections.abc import AsyncGenerator
 
 import aiohttp
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from packages.validation import numeric_limit, malformed_tool_name
+from stream_usage import cached_tokens
 
 
 def classify(messages: list[dict[str, object]]) -> str:
@@ -67,7 +75,23 @@ class Choice(BaseModel):
 
 class Usage(BaseModel):
     prompt_tokens: int = Field(ge=0, strict=True)
-    completion_tokens: int = Field(ge=0, le=16000, strict=True)
+    # What was counted, not what is allowed: max_tokens bounds an answer before it
+    # is written, and what it costs is checked. A bound here, lower than the room
+    # given for reasoning, threw long answers away once paid for (2027-01-02).
+    completion_tokens: int = Field(ge=0, strict=True)
+    # What the provider took from its cache, billed at a lower rate. Nothing else
+    # of these details is kept, and an unusable count is no reason to refuse an answer.
+    prompt_tokens_details: dict[str, int] | None = None
+
+    @field_validator("prompt_tokens_details", mode="before")
+    @classmethod
+    def only_cached(cls, details: object) -> dict[str, int] | None:
+        count = cached_tokens({"prompt_tokens_details": details})
+        return {"cached_tokens": count} if count else None
+
+    @property
+    def cached(self) -> int:
+        return (self.prompt_tokens_details or {}).get("cached_tokens", 0)
 
 
 class Completion(BaseModel):
@@ -523,7 +547,10 @@ class AgentProvider:
             if not isinstance(usage, dict):
                 raise RuntimeError("provider_response_invalid")
             actual = policy.cost(
-                model, int(usage["prompt_tokens"]), int(usage["completion_tokens"])
+                model,
+                int(usage["prompt_tokens"]),
+                int(usage["completion_tokens"]),
+                cached_tokens(usage),
             )
             logging.getLogger(__name__).info(
                 json.dumps(
@@ -619,7 +646,7 @@ class AgentProvider:
                 raise RuntimeError("provider_response_invalid")
             return {
                 "text": reply.content or "",
-                "usage": completion.usage.model_dump(),
+                "usage": completion.usage.model_dump(exclude_none=True),
                 "calls": [
                     {
                         "id": call.id,

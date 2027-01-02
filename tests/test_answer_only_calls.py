@@ -8,6 +8,19 @@ from streaming import StreamDecoder
 from test_streaming_decoder import end, frame
 
 
+class LongAnswerTests(unittest.TestCase):
+    def test_a_long_answer_written_with_its_reasoning_is_kept(self) -> None:
+        # Room for reasoning is added to the 16000 tokens a file may take.
+        decoder = StreamDecoder(allow_length=True, max_tokens=18000)
+        decoder.feed(frame({"content": "A whole file."}) + end("stop", 18000))
+        decoder.finish()
+        assert decoder.result is not None
+        self.assertEqual(decoder.result["text"], "A whole file.")
+        usage = decoder.result["usage"]
+        assert isinstance(usage, dict)
+        self.assertEqual(usage["completion_tokens"], 18000)
+
+
 class AnswerOnlyCallTests(unittest.TestCase):
     def test_ignore_calls_discards_pseudo_call_and_keeps_text(self) -> None:
         decoder = StreamDecoder(ignore_calls=True)
