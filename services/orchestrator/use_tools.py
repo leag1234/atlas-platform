@@ -82,6 +82,12 @@ class AppStep(Arguments):
         max_length=20_000,
         description="set on a file field: the text of the file to give, when it is not one the page saved (an older save, a damaged file)",
     )
+    times: int = Field(
+        default=1,
+        ge=1,
+        le=100,
+        description="click and key: how many times in a row, told as one step (to go past a limit)",
+    )
 
 
 class UseApp(Arguments):
@@ -113,7 +119,7 @@ DESCRIPTIONS = {
         "localStorage and sessionStorage, page errors, console errors and dialogs "
         "after each step, the sound the page played since the step before (its "
         "peak: 0 is silence, over 1 is distorted; add a wait step to listen "
-        "longer) and the files it gave to download. A microphone and a camera "
+        "longer) and the files it gave to download, with what a text file says. A microphone and a camera "
         "are simulated, so a recording can be tried. The steps run on the page "
         "served from an address; opened_by_double_click is there when a browser "
         "refuses part of it once the file is opened from its folder, with the "

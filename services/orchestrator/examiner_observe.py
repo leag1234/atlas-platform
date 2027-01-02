@@ -757,6 +757,9 @@ def step_changes(before: Any, after: Any, indent: str = "   ") -> list[str]:
     return lines
 
 
+# Files the page gave whose text is shown.
+GIVEN_SHOWN = 2
+
 # What a step that changed no text, field, control or stored data is told as.
 NOTHING_CHANGED = "   nothing changed on the page or in its stored data"
 DRAWN = dict(
@@ -806,8 +809,16 @@ def describe_app(
     ]
     if given:
         tail += f"; files given to download: {given[:5]}"
+    # The last one of each name, as the person would open it.
+    said = {
+        str(file.get("name")): str(file["text"])
+        for file in outcome.get("downloads") or []
+        if isinstance(file, dict) and isinstance(file.get("text"), str)
+    }
     if len(tail) > STATE_ITEMS * 2:
         tail = tail[: STATE_ITEMS * 2] + " ... (cut)"
+    for file_name, text in list(said.items())[-GIVEN_SHOWN:]:
+        tail += f"\nWHAT {file_name} SAYS:\n{text}"
     if opened_only or len(steps) <= 1:
         return "\n".join(
             [
@@ -850,6 +861,9 @@ def describe_app(
         value = asked[position].get("value") if position < len(asked) else None
         if value is not None:
             action += f" = {json.dumps(value, ensure_ascii=False)}"
+        times = asked[position].get("times") if position < len(asked) else None
+        if isinstance(times, int) and times > 1:
+            action += f" ({times} times)"
         named = json.dumps(step.get("named"), ensure_ascii=False)
         found = str(step.get("found_by") or "")
         if found and step.get("named"):

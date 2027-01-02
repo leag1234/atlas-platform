@@ -254,7 +254,9 @@ class CriticTests(unittest.TestCase):
             (["same", "shown", "shown"], "stands"),
             # One reader alone does not hold a project back.
             (["shown", "other", "shown", "shown"], "stands"),
-            (["shown", "absent"], "works"),
+            # Two who disagree settle nothing: it is tried again.
+            (["shown", "absent", "shown", "shown"], "stands"),
+            (["shown", "absent", "absent"], "works"),
             (["same"] * 9, "unproven"),
         ):
             model = Model(

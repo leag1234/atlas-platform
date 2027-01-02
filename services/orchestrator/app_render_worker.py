@@ -464,6 +464,8 @@ USE_FIELDS = 30
 USE_STORAGE_VALUE = 400
 USE_STORAGE_KEYS = 50
 USE_WAIT_MS = 5000
+# A click or a key again and again in one step: a limit is passed by going past it.
+USE_TIMES = 100
 USE_SETTLE_MS = 250
 OBSERVE = r"""
 (limits) => {
@@ -962,10 +964,40 @@ def gesture(page: Any, locator: Any, action: str, value: Any) -> None:
         page.mouse.up()
 
 
-def weight(file: Any) -> dict[str, Any]:
-    """The size of a file the page gave to the person, or why it has none."""
+# What is shown of a file the page gave: its beginning, and its end, where totals are.
+GIVEN_HEAD, GIVEN_TAIL = 1500, 1000
+
+
+def given_text(content: bytes) -> str | None:
+    """What a file the page gave says, its middle left out when it is long; None
+    when it is not text."""
     try:
-        return {"size_bytes": os.path.getsize(file.path())}
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return None
+    if "\0" in text:
+        return None
+    left = len(text) - GIVEN_HEAD - GIVEN_TAIL
+    if left <= 0:
+        return text
+    return (
+        text[:GIVEN_HEAD]
+        + f"\n[... {left} characters not shown ...]\n"
+        + text[-GIVEN_TAIL:]
+    )
+
+
+def given_file(file: Any) -> dict[str, Any]:
+    """The size of a file the page gave to the person and what it says, or why it
+    has none: an export without the totals asked for had only a size."""
+    try:
+        with open(file.path(), "rb") as held:
+            content = held.read()
+        text = given_text(content)
+        return {
+            "size_bytes": len(content),
+            **({} if text is None else {"text": text}),
+        }
     except Exception as error:  # noqa: BLE001 - a download that failed is told
         return {"error": short(error)[:120]}
 
@@ -1176,6 +1208,7 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
             action = str(step.get("action") or "")
             target = str(step.get("target") or "")
             value = step.get("value")
+            times = max(1, min(USE_TIMES, int(step.get("times") or 1)))
             at["answer"] = value if action == "click" else None
             entry: dict[str, Any] = {"step": number, "action": action}
             if target:
@@ -1217,7 +1250,10 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
                     if action == "click":
                         if locator is None:
                             raise LookupError("click_needs_a_target")
-                        locator.click(timeout=2000)
+                        for done in range(times):
+                            if time.monotonic() > budget:
+                                raise LookupError(f"stopped_after_{done}_times")
+                            locator.click(timeout=2000)
                     elif action == "set":
                         if locator is None:
                             raise LookupError("set_needs_a_target")
@@ -1240,7 +1276,8 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
                     elif action == "key":
                         if locator is not None:
                             locator.focus(timeout=2000)
-                        page.keyboard.press(str(value or "Enter"))
+                        for _ in range(times):
+                            page.keyboard.press(str(value or "Enter"))
                     else:
                         raise LookupError("unknown_action")
                 page.wait_for_timeout(USE_SETTLE_MS)
@@ -1263,7 +1300,7 @@ def use_main(settings: dict[str, Any], document: bytes) -> int:
                     page.screenshot(type="jpeg", quality=70)
                 ).decode()
         downloads = [
-            {"step": step, "name": short(file.suggested_filename), **weight(file)}
+            {"step": step, "name": short(file.suggested_filename), **given_file(file)}
             for step, file in saved
         ]
         browser.close()
