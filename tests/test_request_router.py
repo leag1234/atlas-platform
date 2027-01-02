@@ -889,12 +889,6 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         cases = [
             request("### Task:\nSuggest 3 follow-up questions"),
             request(
-                "Summarise this",
-                documents=[
-                    {"filename": "a.pdf", "file_data": "data:application/pdf;base64,AA"}
-                ],
-            ),
-            request(
                 "x",
                 project_id="123e4567-e89b-12d3-a456-426614174000",
                 conversation_id="123e4567-e89b-12d3-a456-426614174001",
@@ -911,15 +905,38 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(await request_router.route(req))
         gateway.assert_not_awaited()
 
-    async def test_questions_about_an_attached_document_are_not_routed(self) -> None:
-        # The chat reads attachments itself: whatever the wording, the language
-        # or the way the file arrives, no routing call is made, so the turn can
-        # never be handed to Work, which does not receive the attachment.
+    async def test_an_attached_file_is_named_to_the_router(self) -> None:
+        # Reading a file or working on it is the model's decision: the call names
+        # the files and says what each answer means. A turn without one keeps
+        # its call as it was.
         gateway = AsyncMock(return_value=reply('{"kind": "run"}'))
         document = {
-            "filename": "note.pdf",
-            "file_data": "data:application/pdf;base64,AA",
+            "filename": "orders.csv",
+            "file_data": "data:text/csv;base64,YSxiCjEsMgo=",
         }
+        with (
+            router_on(),
+            patch("services.orchestrator.request_router._gateway", gateway),
+        ):
+            routed = await request_router.route(
+                request("Which month is the worst?", documents=[document])
+            )
+            self.assertIsNotNone(routed)
+            self.assertTrue(routed is not None and routed.work)
+            system, user = gateway.await_args_list[0].args[0]["messages"]
+            self.assertEqual(
+                json.loads(user["content"])["attached_files"], ["orders.csv"]
+            )
+            self.assertIn("attached_files names the files", system["content"])
+            await request_router.route(request("Which month is the worst?"))
+            system, user = gateway.await_args_list[-1].args[0]["messages"]
+            self.assertNotIn("attached_files", json.loads(user["content"]))
+            self.assertNotIn("attached_files", system["content"])
+
+    async def test_an_upload_known_by_its_tag_is_not_routed(self) -> None:
+        # No bytes of the file came with the turn: the chat reads it where it is,
+        # Work would start without it.
+        gateway = AsyncMock(return_value=reply('{"kind": "run"}'))
         tag = (
             '<attached_files>\n<file type="filesystem" url="f1" '
             'content_type="application/pdf" name="note.pdf"/>\n</attached_files>\n'
@@ -940,7 +957,6 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         ]
         cases = []
         for question in questions:
-            cases.append(request(question, documents=[document]))
             cases.append(request(tag + question))
             # A later question in a conversation whose first message had the file.
             cases.append(

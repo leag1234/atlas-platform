@@ -269,12 +269,12 @@ def decision(request: object) -> Decision | None:
 
 
 def eligible(request: ChatRequest) -> bool:
-    """A plain chat turn: no continuation, attachment, image or interface task."""
+    """A plain chat turn: no continuation, image or interface task."""
     if request.__dict__.get(SKIP_KEY):
         return False
     if request.code_mode or request.project_id is not None:
         return False
-    if request.continuation or request.has_attachments:
+    if request.continuation or (request.has_attachments and not request.documents):
         return False
     if any(message.images for message in request.messages):
         return False
@@ -533,6 +533,8 @@ def _computer_section(names: Sequence[str]) -> str:
 
 
 # The person's connectors, for the calls of this turn (route sets it).
+# The names of the files attached to this turn, beside the message in the call.
+ATTACHED: ContextVar[tuple[str, ...]] = ContextVar("attached", default=())
 CONNECTORS: ContextVar[tuple[dict[str, Any], ...]] = ContextVar(
     "connectors", default=()
 )
@@ -550,6 +552,22 @@ def _connector_section(connectors: Sequence[Mapping[str, Any]]) -> str:
         "file: it is done there. A request only to read, find or summarise what is "
         "there keeps its other kind, and so does something new to write, draw, "
         "build or download when nothing says that it goes there.\n"
+    )
+
+
+def _files_section(names: Sequence[str]) -> str:
+    """The attached files of this turn; nothing for a turn without any, whose
+    call stays as it was."""
+    if not names:
+        return ""
+    return (
+        "\n\nattached_files names the files the person attached for the last message. "
+        "Decide what they want delivered as for any message. A question answered by "
+        'reading what the files say (explain, summarise, translate, find a passage) is "answer". '
+        "When the reply has to be worked out from the files themselves - totals, "
+        "comparisons, causes or trends in tables of data, code to change, test or run, "
+        'a file to convert or repair - it is never "answer": "file" when they want '
+        'something to keep, send or show to others, or the files back changed; else "run".'
     )
 
 
@@ -595,6 +613,8 @@ def messages(
     if older_user:
         data["first_request"] = _clip(older_user[0], _HISTORY_CHARACTERS)
     data["last_message"] = _clip(text, _MESSAGE_CHARACTERS)
+    if attached := ATTACHED.get():
+        data["attached_files"] = list(attached)
     if computers := CONNECTED.get():
         data["connected_computers"] = list(computers)
     if connectors := CONNECTORS.get():
@@ -604,6 +624,7 @@ def messages(
         + _skills_section(skills if skills is not None else skill_view())
         + _computer_section(computers)
         + _connector_section(connectors)
+        + _files_section(attached)
     )
     return [
         {"role": "system", "content": system},
@@ -1217,6 +1238,7 @@ async def route(request: ChatRequest) -> Decision | None:
     )
     CONNECTED.set(computers)
     CONNECTORS.set(connectors)
+    ATTACHED.set(tuple(document.filename for document in request.documents))
     # Trained while the calls run (about half a second, once per process).
     router_local.warm()
     routed, milliseconds, cost, reason, attempts = await _classify(

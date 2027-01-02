@@ -254,20 +254,14 @@ class RoutingTests(unittest.TestCase):
 
 
 class AttachedDocumentTests(unittest.IsolatedAsyncioTestCase):
-    async def test_a_question_about_an_attached_document_never_reaches_work(
-        self,
-    ) -> None:
-        # Work does not receive the attachment: even a decision that names a
+    async def test_an_upload_known_by_its_tag_never_reaches_work(self) -> None:
+        # Work would start without the file: even a decision that names a
         # run or a file (kept from an earlier gate, or the lexical test) leaves
         # the turn to the chat, without any call to the project service.
         from services.orchestrator.chat_work import eligible, escalate_to_work
         from services.orchestrator.interactions import Interaction
         from services.orchestrator.request_router import DECISION_KEY, Decision
 
-        document = {
-            "filename": "note.pdf",
-            "file_data": "data:application/pdf;base64,AAAA",
-        }
         tag = (
             '<attached_files>\n<file type="filesystem" url="f1" '
             'content_type="application/pdf" name="note.pdf"/>\n</attached_files>\n'
@@ -292,10 +286,7 @@ class AttachedDocumentTests(unittest.IsolatedAsyncioTestCase):
             patch("services.orchestrator.code_mode.process_work", new=work),
         ):
             for question in questions:
-                for req in (
-                    request(question, documents=[document]),
-                    request(tag + question),
-                ):
+                for req in (request(tag + question),):
                     for kind in ("run", "file", "remote"):
                         with self.subTest(text=req.user_text, kind=kind):
                             req.__dict__[DECISION_KEY] = Decision(kind=kind)
