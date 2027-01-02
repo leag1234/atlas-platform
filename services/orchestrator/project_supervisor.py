@@ -96,7 +96,7 @@ def stopped() -> bool:
     return bool(switch) and Path(str(switch)).exists()
 
 
-async def tick() -> list[dict[str, Any]]:
+async def tick(started: bool = False) -> list[dict[str, Any]]:
     from services.orchestrator.chat_pipeline import retrieval_url
     from services.orchestrator.project_ui import bounded_json
 
@@ -105,6 +105,7 @@ async def tick() -> list[dict[str, Any]]:
     ) as client:
         async with client.post(
             retrieval_url() + "/internal/atlas/supervisor/tick",
+            json=dict(started=started),
             headers={
                 "X-Atlas-Execution-Secret": os.environ.get(
                     "ATLAS_PROJECT_EXECUTION_SECRET", ""
@@ -329,13 +330,19 @@ async def handle(job: dict[str, Any], slots: asyncio.Semaphore) -> None:
 async def loop() -> None:
     active: set[asyncio.Task[None]] = set()
     slots = asyncio.Semaphore(RUNNING)
+    # What the service was doing when it stopped is given again, once.
+    started = True
     try:
         while True:
             # After the pause: both services are up by then, and a restart that
             # follows another starts nothing twice.
             await asyncio.sleep(PERIOD)
             try:
-                for job in [] if stopped() else await tick():
+                if stopped():
+                    continue
+                jobs = await tick(started)
+                started = False
+                for job in jobs:
                     task = asyncio.create_task(handle(job, slots))
                     active.add(task)
                     task.add_done_callback(active.discard)

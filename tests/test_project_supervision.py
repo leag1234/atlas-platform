@@ -117,10 +117,12 @@ class SupervisionTests(ProjectConversationTests):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
-    def tick(self, after: timedelta = timedelta(0)) -> list[dict[str, Any]]:
+    def tick(
+        self, after: timedelta = timedelta(0), started: bool = False
+    ) -> list[dict[str, Any]]:
         moment = clock() + after
         with patch.object(supervision, "clock", return_value=moment):
-            response = self.private("tick")
+            response = self.private("tick", dict(started=started))
         self.assertEqual(response.status_code, 200, response.text)
         return list(response.json()["jobs"])
 
@@ -235,6 +237,17 @@ class SupervisionTests(ProjectConversationTests):
         view = self.view()
         self.assertEqual(self.journal(), [("checked", "done")])
         self.assertEqual((view["unread"], view["spent_eur"]), (0, 0.0004))
+
+    def test_a_restart_gives_again_what_was_not_done(self) -> None:
+        self.switch()
+        self.ended()
+        (job,) = self.tick(LATER)
+        self.assertEqual(self.tick(LATER), [])
+        # The service stopped while it read: it is asked once more when it is back.
+        self.assertEqual(self.tick(LATER, started=True), [job])
+        self.assertEqual(self.tick(LATER), [])
+        self.judged("done")
+        self.assertEqual(self.tick(LATER, started=True), [])
 
     def test_the_day_s_ceiling_stops_the_questions(self) -> None:
         self.switch()
