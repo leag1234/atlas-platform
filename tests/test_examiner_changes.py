@@ -697,13 +697,22 @@ class CurrentVersionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ask Atlas to correct it", outcome.item.reponse)
 
     async def test_a_corrected_version_takes_its_place(self) -> None:
-        outcome = await self.second_turn(605, 650)
+        outcome = await self.second_turn(605, 650650)
         self.assertEqual(
             [(name, revised) for name, _, revised in outcome.world.published],
             [(BOOK, True)],
         )
+        self.assertEqual(outcome.world.project[BOOK], workbook(650650))
+        self.assertNotIn("Not applied", outcome.item.reponse)
+
+    async def test_a_change_the_turn_undoes_leaves_the_file_as_it_is(self) -> None:
+        # Back to the bytes the project holds: no version to write, and the one
+        # that broke what was proven is no longer proposed.
+        outcome = await self.second_turn(605, 650)
+        self.assertEqual(outcome.world.published, [])
         self.assertEqual(outcome.world.project[BOOK], workbook(650))
         self.assertNotIn("Not applied", outcome.item.reponse)
+        self.assertNotIn("no longer meets", outcome.item.reponse)
 
     async def test_a_version_that_meets_the_checks_is_applied(self) -> None:
         # Another amount in the same workbook, what was proven still there.

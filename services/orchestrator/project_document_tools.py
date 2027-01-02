@@ -1862,7 +1862,35 @@ async def deliver(
     publisher = ProjectPublisher(execution)
     note: dict[str, str] = {}
     followed = False
-    from services.orchestrator import examiner_turn, waiting_changes
+    from services.orchestrator import examiner_turn, exact_files, waiting_changes
+
+    async def unchanged(
+        target: str | None, file: dict[str, Any] | None
+    ) -> dict[str, Any] | None:
+        """The bytes the project already holds are no change: the file is given
+        as it is. Written again through the model, they were asked for like a new
+        version, refused, and the person read that their file was not saved."""
+        if (
+            not target
+            or file is None
+            or file.get("sha256") != document.sha256
+            or target in (getattr(tools, "turn_created", None) or ())
+            or target in waiting_changes.of(tools)
+        ):
+            return None
+        governed = examiner_turn.governing.get()
+        if governed is not None:
+            # What this turn had proposed before is undone by these bytes.
+            governed.proposals.pop(target, None)
+        try:
+            await waiting_changes.withdraw(
+                tools, target, str(file["file_id"]), document.content
+            )
+        except ProjectError as error:
+            # Nothing waited for this file: the store has no change to close.
+            if error.status != 409:
+                raise
+        return await exact_files.give(tools, [file], deadline, document.content)
 
     async def held(
         folder_id: str, files: dict[str, dict[str, Any]]
@@ -1872,9 +1900,12 @@ async def deliver(
         takes the place of the current one, once, when the turn ends
         (examiner_govern.Governed.propose): the person is asked, or behind
         the chat it is applied unless it breaks what was verified."""
+        target = revision_target(tools, path, folder_id, files, strategy)
+        same = await unchanged(target, files.get(f"{folder_id}/{target}"))
+        if same is not None:
+            return same
         if not examiner_turn.governs():
             return None
-        target = revision_target(tools, path, folder_id, files, strategy)
         proposed: dict[str, Any] | None = examiner_turn.governing.get().propose(
             tools, target, document, path, folder, strategy, versions
         )

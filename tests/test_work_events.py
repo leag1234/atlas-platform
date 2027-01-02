@@ -107,6 +107,26 @@ class MeasurementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(measurement({"measured": "", "limit": 1, "unit": "EUR"}))
 
 
+class ToolStepsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_tool_that_lists_its_steps_is_an_event_the_service_stores(
+        self,
+    ) -> None:
+        tools, stored = work_tools()
+        steps = [{"click": "Book", "result": "ok"}, {"read": "#seats", "text": "3"}]
+        await tools.emit(
+            "tool",
+            tool="use_app",
+            label="use ferry.html",
+            status="completed",
+            output={"path": "ferry.html", "steps": steps},
+        )
+        await tools.emit("tool", tool="count", label="count", output={"steps": 4})
+        self.assertEqual(len(stored), 2)
+        self.assertNotIn("steps", stored[0]["output"])
+        self.assertEqual(json.loads(stored[0]["output"]["tool_result"])["steps"], steps)
+        self.assertEqual(stored[1]["output"]["steps"], 4)
+
+
 class LostEventTests(unittest.IsolatedAsyncioTestCase):
     async def test_an_event_the_contract_refuses_is_lost_and_the_turn_goes_on(
         self,

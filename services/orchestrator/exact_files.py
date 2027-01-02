@@ -175,11 +175,15 @@ def _one(name: str, files: dict[str, dict[str, Any]]) -> dict[str, Any]:
     )
 
 
-async def _give(
-    tools: Any, files: list[dict[str, Any]], deadline: float
+async def give(
+    tools: Any,
+    files: list[dict[str, Any]],
+    deadline: float,
+    content: bytes | None = None,
 ) -> dict[str, Any]:
     """Link files as they are: the answer names each once (file_states.lines),
-    and who examines the turn reads them like what it delivers."""
+    and who examines the turn reads them like what it delivers. content: the
+    bytes of the one file, when the turn has just written them again."""
     from services.orchestrator import examiner_turn
     from services.retrieval.project_identity import ProjectError
 
@@ -197,7 +201,7 @@ async def _give(
         given.append(entry)
         if examiner_turn.current.get() is not None:
             try:
-                raw = await _bytes(tools, file, deadline)
+                raw = content or await _bytes(tools, file, deadline)
             except (ProjectError, TimeoutError, OSError) as error:
                 log.warning("given_file_unread error=%s", type(error).__name__)
             else:
@@ -275,7 +279,7 @@ async def _publish_written(
     if len(results) == 1 and not held:
         return results[0]
     return dict(
-        published=results, **(await _give(tools, held, deadline) if held else {})
+        published=results, **(await give(tools, held, deadline) if held else {})
     )
 
 
@@ -325,7 +329,7 @@ async def publish(tools: Any, value: dict[str, Any], timeout: float) -> dict[str
         if written and (ready or path.suffix.lower() != ARCHIVE):
             return await _publish_written(tools, files, deadline)
         if path.suffix.lower() != ARCHIVE:
-            return await _give(tools, files, deadline)
+            return await give(tools, files, deadline)
         path = documents.deliverable_path(str(path))
         raw = await _archive(tools, files, deadline)
     if len(raw) > UPLOAD_CEILING:
@@ -338,7 +342,7 @@ async def publish(tools: Any, value: dict[str, Any], timeout: float) -> dict[str
     same = existing.get(f"{folder['id']}/{path}")
     if same is not None and same.get("sha256") == document.sha256:
         # The same files asked again: the archive is already there.
-        return await _give(tools, [same], deadline)
+        return await give(tools, [same], deadline)
     delivery = await documents.deliver(
         tools, document, path, folder, existing, "created", [], deadline
     )
