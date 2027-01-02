@@ -43,6 +43,11 @@ HOLD = timedelta(minutes=2)
 # "Two relaunches without success, then an alert" (owner proposal, 2026-12-31).
 RELAUNCHES = 2
 ANSWERS = 2
+# What a led project could not start (the day's ceiling, a provider that does not
+# answer) is tried again after this long, then twice as long, up to the longest wait:
+# a month of tries, so that a monthly ceiling has started anew.
+WAIT, LONGEST_WAIT = timedelta(minutes=10), timedelta(hours=6)
+WAITS = 125
 TURNS_PER_DAY = 10
 EVENT_EUR = Decimal("0.01")
 DAY_EUR = Decimal("0.10")
@@ -366,8 +371,53 @@ class Supervision:
             kept = dict(fresh(row["turn_id"]), **stays)
         return {"own": [], "asked": [], "lead": project_lead.fresh(), **kept}
 
+    def later(
+        self, row: dict[str, Any], kept: dict[str, Any], due: dict[str, Any], why: str
+    ) -> bool:
+        """What could not start, and cost next to nothing, is tried again by itself:
+        a project of several weeks stopped for good on the first day whose ceiling
+        was met. The person is told the first time; False once waiting is no use."""
+        waits = kept.get("waits", 0)
+        if waits >= WAITS or not self.leads(row["project_id"]):
+            return False
+        # Six doublings are past the longest wait.
+        wait = min(WAIT * 2 ** min(waits, 6), LONGEST_WAIT)
+        kept["waits"] = waits + 1
+        kept["due"] = dict(due, turn_id=row["turn_id"], at=(clock() + wait).isoformat())
+        if not waits:
+            self.note(row, "tell", "later", why)
+        return True
+
+    def again(self, row: dict[str, Any], kept: dict[str, Any]) -> dict[str, Any] | None:
+        """The job that was lost or put off, as it is today."""
+        due = kept.pop("due")
+        if not self.leads(row["project_id"]):
+            return None
+        if due["job"] == "review":
+            return self.look(row, kept)
+        if due["job"] != "turn":
+            return None
+        if due["kind"] in {"answer", "relaunch"}:
+            # It was counted, and did not take place.
+            kept["answers" if due["kind"] == "answer" else "relaunches"] = 0
+        for name in ("turns", "own"):
+            # The turn that never began: kept, a few of them hid the one that did,
+            # which was then taken for a message of the person.
+            if kept[name] and kept[name][-1] != row["turn_id"]:
+                kept[name].pop()
+        quiet = "at" in due  # Said the first time.
+        launched = self.launch(row, kept, due["kind"], due["words"], quiet)
+        if launched is None:
+            self.note(row, "tell", "spent", due["words"])
+        return launched
+
     def launch(
-        self, row: dict[str, Any], kept: dict[str, Any], kind: str, words: str = ""
+        self,
+        row: dict[str, Any],
+        kept: dict[str, Any],
+        kind: str,
+        words: str = "",
+        quiet: bool = False,
     ) -> dict[str, Any] | None:
         """Claim one turn, counted before it starts; None once a bound is met."""
         led = self.leads(row["project_id"])
@@ -385,7 +435,13 @@ class Supervision:
         kept["own"] = [*kept["own"], turn][-project_lead.OWN_TURNS :]
         kept["hold_until"] = (clock() + HOLD).isoformat()
         self.record["turns"] += 1
-        self.note(row, kind, row["situation"], words or row["error"] or "", turn)
+        if led:
+            # Until the turn is seen: it takes the place of this one.
+            kept["due"] = dict(
+                job="turn", turn_id=row["turn_id"], kind=kind, words=words
+            )
+        if not quiet:
+            self.note(row, kind, row["situation"], words or row["error"] or "", turn)
         return dict(
             job="turn",
             kind=kind,
@@ -426,11 +482,15 @@ class Supervision:
             due = kept.get("due")
             if due and due["turn_id"] != row["turn_id"]:
                 kept.pop("due")
-            elif due and started and row["state"] != "running":
-                if due["job"] == "review" and led:
-                    jobs.append(self.look(row, kept))
+            elif due and row["state"] != "running" and not row["waiting"]:
+                if (at := moment(due.get("at"))) and now < at:
                     continue
-                kept["told"] = [key for key in kept["told"] if key != due.get("key")]
+                if at or started:
+                    told = [key for key in kept["told"] if key != due.get("key")]
+                    kept["told"] = told
+                    if (job := self.again(row, kept)) is not None:
+                        jobs.append(job)
+                        continue
             step = decide(row, kept, now, led)
             if step is None:
                 continue
@@ -439,9 +499,11 @@ class Supervision:
             if step.act == "judge":
                 if len(jobs) >= JOBS:
                     continue
-                kept["told"].append(step.key)
-                if Decimal(str(self.record["spent_eur"])) + EVENT_EUR > DAY_EUR:
+                spent = Decimal(str(self.record["spent_eur"]))
+                if not led and spent + EVENT_EUR > DAY_EUR:
+                    # Asked tomorrow. A led project has its own amount.
                     continue
+                kept["told"].append(step.key)
                 kept["due"] = dict(job="judge", turn_id=row["turn_id"], key=step.key)
                 jobs.append(
                     dict(
@@ -462,7 +524,18 @@ class Supervision:
             )
             if launched:
                 jobs.append(launched)
-            else:
+            elif not (
+                led
+                and row["situation"] in {"over_budget", "failed"}
+                and row["cost_eur"] < EVENT_EUR
+                and (row["situation"] == "over_budget" or row["error"] in RETRYABLE)
+                and self.later(
+                    row,
+                    kept,
+                    dict(job="turn", kind="relaunch", words=""),
+                    row["error"] or "",
+                )
+            ):
                 self.note(row, "tell", step.state, row["error"] or "")
         self.record["followed"] = {
             key: dict(kept, told=kept["told"][-20:]) for key, kept in alive.items()
@@ -478,6 +551,7 @@ class Supervision:
         if row["steps_done"]:
             # Work was done: what stopped it now is not what stopped it before.
             kept["relaunches"] = 0
+            kept.pop("waits", None)
 
     def current(self, conversation: str, turn: str) -> dict[str, Any] | None:
         """The conversation's row while this turn is still its latest."""
@@ -602,6 +676,15 @@ class Supervision:
                     launched = self.launch(row, kept, "stage", data.following)
                     if launched is None:
                         step, words = "spent", data.following
+            if data.completed:
+                kept.pop("waits", None)
+            elif (
+                not data.cost_eur
+                and data.reason != project_lead.NEVER
+                and self.later(row, kept, dict(job="review"), data.reason)
+            ):
+                self.save()
+                return None
             if step == "look":
                 launched = self.look(row, kept)
             elif step == "correct":
@@ -614,7 +697,8 @@ class Supervision:
         return launched
 
     def failed(self, data: Launched) -> None:
-        """A turn that could not start or was refused: said once, not retried."""
+        """A turn that could not start or was refused: said once; retried later in a
+        led project only."""
         conversation = str(data.conversation_id)
         kept = self.record["followed"].get(conversation)
         if kept is None or str(data.turn_id) not in kept["turns"]:
@@ -629,7 +713,16 @@ class Supervision:
             (r for r in activity(self.scope) if r["conversation_id"] == conversation),
             None,
         )
-        if row is not None:
+        due = kept.get("due") or {}
+        if (
+            row is not None
+            and due.get("job") == "turn"
+            and due["turn_id"] == row["turn_id"]
+            and self.later(row, kept, due, data.reason)
+        ):
+            pass
+        elif row is not None:
+            kept.pop("due", None)
             kept["told"].append("started:" + str(data.turn_id))
             self.note(row, "tell", "not_started", data.reason, str(data.turn_id))
         self.save()
