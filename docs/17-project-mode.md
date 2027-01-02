@@ -252,9 +252,11 @@ Retrieval owns metadata and blob publication; the orchestrator never opens its d
 - At 60 % of the model window, older turns already represented in session state are removed;
   at 80 % a warning; at 95 % refusal with measured tokens and a proposal to start a new session
   from the state. Each removal is a `context_selected` ledger event. No transcript is deleted.
-- Tool results are stored before entering context; the last 4 complete bodies stay
-  (`ATLAS_CONTEXT_KEEP_RESULTS`), older ones become a two-line description plus a
-  `reopen_result` reference.
+- Tool results are stored before entering context. Complete bodies stay while they fit
+  together in 32,000 tokens (`ATLAS_CONTEXT_RESULT_TOKENS`; a quarter of the window at most
+  on an owned server). Past that, the oldest become a two-line description plus a
+  `reopen_result` reference, down to half of that size, and the last 4
+  (`ATLAS_CONTEXT_KEEP_RESULTS`) always stay.
 - Session-state updates run in the background with the fast profile, at most EUR 0.01, and
   never delay or reject the answer.
 - The right panel shows Context used, its split, the window and the estimation method.
