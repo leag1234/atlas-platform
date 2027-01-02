@@ -560,6 +560,26 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         assert read.await_args is not None
         self.assertIn("film.bin", read.await_args.args[0])
 
+    async def test_each_review_has_a_workspace_that_can_open(self) -> None:
+        # The identifiers of a real job: with another name, none ever opened.
+        job = {
+            name: str(uuid4()) for name in ("turn_id", "org_id", "project_id")
+        } | dict(locale="en")
+        first, second = runner.scratch(job), runner.scratch(job)
+        self.assertNotEqual(first.key, second.key)
+        self.assertFalse(first.egress)
+
+    async def test_what_could_not_be_tried_is_not_a_clean_review(self) -> None:
+        blind = critic.Report(blind="no_container")
+        with (
+            patch.object(runner, "files_of", AsyncMock(return_value=[])),
+            patch.object(critic, "review", AsyncMock(return_value=blind)) as read,
+        ):
+            report, reason, _ = await runner.look(self.job)
+        assert report is not None
+        self.assertEqual((report.completed, reason), (False, "no_container"))
+        self.assertEqual(read.await_count, 1)
+
     async def test_only_what_stands_is_recorded_until_a_turn_is_due(self) -> None:
         jobs = [dict(self.job), dict(job="turn")]
         call = AsyncMock(side_effect=jobs)

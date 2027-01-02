@@ -237,6 +237,24 @@ class CriticTests(unittest.TestCase):
         # The same command says later whether it was corrected.
         self.assertEqual(json.loads(point.replay), lends)
 
+    def test_what_could_not_be_tried_does_not_make_a_clean_report(self) -> None:
+        broken = {"run": {"command": "broken"}}
+        gives_up = {"finding": "stands", "shown": "I read it in the source"}
+        lends = {"run": {"command": "python3 desk.py lend"}}
+        stands = {"finding": "stands", "shown": "python3 desk.py lend: lent twice"}
+        for tries, completed, blind in (
+            ([broken, gives_up, gives_up], False, "RuntimeError"),
+            ([broken, lends, gives_up, gives_up], True, ""),
+            ([broken, lends, stands], True, ""),
+        ):
+            with self.subTest(tries=len(tries), completed=completed):
+                model = Model(
+                    [{"works": [], "disappoints": [defect("Lent twice")]}],
+                    {"Lent twice": tries},
+                )
+                report = review(model, Browser())
+                self.assertEqual((report.completed, report.blind), (completed, blind))
+
     def test_a_program_is_not_opened_as_a_page(self) -> None:
         program = examiner.Delivered("desk.py", b"print('Lend')")
         reader = critic.Session(
