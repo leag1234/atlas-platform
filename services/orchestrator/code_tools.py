@@ -718,7 +718,9 @@ class WorkTools(CodeTools):
             "cost_eur",
             "verification",
         ):
-            if name in output:
+            # "steps" is a count; a tool that lists its own steps (use_app) says
+            # them in its result, and the whole event was refused for it.
+            if name in output and (name != "steps" or type(output[name]) is int):
                 mapped[name] = output[name]
         for name in ("diff", "text", "detail"):
             if isinstance(output.get(name), str) and output[name].strip():

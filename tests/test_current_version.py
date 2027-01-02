@@ -307,6 +307,26 @@ class CurrentVersionTests(FileVersionsTests):
         # Changed since in the same turn: its new version is the one read.
         self.assertEqual(examiner_turn.held_files(collector, {"tides.csv"}, 2), [])
 
+    def test_the_same_bytes_written_again_are_the_file_as_it_is(self) -> None:
+        """Told once that its new version changes nothing, the writer sends it
+        again: the file had nothing to change. Nothing waits for an approval,
+        and nobody reads that it was not saved."""
+
+        def again(_: Any) -> Any:
+            return "publish_document", dict(
+                path="tides.csv", content=TIDES, strategy="regenerated", sources=[]
+            )
+
+        self.four()
+        tools, (told, reply) = self.turn_of(self.first, again, again)
+        self.assertIn("identical to its current version", told["error"])
+        self.assertEqual(reply.get("given"), ["tides.csv"], reply)
+        self.assertEqual(tools.not_published, [])
+        self.assertEqual(waiting_changes.of(tools), {})
+        said = file_states.lines({}, tools, self.org, self.project, "en")
+        self.assertIn("Project file: [tides.csv](", said)
+        self.assertNotIn("not saved", said)
+
     def test_a_file_the_turn_wrote_is_given_by_its_path(self) -> None:
         """No archive is asked for: the person gets the file itself."""
         page = "<!DOCTYPE html><html lang='en'><body><p>Moorings</p></body></html>\n"
